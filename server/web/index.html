@@ -50,6 +50,12 @@
   .dsscreenwrap{width:320px;height:480px;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:#f4f6f8;flex:0 0 auto}
   .dsscreenwrap canvas{display:block}
   .dsside{flex:1 1 260px;min-width:240px}
+  .dsbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+  .dsbar select,.dsbar input,.dsbar textarea{font:inherit;font-size:13px;padding:4px 7px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--fg)}
+  .dsbar textarea{width:100%;min-height:64px;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .dsbar label{font-size:12.5px;color:var(--mut)}
+  .dsbar .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .dsbar .full{width:100%}
   .dsjoy{position:relative;width:176px;height:176px;margin:0 auto 10px;user-select:none}
   .dsjoy button{position:absolute;width:58px;height:58px;padding:0;border:1px solid var(--line);background:#fff;border-radius:10px;font-size:17px;cursor:pointer}
   .dsjoy .dsup{left:59px;top:0}
@@ -207,6 +213,45 @@
       <div class="dsrow">
         <div class="dsscreenwrap" id="dsWrap"><canvas id="dsCanvas" width="320" height="480"></canvas></div>
         <div class="dsside">
+          <div class="dsbar">
+            <div class="row">
+              <label for="dsPage">直达</label>
+              <select id="dsPage">
+                <option value="0">首页</option>
+                <option value="1">开机引导</option>
+                <option value="2">WiFi 扫描</option>
+                <option value="3">设置</option>
+                <option value="4">学科包列表</option>
+                <option value="5">学科包卡片</option>
+                <option value="6">取景器</option>
+                <option value="7">解析结果</option>
+                <option value="8">键盘</option>
+                <option value="9">固件升级</option>
+                <option value="10">番茄钟</option>
+                <option value="11">选择城市</option>
+                <option value="12">手动校时</option>
+                <option value="100">书架</option>
+                <option value="101">阅读正文</option>
+                <option value="102">阅读菜单</option>
+                <option value="103">目录</option>
+                <option value="104">跳转</option>
+                <option value="105">宵禁锁屏</option>
+              </select>
+              <button class="sec" id="dsGo">跳转</button>
+              <button class="sec" id="dsReset">复位</button>
+            </div>
+            <div class="row">
+              <label for="dsClock">时钟</label>
+              <input type="datetime-local" id="dsClock" step="1">
+              <button class="sec" id="dsSetClock">钉死</button>
+              <button class="sec" id="dsRealClock">跟随系统</button>
+            </div>
+            <div class="row full">
+              <label for="dsPayload">灌云端应答（走固件自己的 net_reply 入口）</label>
+              <textarea id="dsPayload" placeholder='{"weather":{"temp":23,"text":"晴"}}'></textarea>
+              <button class="sec" id="dsSendReply">灌入</button>
+            </div>
+          </div>
           <div class="dsjoy" id="dsJoy">
             <button class="dsup" data-dir="UP" title="上推">▲</button>
             <button class="dsleft" data-dir="LEFT" title="左推">◀</button>
@@ -246,7 +291,13 @@ function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;'
 async function doLogin(){
   const box = $('loginMsg');
   const r = await api('/admin/api/login', {method:'POST', body:{password:$('pwd').value}});
-  if (r.j.ok){ $('login').classList.add('hide'); $('app').classList.remove('hide'); loadStatus(); loadConfig(); loadSchedule(); }
+  if (r.j.ok){
+    $('login').classList.add('hide'); $('app').classList.remove('hide');
+    loadStatus(); loadConfig(); loadSchedule();
+    /* 会话就绪 → 唤醒固件回显（之前这一屏在登录前抢跑取帧，401 后就再没起来） */
+    if (typeof window.__simLoginOk === 'function') window.__simLoginOk();
+    else if (typeof window.__wakeSim === 'function') window.__wakeSim();
+  }
   else show(box, r.j.msg || '登录失败', 'err');
 }
 async function doLogout(){ await api('/admin/api/logout', {method:'POST'}); location.reload(); }
@@ -258,6 +309,8 @@ $('tabs').addEventListener('click', e => {
   document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('hide', p.dataset.p !== t.dataset.t));
   if(t.dataset.t==='device') loadStatus();
   if(t.dataset.t==='ota') loadStatus();
+  /* 切到「真机画面」→ 唤醒（会话就绪时立刻补一帧） */
+  if(t.dataset.t==='dscreen' && typeof window.__wakeSim === 'function') window.__wakeSim();
 });
 
 // ---- 状态 ----
@@ -396,9 +449,25 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
   let busy = false;             /* 一次只允许一个请求在飞 */
   let queue = [];               /* busy 期间到达的手势排队，不丢弃 */
   let started = false;
-  let tickTimer = null;
-  let bootTimer = null;
-  let wasm = null;              /* 就绪后指向 Module（WASM 直跑链路） */
+  let loggedIn = false;         /* 会话是否就绪 —— 未登录时取帧必 401 */
+
+  /* ---------------- 十字键时序（复刻真机 HAL 的归类规则）----------------
+   *
+   * 真机 hal_joystick.cpp 的规矩：
+   *   · 方向按下 → 首次触发一次方向事件；按住 400ms 后进入连发，每 150ms 一次
+   *   · 中心键短按（30ms~600ms）于**释放瞬间**判定 CLICK
+   *   · 中心键按住 ≥600ms → LONG_PRESS_START，**松开瞬间**才 LONG_PRESS_END
+   *   · 短于 30ms 的按压视为抖动丢弃
+   *
+   * 浏览器这边只描述"用户做了什么"（按下/松开/按住多久），
+   * 事件本身由服务端 host 侧按同一套规则归类后喂进固件的
+   * ui_router_handle_joystick() —— 与真机同一个入口。
+   * 绝不在这里自己发 gesture，否则手感与真机分家。
+   */
+  const JOY_REPEAT_DELAY_MS = 400;
+  const JOY_REPEAT_PERIOD_MS = 150;
+  const JOY_DEBOUNCE_MS = 30;
+  const LONG_PRESS_MS = 600;
 
   function state(txt, ok) {
     const el = document.getElementById('echoState');
@@ -428,106 +497,35 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     cx.putImageData(toImageData(buf), 0, 0);
   }
 
-  /* ── WASM 直跑（终态）────────────────────────────────────────────
-   * 浏览器内直接跑固件 UI 的 WASM 产物：
-   *   帧   → Module.HEAPU8 里那块 RGB565 缓冲
-   *   手势 → Module._abbotsim_gesture(code) → ui_router_handle_gesture()
-   * 产物缺失 / 加载失败 → 落回下面的 host 链路（服务端中转帧）。
-   */
-  const WASM_GESTURE = { UP: 1, DOWN: 2, LEFT: 3, RIGHT: 4, CLICK: 5, LONG: 6 };
-  const TICK_MS = 1000;          /* 固件时钟/动画的刷新节奏 */
-  const BOOTSTRAP_MS = 60000;    /* 心跳应答重取节奏（天气快照 TTL 2 小时） */
-  const SIM_SSID = 'openclaw-sim';  /* 模拟屏→服务端这段链路的 SSID */
-
-  function loadScript(src) {
-    return new Promise(function (resolve, reject) {
-      const s = document.createElement('script');
-      s.src = src;
-      s.onload = resolve;
-      s.onerror = function () { reject(new Error('WASM 产物未构建')); };
-      document.head.appendChild(s);
-    });
-  }
-
-  async function initWasm() {
-    await loadScript(BASE + 'wasm/abbotsim.js');
-    if (typeof Module === 'undefined') throw new Error('abbotsim.js 未就绪');
-    await new Promise(function (resolve) {
-      if (Module.calledRun) return resolve();
-      Module.onRuntimeInitialized = resolve;
-    });
-    Module._abbotsim_init();
-    wasm = Module;
-  }
-
-  function paintFromWasm() {
-    if (!wasm) return;
-    const base = wasm._abbotsim_frame();
-    const len = wasm._abbotsim_frame_len();
-    const heap = wasm.HEAPU8;            /* ALLOW_MEMORY_GROWTH → 每次重取视图 */
-    paint(heap.subarray(base, base + len));
-  }
-
-  /* ── 数据通道：模拟屏代劳「传输」这一跳 ────────────────────────
-   * 真机：  net 层收包 → ui_router_handle_net_reply()
-   * 这里：  浏览器从服务端拿明文应答 → 写进 WASM 堆 → abbotsim_inject_reply()
-   *         → 同样进固件的 ui_router_handle_net_reply()
-   * 固件的解析、状态机、显示策略因此一行不用改。
+  /*
+   * ── 数据通道：灌云端应答 ──────────────────────────────────────
+   * 真机：net 层收包 → ui_router_handle_net_reply()
+   * 这里：服务端把应答转给 host 渲染器 → 固件自己的 ui_router_handle_net_reply()
+   *       固件的解析、状态机、显示策略一行不改。
    */
   async function pullBootstrap() {
     const r = await fetch(BASE + 'bootstrap', { credentials: 'same-origin', cache: 'no-store' });
     if (!r.ok) throw new Error('取心跳应答失败 ' + r.status);
     const j = await r.json();
-    if (!wasm) return;
-    const bytes = new TextEncoder().encode(JSON.stringify(j));
-    const ptr = wasm._malloc(bytes.length);
-    if (!ptr) return;
-    wasm.HEAPU8.set(bytes, ptr);
-    wasm._abbotsim_inject_reply(0, ptr, bytes.length);
-    wasm._free(ptr);
-    paintFromWasm();
+    /* 走固件自己的应答入口（不是浏览器自己解析） */
+    await simPost('reply', { biz_code: 0, payload: JSON.stringify(j) });
   }
-
-  /* ── 模拟设备的 WiFi 状态（顶栏中格）───────────────────────────
-   * 真机：  ESP32 驱动 → net_api 状态机 → 快照 → 固件 wifi_model_format_chip()
-   * 这里：  浏览器把「这段链路通不通」告诉 WASM → 桩写进模拟状态
-   *         → 同一条固件链路出文案。固件侧零改动。
-   *
-   * 语义：顶栏那格代表**模拟屏到服务端**这段链路 ——
-   *       能取到心跳应答就说明这段链路是通的。
-   */
-  function setSimWifi(connected, ssid) {
-    if (!wasm || !wasm._abbotsim_set_wifi) return;
-    const bytes = new TextEncoder().encode(ssid || '');
-    const ptr = wasm._malloc(Math.max(bytes.length, 1));
-    if (!ptr) return;
-    wasm.HEAPU8.set(bytes, ptr);
-    wasm._abbotsim_set_wifi(connected ? 1 : 0, ptr, bytes.length);
-    wasm._free(ptr);
-    paintFromWasm();
-  }
-
-  /* 验收脚本用：手动切模拟链路的通断（不碰其它逻辑） */
-  window.__wasmSetWifi = function (connected, ssid) {
-    setSimWifi(!!connected, ssid || SIM_SSID);
-  };
 
   async function pullFrame() {
     const r = await fetch(BASE + 'frame', { credentials: 'same-origin', cache: 'no-store' });
+    if (r.status === 401) {
+      /* 会话没了 → 标记未登录，等登录成功再唤醒（这一屏不能就此死掉） */
+      if (typeof window.__simSessionLost === 'function') window.__simSessionLost();
+      throw new Error('请先登录');
+    }
     if (!r.ok) throw new Error('取帧失败 ' + r.status);
     const buf = await r.arrayBuffer();
     if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
     paint(buf);
+    if (typeof window.__simSessionOk === 'function') window.__simSessionOk();
   }
 
   async function sendGesture(g) {
-    if (wasm) {
-      const code = WASM_GESTURE[g];
-      if (!code) return;
-      wasm._abbotsim_gesture(code);
-      paintFromWasm();
-      return;
-    }
     const r = await fetch(BASE + 'gesture', {
       method: 'POST',
       credentials: 'same-origin',
@@ -538,6 +536,39 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     const buf = await r.arrayBuffer();
     if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
     paint(buf);            /* 手势处理后的新画面直接回来，不用再轮询 */
+  }
+
+  /* 送一个摇杆事件（不是手势！），返回处理后的新画面 */
+  async function sendJoy(event, holdMs) {
+    const r = await fetch(BASE + 'joystick', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({ event: event, hold_ms: holdMs || 0 })
+    });
+    if (!r.ok) throw new Error('摇杆事件失败 ' + r.status);
+    const buf = await r.arrayBuffer();
+    if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
+    paint(buf);
+    return buf;
+  }
+
+  /* 调试通道：直达页面 / 灌应答 / 钉时钟 / 复位 —— 全部走固件自己的入口 */
+  async function simPost(path, body) {
+    const r = await fetch(BASE + path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify(body || {})
+    });
+    if (!r.ok) {
+      let msg = '失败 ' + r.status;
+      try { const j = await r.json(); if (j && j.msg) msg = j.msg; } catch (e) {}
+      throw new Error(msg);
+    }
+    const buf = await r.arrayBuffer();
+    if (buf.byteLength === W * H * 2) paint(buf);
+    return buf;
   }
 
   /*
@@ -568,40 +599,72 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     const joy = document.getElementById('dsJoy');
     if (!joy) return;
 
-    /* 四向推杆：按下即发，按住 520ms 后每 220ms 连发一次 */
+    /* 四向推杆：按下即发一次方向事件；按住 400ms 后进入连发，每 150ms 一次
+     * （与真机 hal_joystick.cpp 的 JOY_REPEAT_DELAY_MS / JOY_REPEAT_PERIOD_MS 一致） */
     joy.querySelectorAll('button[data-dir]').forEach(function (btn) {
       const dir = btn.dataset.dir;
       let hold = null, rep = null;
       const stop = function () {
         if (hold) { clearTimeout(hold); hold = null; }
         if (rep) { clearInterval(rep); rep = null; }
+        btn.classList.remove('hit');
+        /* 真机 HAL 的连发规则：方向**回到中心**才停连发（joy_pick_dir）。
+         * 这里 mouseup 就等于"摇杆回中"，所以连发随之停止 ——
+         * 否则按住不放之后松手，连发会继续往固件灌事件，
+         * 手感与真机分家（真机松手即停）。 */
       };
       btn.addEventListener('mousedown', function (ev) {
         ev.preventDefault();
-        run(function () { return sendGesture(dir); });
+        btn.classList.add('hit');
+        /* 同一时刻只允许一个方向连发 —— 摇杆只有一个方向 */
+        if (rep) { clearInterval(rep); rep = null; }
+        if (hold) { clearTimeout(hold); hold = null; }
+        /* 首次：一次方向事件（真机同款） */
+        run(function () { return sendJoy(dir, 0); });
         hold = setTimeout(function () {
-          rep = setInterval(function () { run(function () { return sendGesture(dir); }); }, 220);
-        }, 520);
+          /* 连发：REPEAT 事件。注意真机固件当前**不消费** REPEAT
+           * （由页面自己处理滚动），所以这里如实发送 —— 将来固件实现了
+           * 连发滚动，这一侧无需改动就自动跟上。 */
+          rep = setInterval(function () { run(function () { return sendJoy('REPEAT', 0); }); }, JOY_REPEAT_PERIOD_MS);
+        }, JOY_REPEAT_DELAY_MS);
       });
       btn.addEventListener('mouseup', stop);
       btn.addEventListener('mouseleave', stop);
       btn.addEventListener('mouseout', stop);
     });
 
-    /* 中心键：短按 = 确定；按住 ≥600ms 松手 = 退出（doc/03 §3.2） */
+    /* 中心键：短按（30ms~600ms）于**释放瞬间**判定 CLICK = 确定；
+     * 按住 ≥600ms → 触发 LONG_PRESS_START，**松开瞬间**才 LONG_PRESS_END = 退出。
+     * 与真机 hal_joystick.cpp 的 SW 归类完全一致（doc/03 §3.2）。 */
     const stick = document.getElementById('dsStick');
     if (stick) {
       let downAt = 0;
+      let longFired = false;
+      let longTimer = null;
       stick.addEventListener('mousedown', function (ev) {
         ev.preventDefault();
         downAt = Date.now();
+        longFired = false;
+        stick.classList.add('hit');
+        longTimer = setTimeout(function () {
+          longFired = true;
+          run(function () { return sendJoy('LONG_PRESS_START', LONG_PRESS_MS); });
+        }, LONG_PRESS_MS);
       });
       const release = function (ev) {
         ev.preventDefault();
         if (!downAt) return;
-        const long = (Date.now() - downAt) >= LONG_MS;
+        if (longTimer) { clearTimeout(longTimer); longTimer = null; }
+        const held = Date.now() - downAt;
         downAt = 0;
-        run(function () { return sendGesture(long ? 'LONG' : 'CLICK'); });
+        stick.classList.remove('hit');
+        if (longFired) {
+          /* 长按在**松开瞬间**才生效 */
+          run(function () { return sendJoy('LONG_PRESS_END', held); });
+        } else if (held >= JOY_DEBOUNCE_MS) {
+          /* 短于 30ms 视为抖动丢弃 */
+          run(function () { return sendJoy('CLICK', held); });
+        }
       };
       stick.addEventListener('mouseup', release);
       stick.addEventListener('mouseleave', function (ev) { release(ev); });
@@ -611,7 +674,7 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
   function bindKeys() {
     const map = {
       ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
-      Enter: 'CLICK', ' ': 'CLICK', Backspace: 'LONG', Escape: 'LONG'
+      Enter: 'CLICK', ' ': 'CLICK', Backspace: 'LONG_PRESS_END', Escape: 'LONG_PRESS_END'
     };
     document.addEventListener('keydown', function (e) {
       const g = map[e.key];
@@ -619,7 +682,7 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
       const a = document.activeElement;
       if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) return;
       e.preventDefault();
-      run(function () { return sendGesture(g); });
+      run(function () { return sendJoy(g, 0); });
     });
   }
 
@@ -634,38 +697,93 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     bindJoy();
     bindKeys();
     try {
-      await initWasm();
-      paintFromWasm();
-      state('WASM 直跑 · ' + wasm._abbotsim_page(), true);
-      /* 数据通道：先把真实应答喂进去（失败不致命，屏上仍是空态） */
-      let booted = false;
-      try { await pullBootstrap(); booted = true; } catch (e2) { console.warn('bootstrap 注入失败', e2); }
-      /* 取到应答 = 模拟屏→服务端这段链路是通的 → 顶栏 WiFi 格变「已连接」
-       * （文案由固件 wifi_model_format_chip() 生成，固件侧零改动） */
-      setSimWifi(booted, SIM_SSID);
-      tickTimer = setInterval(function () {
-        if (wasm && !busy && !queue.length) { wasm._abbotsim_tick(TICK_MS); paintFromWasm(); }
-      }, TICK_MS);
-      bootTimer = setInterval(function () {
-        if (wasm && !busy && !queue.length) {
-          pullBootstrap().catch(function () {});
-        }
-      }, BOOTSTRAP_MS);
-    } catch (e) {
-      /* 产物没构建 → 回退 host 链路（帧仍来自固件 UI 本体，只多一跳服务端） */
-      try {
-        await pullFrame();
-        state('已连接（host 链路）', true);
-        pollTimer = setInterval(function () {
-          if (!busy && !queue.length) run(pullFrame);
-        }, POLL_MS);
-      } catch (e2) {
-        state(String(e2.message || e2), false);
-      }
+      await pullFrame();
+      state('已连接（固件原生回显）', true);
+      /* 轮询：只在「标签页可见 + 真机画面这一页正在看」时才拉帧。
+       * 每帧 307200 字节 —— 常开着一个标签页按 700ms 拉，一天就是几十 GB。
+       * 手势本身会**同步带回**新画面，所以静态看屏时根本不需要轮询。 */
+      pollTimer = setInterval(function () {
+        if (document.hidden) return;
+        if (!dsPaneVisible()) return;
+        if (!busy && !queue.length) run(pullFrame);
+      }, POLL_MS);
+    } catch (e2) {
+      state(String(e2.message || e2), false);
     }
   }
 
-  document.addEventListener('DOMContentLoaded', start);
+  /* 「真机画面」这一页是否正在看 */
+  function dsPaneVisible() {
+    const pane = document.querySelector('.pane[data-p="dscreen"]');
+    return pane && !pane.classList.contains('hide');
+  }
+
+  /*
+   * 启动时机 —— **登录之后**，不是 DOMContentLoaded。
+   *
+   * 之前绑在 DOMContentLoaded 上，页面一开就取帧，那时还没有 session cookie，
+   * /admin/api/device-sim/frame 直接 401；401 又被当成终态写死成红字，
+   * 且既不重试、也不注册轮询 → 登录成功后这一屏永远空白。
+   * 现在：登录成功 → 唤醒；或用户切到「真机画面」页签 → 唤醒。
+   */
+  function wakeSim() {
+    if (!loggedIn) {
+      /* 会话未就绪：登录成功时会被再次唤醒（doLogin → window.__wakeSim） */
+      return;
+    }
+    if (!started) { start(); return; }
+    /* 已经启动过（会话过期重登）→ 立刻补一帧，把空白救回来 */
+    if (!busy && !queue.length) run(pullFrame);
+  }
+
+  window.__wakeSim = wakeSim;
+  window.__simSessionOk = function () { loggedIn = true; };
+  window.__simSessionLost = function () { loggedIn = false; };
+  /* 登录成功：会话**此刻**才成立，必须在这里置位并唤醒。
+   * 只在"取帧成功"里置位是自相矛盾的 —— 未登录时取帧必然 401，
+   * 于是 loggedIn 永远为 false，唤醒永远被挡在门外（这一屏就此死掉）。 */
+  window.__simLoginOk = function () {
+    loggedIn = true;
+    wakeSim();
+  };
+
+  document.addEventListener('DOMContentLoaded', function () {
+    /* 先探一次：已有会话（刷新页面）时立刻出图；没有会话就等登录成功再唤醒 */
+    start();
+  });
+
+  /* ---- 调试抽屉：直达页面 / 灌应答 / 钉时钟 / 复位 ---- */
+  function bindSimDebug() {
+    const go = $('dsGo');
+    if (go) go.addEventListener('click', function () {
+      run(function () { return simPost('page', { page: Number($('dsPage').value) }); });
+    });
+    const rst = $('dsReset');
+    if (rst) rst.addEventListener('click', function () {
+      run(function () { return simPost('reset', {}); });
+    });
+    const setClock = $('dsSetClock');
+    if (setClock) setClock.addEventListener('click', function () {
+      const v = $('dsClock').value;
+      if (!v) { state('先选一个时间', false); return; }
+      /* datetime-local 是本地时间（= UTC+8，与真机同语义）→ 转 epoch */
+      const ms = new Date(v).getTime();
+      if (isNaN(ms)) { state('时间不合法', false); return; }
+      run(function () { return simPost('clock', { epoch: Math.floor(ms / 1000) }); });
+    });
+    const realClock = $('dsRealClock');
+    if (realClock) realClock.addEventListener('click', function () {
+      run(function () { return simPost('clock', { epoch: 0 }); });
+    });
+    const sendReply = $('dsSendReply');
+    if (sendReply) sendReply.addEventListener('click', function () {
+      const payload = $('dsPayload').value.trim();
+      if (!payload) { state('应答内容为空', false); return; }
+      run(function () { return simPost('reply', { biz_code: 0, payload: payload }); });
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', bindSimDebug);
 })();
 </script>
 </body>

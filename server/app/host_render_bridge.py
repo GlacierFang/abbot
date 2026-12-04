@@ -36,6 +36,18 @@ FRAME_BYTES = FRAME_W * FRAME_H * 2
 # 命令 → 固件手势枚举的合法值（与 ui_router.h 的 ui_gesture_t 对应）
 VALID_GESTURES = ("CLICK", "UP", "DOWN", "LEFT", "RIGHT", "LONG")
 
+# 摇杆事件类型（与 hal_shared.h 的 joystick_event_type_t 对应）
+VALID_JOY_EVENTS = (
+    "UP",
+    "DOWN",
+    "LEFT",
+    "RIGHT",
+    "REPEAT",
+    "CLICK",
+    "LONG_PRESS_START",
+    "LONG_PRESS_END",
+)
+
 # 帧的字节序说明（响应头用）：LVGL 8 的 LV_COLOR_16_SWAP 1
 # → 内存里存的就是上屏线序：byte0 = RRRRR GGG(高3位)，byte1 = GGG(低3位) BBBBB
 FRAME_BYTE_ORDER = "lvgl-rgb565-swap"
@@ -180,3 +192,90 @@ class HostRenderBridge:
                 self._kill()
                 self._spawn()
                 return self._command(f"gesture {g}")
+
+    # ---------------------------------------------------------------- 摇杆事件层
+
+    def joystick(self, event: str, hold_ms: int = 0) -> bytes:
+        """把一个**摇杆事件**送进固件的真入口 `ui_router_handle_joystick()`。
+
+        为什么不是直接发 gesture：
+            真机链路是 HAL(hal_joystick.cpp) → joystick_event_t →
+            ui_router_handle_joystick() → ui_router_handle_gesture()。
+            HAL 那一层负责按压归类（30ms 消抖 / 400ms 进连发 / 150ms 连发周期 /
+            600ms 长按），UI 层严禁自行计时。浏览器若直接发 gesture，
+            就把 HAL 的职责搬到了浏览器，迟早与真机分家。
+            所以这里发的是**事件**，由 host 侧按同一套规则归类。
+        """
+        e = (event or "").strip().upper()
+        if e not in VALID_JOY_EVENTS:
+            raise HostRenderError(f"未知摇杆事件：{event}")
+        with self._lock:
+            line = f"joy {e} {int(hold_ms)}"
+            try:
+                return self._command(line)
+            except HostRenderError:
+                self._kill()
+                self._spawn()
+                return self._command(line)
+
+    # ---------------------------------------------------------------- 调试注入
+
+    def go_page(self, page_id: int) -> bytes:
+        """直达任意页面（调试用）。
+
+        走固件自己的 `ui_router_go()` / `ui_router_go_book()`，
+        不绕过页面构建 —— 光标复位、数据刷新都在固件函数里。
+        id < 100 = 14 个主页面；>= 100 = 书籍子页面（PAGE_BOOKSHELF 起）。
+        """
+        pid = int(page_id)
+        with self._lock:
+            line = f"page {pid}"
+            try:
+                return self._command(line)
+            except HostRenderError:
+                self._kill()
+                self._spawn()
+                return self._command(line)
+
+    def net_reply(self, biz_code: int, payload: str) -> bytes:
+        """灌一条云端应答（调试固件内容用）。
+
+        走固件自己的 `ui_router_handle_net_reply()` —— 与真机收到网关应答时
+        的入口是同一个，解析、状态机、显示策略一行不改。
+        """
+        body = payload or ""
+        if "\n" in body or "\r" in body:
+            raise HostRenderError("应答内容不能含换行（协议按行传输）")
+        with self._lock:
+            line = f"reply {int(biz_code)} {body}"
+            try:
+                return self._command(line)
+            except HostRenderError:
+                self._kill()
+                self._spawn()
+                return self._command(line)
+
+    def set_clock(self, epoch: int) -> bytes:
+        """钉死模拟屏时钟（像素级比对的前提）。
+
+        epoch <= 0 → 回到系统实时钟。固件里的日期/课表/宵禁走 time(NULL)，
+        时钟不钉死就没法跟真机逐像素对齐。
+        """
+        with self._lock:
+            line = f"clock {int(epoch)}"
+            try:
+                return self._command(line)
+            except HostRenderError:
+                self._kill()
+                self._spawn()
+                return self._command(line)
+
+    def reset(self) -> bytes:
+        """复位到首页（丢掉当前导航状态）。"""
+        with self._lock:
+            try:
+                return self._command("reset")
+            except HostRenderError:
+                self._kill()
+                self._spawn()
+                return self._command("reset")

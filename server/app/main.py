@@ -809,6 +809,190 @@ async def admin_device_sim_gesture(req: Request):
     )
 
 
+@app.post("/admin/api/device-sim/joystick")
+async def admin_device_sim_joystick(req: Request):
+    """把一个**摇杆事件**送进固件的真入口 `ui_router_handle_joystick()`。
+
+    为什么不是直接发 gesture：
+        真机链路是 HAL(hal_joystick.cpp) → joystick_event_t →
+        ui_router_handle_joystick() → ui_router_handle_gesture()。
+        HAL 那一层负责**按压归类**（30ms 消抖 / 400ms 进连发 / 150ms 连发周期 /
+        600ms 长按），UI 层严禁自行计时。浏览器若自己发 gesture，
+        就把 HAL 的职责搬到了浏览器 —— 手感迟早与真机分家。
+        所以这里收的是**事件**，由 host 侧按同一套规则归类后再进固件。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    event = str(data.get("event") or "").strip().upper()
+    hold_ms = int(data.get("hold_ms") or 0)
+    bridge = _host_render_bridge()
+    if not bridge.available():
+        return JSONResponse(
+            {"ok": False, "msg": "固件回显未就绪：host 渲染器尚未构建"}, status_code=503
+        )
+    try:
+        frame = await run_in_threadpool(bridge.joystick, event, hold_ms)
+    except HostRenderError as exc:
+        return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
+    return Response(
+        content=frame,
+        media_type="application/octet-stream",
+        headers={
+            "X-Frame-Width": str(FRAME_W),
+            "X-Frame-Height": str(FRAME_H),
+            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/admin/api/device-sim/page")
+async def admin_device_sim_page(req: Request):
+    """直达任意页面（调试用）。
+
+    走固件自己的 `ui_router_go()` / `ui_router_go_book()` ——
+    光标复位、数据刷新都在固件函数里，不在这里另造一套。
+    id < 100 = 14 个主页面；>= 100 = 书籍子页面（PAGE_BOOKSHELF 起）。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    try:
+        page_id = int(data.get("page"))
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "msg": "页面 id 不合法"}, status_code=400)
+    bridge = _host_render_bridge()
+    if not bridge.available():
+        return JSONResponse(
+            {"ok": False, "msg": "固件回显未就绪：host 渲染器尚未构建"}, status_code=503
+        )
+    try:
+        frame = await run_in_threadpool(bridge.go_page, page_id)
+    except HostRenderError as exc:
+        return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
+    return Response(
+        content=frame,
+        media_type="application/octet-stream",
+        headers={
+            "X-Frame-Width": str(FRAME_W),
+            "X-Frame-Height": str(FRAME_H),
+            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/admin/api/device-sim/reply")
+async def admin_device_sim_reply(req: Request):
+    """灌一条云端应答（调试固件内容用）。
+
+    走固件自己的 `ui_router_handle_net_reply()` —— 与真机收到网关应答时
+    的入口是同一个，解析、状态机、显示策略一行不改。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    try:
+        biz_code = int(data.get("biz_code") or 0)
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "msg": "业务码不合法"}, status_code=400)
+    payload = data.get("payload")
+    if not isinstance(payload, str) or not payload.strip():
+        return JSONResponse({"ok": False, "msg": "应答内容为空"}, status_code=400)
+    bridge = _host_render_bridge()
+    if not bridge.available():
+        return JSONResponse(
+            {"ok": False, "msg": "固件回显未就绪：host 渲染器尚未构建"}, status_code=503
+        )
+    try:
+        frame = await run_in_threadpool(bridge.net_reply, biz_code, payload)
+    except HostRenderError as exc:
+        return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
+    return Response(
+        content=frame,
+        media_type="application/octet-stream",
+        headers={
+            "X-Frame-Width": str(FRAME_W),
+            "X-Frame-Height": str(FRAME_H),
+            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/admin/api/device-sim/clock")
+async def admin_device_sim_clock(req: Request):
+    """钉死模拟屏时钟（像素级比对的前提）。
+
+    固件里的日期/课表/宵禁/番茄钟全走 time(NULL)。
+    时钟不钉死，host 与真机永远差着几分钟，逐像素比对无从谈起。
+    epoch <= 0 → 回到系统实时钟。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    try:
+        epoch = int(data.get("epoch") or 0)
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "msg": "时间戳不合法"}, status_code=400)
+    bridge = _host_render_bridge()
+    if not bridge.available():
+        return JSONResponse(
+            {"ok": False, "msg": "固件回显未就绪：host 渲染器尚未构建"}, status_code=503
+        )
+    try:
+        frame = await run_in_threadpool(bridge.set_clock, epoch)
+    except HostRenderError as exc:
+        return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
+    return Response(
+        content=frame,
+        media_type="application/octet-stream",
+        headers={
+            "X-Frame-Width": str(FRAME_W),
+            "X-Frame-Height": str(FRAME_H),
+            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/admin/api/device-sim/reset")
+async def admin_device_sim_reset(req: Request):
+    """复位模拟屏到首页（丢掉当前导航状态）。"""
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    bridge = _host_render_bridge()
+    if not bridge.available():
+        return JSONResponse(
+            {"ok": False, "msg": "固件回显未就绪：host 渲染器尚未构建"}, status_code=503
+        )
+    try:
+        frame = await run_in_threadpool(bridge.reset)
+    except HostRenderError as exc:
+        return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
+    return Response(
+        content=frame,
+        media_type="application/octet-stream",
+        headers={
+            "X-Frame-Width": str(FRAME_W),
+            "X-Frame-Height": str(FRAME_H),
+            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.post("/admin/api/device-sim/activate")
 async def admin_device_sim_activate(req: Request):
     """虚拟设备登记：**零码**，服务端直接幂等签发密钥。
