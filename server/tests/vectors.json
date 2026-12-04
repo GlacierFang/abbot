@@ -1,0 +1,20 @@
+{
+  "_comment": "端云安全信封锁定向量组。2026-12-04 依据重建实现 + 独立第二实现重算（原 doc/05 §3.4 文档在刻盘里是 0 字节，向量丢失）。",
+  "device_secret_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "aes_key_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "iv_hex": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "plaintext_hex": "30313233343536373839",
+  "ciphertext_hex": "184428493180a6e0e685",
+  "envelope_base64": "Dx4tPEtaaXiHlqW0w9Lh8BhEKEkxgKbg5oU=",
+  "nonce_counter_2_hex": "0f1e2d3c4b5a69788796a5b4c3d2e1f2",
+  "ciphertext_block2_hex": "0aa8e2302e4b6a0c1b0f",
+  "timestamp": "1795412000",
+  "method": "POST",
+  "path": "/api/v1/ping",
+  "raw_body": "{\"payload\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "raw_body_sha256": "881593e91e1e9b2f991eacffba027fbf69254566c2130d4dbb9e4d39227439db",
+  "request_signature": "38e926c683093c0d38241ac368849724e06b4089ca9128addd4cd2954c0e19f3",
+  "raw_resp_body": "{\"code\":0,\"msg\":\"ok\",\"payload\":\"BBBBBBBBBBBBBBBBBB",
+  "raw_resp_body_sha256": "e543238f96664292963106328c3437fb47ce7009c62e129c771d447c1eee663f",
+  "resp_signature": "91c98839949a05086cfbae2249e87bf9917efea200bda52d4e1d065bf5669de7"
+}

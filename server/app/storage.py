@@ -1,0 +1,327 @@
+# -*- coding: utf-8 -*-
+"""
+app/storage.py —— 文件型存储（设备档案 / 配额账本 / 课表 / 学科包 / 电子书 / 缓存）。
+
+契约：REBUILD-SPEC §2。
+
+铁律：
+- 全部数据落在 `settings.storage_root` 下（TF 卡铁律在云端的对应物）。
+- 所有 JSON / 二进制写入都是**原子写**（临时文件 + os.replace）。
+- 读坏了返回默认值，**不炸**（网关不能因为一个坏文件起不来）。
+- 进程内 `threading.Lock` 保护读改写。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from app.config import settings
+
+DEVICES_FILE = "devices.json"
+QUOTA_FILE = "quota.json"
+SETTINGS_FILE = "settings.json"
+SCHEDULE_REL = "schedules/latest.json"
+
+
+def _now_iso() -> str:
+    """UTC ISO8601（秒级，带时区），例：2026-12-04T09:30:00+00:00。"""
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    """读 JSON；文件不存在 / 读失败 / 解析失败 → 返回默认值。"""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return default
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return default
+
+
+def _atomic_write(path: Path, data: bytes) -> bool:
+    """原子写：先写同目录临时文件，再 os.replace 覆盖。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _write_json(path: Path, data: Any) -> bool:
+    try:
+        blob = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    except (TypeError, ValueError):
+        return False
+    return _atomic_write(path, blob)
+
+
+class Storage:
+    """存储门面。所有路径都从 `settings.storage_root` 派生。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    # ------------------------------------------------------------ 路径
+    @property
+    def root(self) -> Path:
+        """存储根目录（配置热改后跟着变）。"""
+        return settings.storage_root
+
+    @property
+    def packs_dir(self) -> Path:
+        return self.root / "packs"
+
+    @property
+    def books_dir(self) -> Path:
+        return self.root / "books"
+
+    @property
+    def schedules_dir(self) -> Path:
+        return self.root / "schedules"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.root / "cache"
+
+    @property
+    def tts_cache_dir(self) -> Path:
+        """TTS 音频缓存目录（`*.wav`）。"""
+        return self.cache_dir / "tts"
+
+    @property
+    def ota_dir(self) -> Path:
+        """固件升级包目录（`fw_<ver>.bin` + manifest.json）。"""
+        return self.root / "ota"
+
+    @property
+    def devices_path(self) -> Path:
+        return self.root / DEVICES_FILE
+
+    @property
+    def quota_path(self) -> Path:
+        return self.root / QUOTA_FILE
+
+    @property
+    def settings_path(self) -> Path:
+        return self.root / SETTINGS_FILE
+
+    @property
+    def schedule_path(self) -> Path:
+        return self.root / SCHEDULE_REL
+
+    # ------------------------------------------------------------ 初始化
+    def init(self) -> None:
+        """建目录（幂等）。"""
+        with self._lock:
+            for path in (
+                self.root,
+                self.packs_dir,
+                self.books_dir,
+                self.schedules_dir,
+                self.cache_dir,
+                self.tts_cache_dir,
+                self.ota_dir,
+            ):
+                try:
+                    path.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    print(f"[storage] 建目录失败 {path}：{exc}")
+
+    # ------------------------------------------------------------ 设备档案
+    def read_devices(self) -> Dict[str, Dict[str, Any]]:
+        """全部设备档案：`{device_id: {...}}`。"""
+        data = _read_json(self.devices_path, {})
+        return data if isinstance(data, dict) else {}
+
+    def write_devices(self, devices: Dict[str, Dict[str, Any]]) -> bool:
+        """覆盖写设备档案。"""
+        return _write_json(self.devices_path, devices or {})
+
+    def get_device(self, device_id: str) -> Optional[Dict[str, Any]]:
+        """取单个设备档案（没有则 None）。"""
+        device = self.read_devices().get(str(device_id))
+        return device if isinstance(device, dict) else None
+
+    def register_device(self, device_id: str) -> Tuple[str, bool]:
+        """登记设备，**幂等**签发密钥。
+
+        返回 `(device_secret_hex, created)`：
+        - 新设备 → 生成 32 字节密钥，`created=True`；
+        - 已登记 → 返回**同一份**密钥，`created=False`。
+        """
+        device_id = str(device_id or "").strip()
+        if not device_id:
+            return "", False
+        with self._lock:
+            devices = self.read_devices()
+            existing = devices.get(device_id)
+            if isinstance(existing, dict) and existing.get("device_secret_hex"):
+                return str(existing["device_secret_hex"]), False
+            now = _now_iso()
+            secret_hex = secrets.token_bytes(32).hex()
+            devices[device_id] = {
+                "device_id": device_id,
+                "device_secret_hex": secret_hex,
+                "registered_at": now,
+                "last_seen": now,
+                "city": (existing or {}).get("city", "") if isinstance(existing, dict) else "",
+            }
+            self.write_devices(devices)
+            return secret_hex, True
+
+    def touch_device(self, device_id: str) -> bool:
+        """更新设备的 `last_seen`（设备不存在则 False）。"""
+        device_id = str(device_id or "").strip()
+        if not device_id:
+            return False
+        with self._lock:
+            devices = self.read_devices()
+            device = devices.get(device_id)
+            if not isinstance(device, dict):
+                return False
+            device["last_seen"] = _now_iso()
+            devices[device_id] = device
+            return self.write_devices(devices)
+
+    def set_device_clock(self, device_id: str, clock: Dict[str, Any]) -> bool:
+        """记录设备上报的墙钟副本（设备不存在 → False）。
+
+        **不校准设备，也不改服务端时钟**（05 §5.3：只是对账用的副本）。
+        """
+        device_id = str(device_id or "").strip()
+        if not device_id:
+            return False
+        with self._lock:
+            devices = self.read_devices()
+            device = devices.get(device_id)
+            if not isinstance(device, dict):
+                return False
+            record = dict(clock or {})
+            record["updated_at"] = _now_iso()
+            device["clock"] = record
+            devices[device_id] = device
+            return self.write_devices(devices)
+
+    # ------------------------------------------------------------ 配额账本
+    def read_quota(self) -> Dict[str, Dict[str, Any]]:
+        """配额账本：`{device_id: {date, used_count, charged_sessions, device_reported_remaining}}`。"""
+        data = _read_json(self.quota_path, {})
+        return data if isinstance(data, dict) else {}
+
+    def write_quota(self, ledger: Dict[str, Dict[str, Any]]) -> bool:
+        """覆盖写配额账本。"""
+        return _write_json(self.quota_path, ledger or {})
+
+    # ------------------------------------------------------------ 课表
+    def read_schedule(self) -> Optional[Dict[str, Any]]:
+        """读课表（`schedules/latest.json`）；没有则 None。"""
+        data = _read_json(self.schedule_path, None)
+        return data if isinstance(data, dict) else None
+
+    def write_schedule(self, schedule: Dict[str, Any]) -> bool:
+        """写课表到 `schedules/latest.json`。"""
+        return _write_json(self.schedule_path, schedule or {})
+
+    # ------------------------------------------------------------ 学科包 / 电子书
+    def list_pack_ids(self) -> List[str]:
+        """已打包的学科包 id（目录名，升序）。"""
+        return self._list_child_dirs(self.packs_dir)
+
+    def list_book_ids(self) -> List[str]:
+        """已入库的电子书 id（目录名，升序）。"""
+        return self._list_child_dirs(self.books_dir)
+
+    @staticmethod
+    def _list_child_dirs(base: Path) -> List[str]:
+        try:
+            if not base.is_dir():
+                return []
+            return sorted(p.name for p in base.iterdir() if p.is_dir())
+        except OSError:
+            return []
+
+    def write_pack_file(self, pack_id: str, filename: str, data) -> bool:
+        """写学科包文件：`packs/<pack_id>/<filename>`。"""
+        return _atomic_write(self.packs_dir / str(pack_id) / str(filename), _as_bytes(data))
+
+    def read_pack_file(self, pack_id: str, filename: str) -> bytes:
+        """读学科包文件；不存在抛 FileNotFoundError。"""
+        return (self.packs_dir / str(pack_id) / str(filename)).read_bytes()
+
+    def write_book_file(self, book_id: str, filename: str, data) -> bool:
+        """写电子书文件：`books/<book_id>/<filename>`（bytes 或 str 都收）。"""
+        return _atomic_write(self.books_dir / str(book_id) / str(filename), _as_bytes(data))
+
+    def read_book_file(self, book_id: str, filename: str) -> bytes:
+        """读电子书文件；不存在抛 FileNotFoundError。"""
+        return (self.books_dir / str(book_id) / str(filename)).read_bytes()
+
+    # ------------------------------------------------------------ 城市（服务端权威源）
+    def read_settings(self) -> Dict[str, Any]:
+        """读 `settings.json`（城市表等）。"""
+        data = _read_json(self.settings_path, {})
+        return data if isinstance(data, dict) else {}
+
+    def write_settings(self, data: Dict[str, Any]) -> bool:
+        """写 `settings.json`。"""
+        return _write_json(self.settings_path, data or {})
+
+    def get_city(self, device_id: str) -> str:
+        """取某设备上报的城市（没有则空串）。"""
+        cities = self.read_settings().get("cities")
+        if not isinstance(cities, dict):
+            cities = {
+                k: v for k, v in self.read_settings().items()
+                if isinstance(v, str) and k != "cities"
+            }
+        return str(cities.get(str(device_id)) or "")
+
+    def set_city(self, device_id: str, city: str) -> bool:
+        """记录设备城市到服务端权威表 `settings.json` 的 `cities` 里。"""
+        device_id = str(device_id or "").strip()
+        city = str(city or "").strip()
+        if not device_id or not city:
+            return False
+        with self._lock:
+            data = self.read_settings()
+            cities = data.get("cities")
+            if not isinstance(cities, dict):
+                cities = {}
+            cities[device_id] = city
+            data["cities"] = cities
+            return self.write_settings(data)
+
+
+def _as_bytes(data) -> bytes:
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data)
+    if isinstance(data, str):
+        return data.encode("utf-8")
+    return str(data).encode("utf-8")
+
+
+_STORAGE: Optional[Storage] = None
+_STORAGE_LOCK = threading.Lock()
+
+
+def get_storage() -> Storage:
+    """进程级单例（首次调用时建目录）。"""
+    global _STORAGE
+    if _STORAGE is None:
+        with _STORAGE_LOCK:
+            if _STORAGE is None:
+                storage = Storage()
+                storage.init()
+                _STORAGE = storage
+    return _STORAGE
