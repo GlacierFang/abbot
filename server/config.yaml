@@ -1,0 +1,34 @@
+# abbot 服务端配置（2026-12-04 重建）
+# 热更新入口：管理台 /admin/api/config（白名单字段）。
+server:
+  host: "0.0.0.0"
+  port: 18843
+  public_base_url: "http://ruohan.site/abbot"
+storage:
+  root: "storage"
+quota:
+  daily_limit: 10
+ai:
+  base_url: "https://api.minimaxi.com"
+  api_key: ""          # 空则读环境变量 MINIMAX_API_KEY（部署时用 EnvironmentFile 注入）
+  text_model: "MiniMax-M3.1-Flash"
+  vision_model: "MiniMax-M3"
+  timeout_seconds: 60
+speech:
+  api_key: ""          # 空则回落 ai.api_key
+  asr_model: "asr-1.0"
+  tts_model: "speech-02-hd"
+  tts_voice: "male-qn-qingse"
+  asr_language: "zh"
+ota:
+  strategy: "ALL"
+  canary_devices: []
+  circuit_breaker_threshold: 3
+  max_size_mb: 3.9
+  keep_versions: 5
+  magic: "e9"
+weather:
+  city: "北京"
+  latitude: 39.9042
+  longitude: 116.4074
+  ttl_seconds: 7200
