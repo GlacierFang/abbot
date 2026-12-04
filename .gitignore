@@ -18,3 +18,11 @@ firmware/
 # ---- 编辑器 / 系统 ----
 .DS_Store
 *.swp
+
+# 刻盘遗留的空文件（内容为 0 字节，不入库）
+server/tests/eval_textbook_extract.py
+server/tests/test_solve_card_context.py
+server/tests/test_weather.py
+server/tools/ota_release.sh
+server/tools/shanhe_to_pack.py
+tools/ota_release.sh
