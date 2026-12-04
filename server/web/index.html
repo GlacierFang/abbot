@@ -430,10 +430,14 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
  *   1. 把固件 UI 的渲染帧解码 → 贴到 canvas；
  *   2. 把摇杆/键盘手势送进固件自己的 ui_router_handle_gesture()。
  *
- * 帧从哪来（两条链路，自动降级）：
- *   WASM 直跑（终态）：浏览器加载 abbotsim.js，直接跑固件 UI 的 WASM 产物 ——
- *                       帧从 WASM 堆里读，手势直接进 WASM，不经服务端。
- *   host 链路（回退）：  产物没构建时，取服务端 host 渲染器出的帧，手势 POST 回服务端。
+ * 帧从哪来：**只有一条链路** —— 服务端 host 渲染器出的帧。
+ *   它就是固件 UI 源码在 host 上用同一份 LVGL 配置渲染出来的结果，
+ *   与真机逐像素一致（host 的 lv_conf.h 直接 include 固件那份）。
+ *
+ * 为什么不再有「浏览器直跑 WASM」的第二条链路：
+ *   两个渲染器必然漂移（字体栅格化、内存布局、编译选项都可能差），
+ *   一旦这屏显示什么取决于走了哪条分支，它就不再是可信的调试窗口。
+ *   要恢复直跑，必须先证明它与 host 帧**逐字节相同**，再启用。
  *
  * 字节序：固件 lv_conf.h 是 LV_COLOR_16_SWAP 1 —— 内存里存的就是上屏线序，
  * 即 byte0 = RRRRR GGG(高3位)、byte1 = GGG(低3位) BBBBB（与 ST7796 上屏一致）。
