@@ -22,7 +22,7 @@ firmware/
 # 刻盘遗留的空文件（内容为 0 字节，不入库）
 server/tests/eval_textbook_extract.py
 server/tests/test_solve_card_context.py
-server/tests/test_weather.py
+# server/tests/test_weather.py —— L-4b 起有真实内容，已入库（不再忽略）
 server/tools/ota_release.sh
 server/tools/shanhe_to_pack.py
 tools/ota_release.sh

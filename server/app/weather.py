@@ -47,6 +47,16 @@ try:
 except Exception:  # pragma: no cover - 配置模块还没就位时的兜底
     settings = None  # type: ignore
 
+try:
+    from app.city_data import lookup_by_code as _lookup_by_code
+    from app.city_data import lookup_by_name as _lookup_by_name
+except Exception:  # pragma: no cover - 城市库模块缺失时的兜底
+    def _lookup_by_code(code: str):  # type: ignore
+        return None
+
+    def _lookup_by_name(name: str):  # type: ignore
+        return None
+
 
 # ------------------------------------------------------------------ 常量
 WX_URL = "https://api.open-meteo.com/v1/forecast"
@@ -59,6 +69,8 @@ MAX_BACKGROUND_CITIES = 8
 
 # 固件 UI_WEATHER_CITY_MAX = 32（>= 32 视为非法）
 MAX_CITY_BYTES = 31
+# 城市码上限（字节）—— 固件侧 city_code 字段同样是 32 字节
+MAX_CITY_CODE_BYTES = 31
 
 # WMO 天气码 → 中文描述（§4）
 WMO_TEXT: Dict[int, str] = {
@@ -298,7 +310,11 @@ def _weather_config() -> Dict[str, Any]:
 
 
 def _default_city() -> Tuple[str, float, float]:
-    """默认城市：config.yaml 的 weather.city/latitude/longitude。"""
+    """默认城市：config.yaml 的 weather.city/latitude/longitude。
+
+    **config 里显式给的经纬度优先**（那是运维手工指定的坐标），
+    查不到才用城市库 / 内置表。
+    """
     cfg = _weather_config()
     lat = cfg.get("latitude")
     lon = cfg.get("longitude")
@@ -308,11 +324,11 @@ def _default_city() -> Tuple[str, float, float]:
     except (TypeError, ValueError):
         lat = lon = None
     name = cfg["city"]
+    if lat is not None and lon is not None:
+        return (name, lat, lon)
     known = _lookup_city(name)
     if known is not None:
         return known
-    if lat is not None and lon is not None:
-        return (name, lat, lon)
     return ("北京", 39.9042, 116.4074)
 
 
@@ -321,10 +337,18 @@ def _normalize_key(name: str) -> str:
 
 
 def _lookup_city(name: str) -> Optional[Tuple[str, float, float]]:
-    """查内置城市表：精确 → 去空格小写 → 中文去「市」后缀。"""
+    """查城市：先内置城市库（中文名，361 城全覆盖），再老表（英文拼音键）。
+
+    - **城市库优先**：它是与固件同源的权威数据（34 省 / 361 城，带行政区划码）。
+    - 老表 `CITY_TABLE` 保留：老固件上报的是英文拼音（`Beijing`），只有它认。
+    - 老表的中文去「市」后缀规则也保留（`北京市` → `北京`）。
+    """
     key = _normalize_key(name)
     if not key:
         return None
+    hit = _lookup_by_name(key)
+    if hit:
+        return hit
     hit = CITY_TABLE.get(key)
     if hit:
         return hit
@@ -336,11 +360,21 @@ def _lookup_city(name: str) -> Optional[Tuple[str, float, float]]:
 
 
 def _coords(city: str) -> Tuple[str, float, float]:
-    """城市 → (中文名, 纬度, 经度)；未知城市回落到默认城市。"""
+    """城市名 → (中文名, 纬度, 经度)；未知城市回落到默认城市。"""
     hit = _lookup_city(city)
     if hit:
         return hit
     return _default_city()
+
+
+def _coords_by_code(code: str) -> Optional[Tuple[str, float, float]]:
+    """行政区划码 → (中文名, 纬度, 经度)；查不到返回 None。
+
+    码就是城市库里 `id` 字段的原样值：地级市是 4 位行政区划码（`1301`），
+    直辖市是 2 位（`11`），**台湾 22 条是 GeoNames 第三方 id**（`tw1665194`）——
+    一律按原样查（数据保真）。
+    """
+    return _lookup_by_code(str(code or "").strip())
 
 
 # ------------------------------------------------------------------ 城市表（权威源）
@@ -376,6 +410,92 @@ def _read_cities_map() -> Dict[str, str]:
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return {}
     return _normalize_cities(raw)
+
+
+def _read_city_codes_map() -> Dict[str, str]:
+    """读权威表里的城市码：{device_id: city_code}。"""
+    storage = _storage()
+    if storage is not None:
+        reader = getattr(storage, "read_settings", None)
+        if callable(reader):
+            try:
+                data = reader()
+            except Exception:
+                data = None
+            if isinstance(data, dict):
+                codes = data.get("city_codes")
+                if isinstance(codes, dict):
+                    return {
+                        str(k): str(v).strip()
+                        for k, v in codes.items()
+                        if isinstance(v, str) and v.strip()
+                    }
+    path = _settings_file()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    codes = raw.get("city_codes")
+    if not isinstance(codes, dict):
+        return {}
+    return {
+        str(k): str(v).strip()
+        for k, v in codes.items()
+        if isinstance(v, str) and v.strip()
+    }
+
+
+def _write_city_codes_map(codes: Dict[str, str]) -> bool:
+    """写回城市码表（settings.json 的 city_codes）。"""
+    storage = _storage()
+    if storage is not None:
+        writer = getattr(storage, "write_settings", None)
+        reader = getattr(storage, "read_settings", None)
+        if callable(writer):
+            data: Dict[str, Any] = {}
+            if callable(reader):
+                try:
+                    loaded = reader()
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    data = {}
+            data["city_codes"] = dict(codes)
+            try:
+                if writer(data):
+                    return True
+            except Exception as exc:
+                print(f"[weather] 城市码表写入失败：{exc}")
+    path = _settings_file()
+    with _FILE_LOCK:
+        current: Dict[str, Any] = {}
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                current = loaded
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            current = {}
+        current["city_codes"] = dict(codes)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(current, fh, ensure_ascii=False, indent=2)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+            return True
+        except OSError as exc:
+            print(f"[weather] 城市码表写入失败：{exc}")
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return False
 
 
 def _write_cities_map(cities: Dict[str, str]) -> bool:
@@ -427,6 +547,23 @@ def _write_cities_map(cities: Dict[str, str]) -> bool:
             except Exception:
                 pass
             return False
+
+
+def _valid_city_code(code: str) -> bool:
+    """城市码能不能用。
+
+    码的形态（数据事实）：地级市 4 位数字（`1301`）、直辖市 2 位（`11`）、
+    台湾 22 条是 GeoNames 第三方 id（`tw1665194`）—— 一律只允许
+    **字母 / 数字 / 下划线 / 连字符**，且长度不超过 32 字节。
+    """
+    if not code:
+        return False
+    if len(code.encode("utf-8")) > MAX_CITY_CODE_BYTES:
+        return False
+    for ch in code:
+        if not (ch.isalnum() or ch in "_-"):
+            return False
+    return True
 
 
 def _valid_city(city: str) -> bool:
@@ -587,15 +724,19 @@ def _fetch_weather(lat: float, lon: float, city: str) -> Optional[Dict[str, Any]
     }
 
 
-def _refresh_city(city: str) -> Optional[Dict[str, Any]]:
-    """抓一次并写缓存。成功返回快照，失败返回 None（旧缓存保持不动）。"""
-    _, lat, lon = _coords(city)
-    name = _coords(city)[0]
+def _refresh_place(name: str, lat: float, lon: float) -> Optional[Dict[str, Any]]:
+    """按确定的坐标抓一次并写缓存。成功返回快照，失败返回 None（旧缓存保持不动）。"""
     snapshot = _fetch_weather(lat, lon, name)
     if snapshot is None:
         return None
     _write_cache(snapshot)
     return snapshot
+
+
+def _refresh_city(city: str) -> Optional[Dict[str, Any]]:
+    """按城市名抓一次并写缓存（后台批量刷新用；坐标走城市库解析）。"""
+    name, lat, lon = _coords(city)
+    return _refresh_place(name, lat, lon)
 
 
 # ------------------------------------------------------------------ 对外接口
@@ -606,9 +747,9 @@ def read_weather_snapshot(device_id: str | None = None) -> dict:
     抓取失败时**保留上一次缓存**继续提供；缓存本身缺失/损坏才返回空对象。
     """
     try:
-        city = _resolve_city(device_id)
+        name, lat, lon = _resolve_place(device_id)
         cache = _read_cache()
-        snapshot = _snapshot_for(cache, city)
+        snapshot = _snapshot_for(cache, name)
         ttl = _weather_config()["ttl_seconds"]
         if snapshot is not None and _is_fresh(snapshot, ttl):
             return _view(snapshot)
@@ -616,10 +757,10 @@ def read_weather_snapshot(device_id: str | None = None) -> dict:
         with _FETCH_LOCK:
             # 双检：等锁期间可能别的线程已经抓到新的
             cache = _read_cache()
-            snapshot = _snapshot_for(cache, city)
+            snapshot = _snapshot_for(cache, name)
             if snapshot is not None and _is_fresh(snapshot, ttl):
                 return _view(snapshot)
-            fresh = _refresh_city(city)
+            fresh = _refresh_place(name, lat, lon)
             if fresh is not None:
                 return _view(fresh)
             if snapshot is not None:
@@ -630,81 +771,160 @@ def read_weather_snapshot(device_id: str | None = None) -> dict:
         return {}
 
 
-def _resolve_city(device_id: str | None) -> str:
-    """设备城市（权威源）→ 城市名；没有就用默认城市。"""
+def _read_city_code(device_id: str | None) -> str:
+    """设备上报的城市行政区划码（没有则空串）。"""
+    if not device_id:
+        return ""
+    storage = _storage()
+    if storage is not None:
+        getter = getattr(storage, "get_city_code", None)
+        if callable(getter):
+            try:
+                return str(getter(str(device_id)) or "").strip()
+            except Exception:
+                pass
+    return _read_city_codes_map().get(str(device_id), "")
+
+
+def _resolve_place(device_id: str | None) -> Tuple[str, float, float]:
+    """设备城市（权威源）→ (显示名, 纬度, 经度)。
+
+    **按行政区划码优先，中文名兜底**（L-4b）：
+    1. 设备上报了 `city_code` → 直接按码查城市库（精确命中，含台湾第三方 id）；
+    2. 否则按设备上报的城市名查（中文名 → 城市库；英文拼音 → 老表）；
+    3. 都没有 → 默认城市（config.yaml）。
+
+    显示名一律是**中文名** —— 天气文案与缓存键都用它。
+    """
+    code = _read_city_code(device_id)
+    if code:
+        hit = _coords_by_code(code)
+        if hit is not None:
+            return hit
     if device_id:
         storage = _storage()
+        reported = ""
         if storage is not None:
             getter = getattr(storage, "get_city", None)
             if callable(getter):
                 try:
                     reported = str(getter(str(device_id)) or "").strip()
-                    if reported:
-                        return reported
                 except Exception:
-                    pass
-        cities = _read_cities_map()
-        reported = cities.get(str(device_id))
+                    reported = ""
+        if not reported:
+            reported = _read_cities_map().get(str(device_id), "")
         if reported:
-            return str(reported)
-    return _default_city()[0]
+            hit = _lookup_city(str(reported))
+            if hit is not None:
+                return hit
+    return _default_city()
 
 
-def set_city(city: str, device_id: str) -> bool:
+def _resolve_city(device_id: str | None) -> str:
+    """设备城市 → 显示名（中文名）；没有就用默认城市。"""
+    return _resolve_place(device_id)[0]
+
+
+def set_city(city: str, device_id: str, city_code: str = "") -> bool:
     """记录设备上报的城市 → 写 storage/settings.json 的权威城市表。
+
+    `city_code` 是**可选**的行政区划码（L-4b）：
+    - 给了 → 一并存进 `city_codes`，取坐标时**按码优先**；
+    - 没给 / 非法 → 只记城市名，取坐标走中文名/英文名路径（向后兼容老固件）。
+
+    **只有码、没有名**（L-4b）也接受：按码反查中文名再落库，
+    不会把码整条丢掉。
 
     非法城市返回 False。
     """
     name = str(city or "").strip()
     device = str(device_id or "").strip()
-    if not name or not device:
-        return False
-    if not _valid_city(name):
+    if not device:
         return False
     for ch in device:
         code = ord(ch)
         if code < 0x20 or code == 0x7F:
             return False
+    code_value = str(city_code or "").strip()
+    if code_value and not _valid_city_code(code_value):
+        code_value = ""   # 码不合法 → 当没上报，不污染权威源
+    if not name:
+        # **只有码、没有名**（L-4b）：按码反查中文名再落库。
+        # 不能就这么返回 False —— 那样码会被整条丢掉，
+        # 设备下次心跳再报一次还是丢，等于这条路径空转。
+        if not code_value:
+            return False
+        hit = _coords_by_code(code_value)
+        if hit is None:
+            return False
+        name = hit[0]
+    if not _valid_city(name):
+        return False
     storage = _storage()
+    ok = False
     if storage is not None:
         setter = getattr(storage, "set_city", None)
         if callable(setter):
             try:
-                if setter(device, name):
-                    print(f"[weather] 记录城市：{device} → {name}")
-                    return True
+                ok = bool(setter(device, name))
             except Exception as exc:
                 print(f"[weather] 记录城市失败：{exc}")
-    cities = _read_cities_map()
-    cities[device] = name
-    ok = _write_cities_map(cities)
+                ok = False
+        if ok and code_value:
+            code_setter = getattr(storage, "set_city_code", None)
+            if callable(code_setter):
+                try:
+                    code_setter(device, code_value)
+                except Exception as exc:
+                    print(f"[weather] 记录城市码失败：{exc}")
+    if not ok:
+        cities = _read_cities_map()
+        cities[device] = name
+        ok = _write_cities_map(cities)
+        if ok and code_value:
+            codes = _read_city_codes_map()
+            codes[device] = code_value
+            _write_city_codes_map(codes)
     if ok:
-        print(f"[weather] 记录城市：{device} → {name}")
+        suffix = f"（码 {code_value}）" if code_value else ""
+        print(f"[weather] 记录城市：{device} → {name}{suffix}")
     return ok
 
 
 # ------------------------------------------------------------------ 后台任务
-def _background_cities() -> List[str]:
-    """后台要刷新的城市：默认城市 + 设备上报过的城市（去重、限量）。"""
-    cities: List[str] = []
-    default_name = _default_city()[0]
-    cities.append(default_name)
-    for reported in _read_cities_map().values():
-        name = _coords(str(reported))[0]
-        if name and name not in cities:
-            cities.append(name)
-        if len(cities) >= MAX_BACKGROUND_CITIES:
+def _background_places() -> List[Tuple[str, float, float]]:
+    """后台要刷新的地点：默认城市 + 设备上报过的城市（按码优先、去重、限量）。"""
+    places: List[Tuple[str, float, float]] = []
+    seen: List[str] = []
+    default_place = _default_city()
+    places.append(default_place)
+    seen.append(default_place[0])
+    codes = _read_city_codes_map()
+    names = _read_cities_map()
+    for device_id, reported in names.items():
+        code = codes.get(str(device_id), "")
+        place = None
+        if code:
+            place = _coords_by_code(code)
+        if place is None:
+            place = _lookup_city(str(reported))
+        if place is None:
+            continue
+        if place[0] and place[0] not in seen:
+            seen.append(place[0])
+            places.append(place)
+        if len(places) >= MAX_BACKGROUND_CITIES:
             break
-    return cities
+    return places
 
 
 def _refresh_all() -> None:
     """抓一轮所有相关城市（失败只记日志，不崩）。"""
-    for city in _background_cities():
+    for name, lat, lon in _background_places():
         try:
-            _refresh_city(city)
+            _refresh_place(name, lat, lon)
         except Exception as exc:
-            print(f"[weather] 后台抓取失败（{city}）：{exc}")
+            print(f"[weather] 后台抓取失败（{name}）：{exc}")
 
 
 async def _weather_loop() -> None:

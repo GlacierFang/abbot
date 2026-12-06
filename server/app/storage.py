@@ -302,6 +302,36 @@ class Storage:
             data["cities"] = cities
             return self.write_settings(data)
 
+    # ------------------------------------------------------------ 城市行政区划码（L-4b）
+    def get_city_code(self, device_id: str) -> str:
+        """取某设备上报的城市**行政区划码**（没有则空串）。
+
+        与 `cities` 表**分开存**：`cities` 是人可读的城市名（老数据也在这），
+        `city_codes` 是机器用的码（可能为空 —— 老固件不上报码）。
+        """
+        codes = self.read_settings().get("city_codes")
+        if not isinstance(codes, dict):
+            return ""
+        return str(codes.get(str(device_id)) or "")
+
+    def set_city_code(self, device_id: str, code: str) -> bool:
+        """记录设备的城市行政区划码到 `settings.json` 的 `city_codes` 里。
+
+        **空码不清除已有码**（与 `city` 语义一致：没上报不等于清掉）。
+        """
+        device_id = str(device_id or "").strip()
+        code = str(code or "").strip()
+        if not device_id or not code:
+            return False
+        with self._lock:
+            data = self.read_settings()
+            codes = data.get("city_codes")
+            if not isinstance(codes, dict):
+                codes = {}
+            codes[device_id] = code
+            data["city_codes"] = codes
+            return self.write_settings(data)
+
 
 def _as_bytes(data) -> bytes:
     if isinstance(data, (bytes, bytearray)):

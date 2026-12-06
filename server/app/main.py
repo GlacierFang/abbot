@@ -225,8 +225,10 @@ async def api_register(req: Request):
     secret_hex, created = get_storage().register_device(device_id)
     # 设备可在上报档案时一并带城市（明文请求同性质，不影响登记主流程）
     reported_city = str(data.get("city", "") or "").strip()
-    if reported_city:
-        set_weather_city(reported_city, device_id)
+    reported_code = str(data.get("city_code", "") or "").strip()
+    # 有名字**或**有码都要落库 —— 只有码时服务端按码反查中文名（L-4b）。
+    if reported_city or reported_code:
+        set_weather_city(reported_city, device_id, reported_code)
     print(f"[api] 设备登记：{device_id}（{'新设备' if created else '已有设备，取回原密钥'}）")
     return JSONResponse(
         {
@@ -288,9 +290,12 @@ async def api_bootstrap(req: Request):
         item["token"] = security.issue_token(device_id, item["rel_path"], secret)
 
     # 设备上报城市（档案字段）→ 写回服务端权威源 storage/settings.json
+    # `city_code` 是可选的行政区划码（L-4b）：给了就按码取坐标，没给走城市名。
     reported_city = str(payload.get("city") or "").strip()
-    if reported_city:
-        set_weather_city(reported_city, device_id)
+    reported_code = str(payload.get("city_code") or "").strip()
+    # 有名字**或**有码都要落库 —— 只有码时服务端按码反查中文名（L-4b）。
+    if reported_city or reported_code:
+        set_weather_city(reported_city, device_id, reported_code)
 
     weather_data = _weather_snapshot(device_id)
 
