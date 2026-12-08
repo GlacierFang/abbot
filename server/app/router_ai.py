@@ -31,6 +31,7 @@ import httpx
 
 from app import security
 from app.config import settings
+from app.device_bridge import read_pack_cards
 from app.speech_engine import SpeechError, get_speech_engine
 from app.storage import get_storage
 
@@ -316,7 +317,6 @@ class Router:
         return self._call_model(system_prompt, user_text)
 
     # ------------------------------------------------------------ 拍题导学
-    @staticmethod
     def _call_model_judge(self, user_text: str):
         """卡片追问：让模型顺带判「学生答对没有」（F8-2）。
 
@@ -470,10 +470,56 @@ class Router:
         return result
 
     # ------------------------------------------------------------ 语音
+    @staticmethod
+    def _card_context(device_id: str, context: Dict[str, Any]) -> tuple[str, str]:
+        """取「学生正在追问这张卡」的题干与标准答案。
+
+        设备端只带 **id**（`pack_id` / `card_id`）—— 它本地才有卡片正文，
+        而正文又不是每次都要重传的。所以服务端按 id **反查**：
+
+        1. 请求里已经带了 `question` / `answer`（老设备或自测）→ 直接用；
+        2. 否则按 `pack_id` + `card_id` 从服务端的学科包库存里解出那张卡。
+
+        查不到就返回空串 —— 追问退化成普通问答（宁可少给上下文，
+        也不能拿一张**别的卡**的答案去教学生）。
+        """
+        if not isinstance(context, dict):
+            return "", ""
+        question = str(context.get("question") or context.get("q") or "").strip()
+        answer = str(context.get("answer") or context.get("ans") or "").strip()
+        if question:
+            return question, answer
+
+        pack_id = str(context.get("pack_id") or "").strip()
+        card_id = str(context.get("card_id") or "").strip()
+        if not pack_id or not card_id:
+            return "", ""
+
+        storage = get_storage()
+        device = storage.get_device(device_id) or {}
+        secret_hex = str(device.get("device_secret_hex") or "")
+        try:
+            cards = read_pack_cards(storage.root, pack_id, secret_hex)
+        except Exception:
+            # 学科包缺失 / 密钥不对 / 密文损坏 —— 一律当「没有上下文」
+            return "", ""
+        for card in cards:
+            if not isinstance(card, dict):
+                continue
+            if str(card.get("id") or "").strip() != card_id:
+                continue
+            return (
+                str(card.get("question") or "").strip(),
+                str(card.get("answer") or "").strip(),
+            )
+        return "", ""
+
     def voice(self, device_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """语音指令 / 问答 / 卡片追问（三级分流）。"""
         payload = payload or {}
-        context_page = str(payload.get("context_page") or "").strip()
+        # 设备端发的是大写页名（"CARD" / "HOME" / "RESULT"）——
+        # 归一成小写再比对，否则卡片上下文分支永远进不去。
+        context_page = str(payload.get("context_page") or "").strip().lower()
         context = payload.get("context") or {}
         pcm_b64 = str(payload.get("pcm_base64") or "").strip()
         edu_stage = str(payload.get("edu_stage") or "").strip()
@@ -511,9 +557,10 @@ class Router:
         # 三级：卡片追问 —— 带卡片上下文
         context_hint = ""
         is_card_ask = False
-        if context_page == "card" and isinstance(context, dict) and context:
-            question = str(context.get("question") or context.get("q") or "")
-            answer = str(context.get("answer") or context.get("ans") or "")
+        if context_page == "card":
+            # 正文按 id 反查（设备端只带 id）—— 查不到就不给上下文，
+            # 但**仍然按卡片追问处理**（走判对错那条路）。
+            question, answer = self._card_context(device_id, context)
             if question:
                 is_card_ask = True
                 context_hint = (
@@ -547,7 +594,12 @@ class Router:
             "status": "SOLVED",
             "display_markdown": answer_text,
             "feynman_question": "",
-            "speech_text": transcript,
+            # **播报的是 AI 的回答，不是学生刚说的话。**
+            # 原先这里填 transcript（学生的原话），_attach_audio() 拿它去合成 TTS ——
+            # 于是喇叭播出的是学生的提问本身，学生压根听不到答案。
+            # 学生的转写另存 `transcript`（设备端解“口述你的思路”对不上时能查）。
+            "speech_text": answer_text,
+            "transcript": transcript,
             "effective_remaining_quota": self.effective_remaining(device_id),
         }
         if is_card_ask:
