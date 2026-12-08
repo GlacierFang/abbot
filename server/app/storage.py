@@ -251,6 +251,18 @@ class Storage:
         except OSError:
             return []
 
+    def list_pack_files(self, pack_id: str) -> List[str]:
+        """列出学科包目录下的文件（排序）。
+
+        设备端要把整个包（meta.json / index.idx / cards.enc）都拉到 TF 卡上，
+        只给 meta.json 的话，卡片永远解密不出来。
+        """
+        d = self.packs_dir / pack_id
+        try:
+            return sorted(p.name for p in d.iterdir() if p.is_file())
+        except OSError:
+            return []
+
     def write_pack_file(self, pack_id: str, filename: str, data) -> bool:
         """写学科包文件：`packs/<pack_id>/<filename>`。"""
         return _atomic_write(self.packs_dir / str(pack_id) / str(filename), _as_bytes(data))

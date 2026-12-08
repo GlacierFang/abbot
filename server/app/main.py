@@ -274,11 +274,15 @@ async def api_bootstrap(req: Request):
     # 待更新学科包 / 电子书
     local_packs = set(payload.get("local_packs") or [])
     local_books = set(payload.get("local_books") or [])
-    pending_packs = [
-        {"pack_id": pid, "rel_path": f"packs/{pid}/meta.json"}
-        for pid in storage.list_pack_ids()
-        if pid not in local_packs
-    ]
+    # 待更新学科包：**整个包**都要下发（meta.json / index.idx / cards.enc）。
+    #   只给 meta.json 的话，设备端拿不到 cards.enc —— 卡片永远解密不出来
+    #   （真机与模拟器同一条链路，这里漏了就是真机也翻不了卡）。
+    pending_packs = []
+    for pid in storage.list_pack_ids():
+        if pid in local_packs:
+            continue
+        for fname in storage.list_pack_files(pid):
+            pending_packs.append({"pack_id": pid, "rel_path": f"packs/{pid}/{fname}"})
     pending_books = [
         {"book_id": bid, "rel_path": f"books/{bid}/{bid}.txt"}
         for bid in storage.list_book_ids()
