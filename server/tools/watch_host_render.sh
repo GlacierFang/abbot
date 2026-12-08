@@ -59,7 +59,9 @@ while true; do
         BIN=${BIN:-/mnt/openclaw/.openclaw/workspace/abbot/firmware/test/host_render/build/host_render}
         BACKUP=${BACKUP:-/tmp/abbot_host_render.lastgood}
         if [ -x "$BIN" ]; then cp -f "$BIN" "$BACKUP"; fi
-        if bash "$BUILD_SH" >> "$LOG" 2>&1; then
+        # --net：部署用的二进制是**模拟器**（带真加密 + 真联网），
+        #         门禁模式（零系统包）留给 CI。
+        if bash "$BUILD_SH" --net >> "$LOG" 2>&1; then
             log "重建成功，重启 $SERVICE 让面板用上新二进制"
             systemctl --user restart "$SERVICE" >> "$LOG" 2>&1
         else
