@@ -66,6 +66,11 @@
   .dsjoy button.hit{background:#2559c4;color:#fff;border-color:#2559c4}
   .dsjoy .dsstick.armed{background:#b45309;color:#fff;border-color:#b45309}
   .dshint{font-size:12.5px;color:var(--mut);text-align:center;margin:0 0 10px;line-height:1.7}
+  .dsenv{margin:10px 0 0}
+  .dsenv summary{cursor:pointer;font-size:13px;color:var(--mut)}
+  .dsenvbody{margin-top:8px;padding:10px;border:1px dashed var(--line);border-radius:8px;background:#fbfcfd}
+  .dsenvbody .row{margin-bottom:8px}
+  .dsenvbody input{flex:1 1 200px}
   details{margin-top:12px}
   summary{cursor:pointer;font-size:13.5px;color:var(--mut)}
   /* ===== 文档中心 ===== */
@@ -242,6 +247,28 @@
             <div class="row">
               <button class="sec" id="dsReset">复位（模拟设备重启）</button>
             </div>
+            <details class="dsenv">
+              <summary>模拟设备环境（模拟器控制台）</summary>
+              <div class="dsenvbody">
+                <div class="row">
+                  <label>这台设备</label>
+                  <button class="sec" id="dsBare">出厂裸机（走首次开机）</button>
+                  <button class="sec" id="dsOnline">已配网已联网（直达首页）</button>
+                </div>
+                <div class="row">
+                  <label for="dsAps">周围热点</label>
+                  <input type="text" id="dsAps" placeholder="Home_WiFi:-45:1;Guest:-72:0">
+                  <button class="sec" id="dsApsBtn">注入</button>
+                </div>
+                <div class="row">
+                  <label>下次连接</label>
+                  <button class="sec" id="dsConnOk">成功</button>
+                  <button class="sec" id="dsConnFail">失败（密码错）</button>
+                </div>
+                <p class="dshint">热点格式：<code>名称:信号dBm:是否加密</code>，多个用 <code>;</code> 分隔。<br>
+                这里改的是**设备所处的环境**（无线电 / 出厂状态），界面与流程仍由固件自己的代码跑。</p>
+              </div>
+            </details>
           </div>
           <div class="dsjoy" id="dsJoy">
             <button class="dsup" data-dir="UP" title="上推">▲</button>
@@ -553,6 +580,7 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
       if (typeof window.__simSessionLost === 'function') window.__simSessionLost();
       throw new Error('请先登录');
     }
+    if (r.status === 503) throw new Error('渲染器正在重启，稍候自动恢复');
     if (!r.ok) throw new Error('取帧失败 ' + r.status);
     const buf = await r.arrayBuffer();
     if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
@@ -776,6 +804,29 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     const rst = $('dsReset');
     if (rst) rst.addEventListener('click', function () {
       run(function () { return simPost('reset', {}); });
+    });
+    /* 模拟设备环境：出厂裸机 / 已配网已联网 */
+    const bare = $('dsBare');
+    if (bare) bare.addEventListener('click', function () {
+      run(function () { return simPost('device', { state: 'bare' }); });
+    });
+    const online = $('dsOnline');
+    if (online) online.addEventListener('click', function () {
+      run(function () { return simPost('device', { state: 'online' }); });
+    });
+    /* 注入周围热点（模拟无线电环境） */
+    const apsBtn = $('dsApsBtn');
+    if (apsBtn) apsBtn.addEventListener('click', function () {
+      run(function () { return simPost('wifi-aps', { aps: $('dsAps').value }); });
+    });
+    /* 下次连接结果 */
+    const connOk = $('dsConnOk');
+    if (connOk) connOk.addEventListener('click', function () {
+      run(function () { return simPost('wifi-result', { ok: true }); });
+    });
+    const connFail = $('dsConnFail');
+    if (connFail) connFail.addEventListener('click', function () {
+      run(function () { return simPost('wifi-result', { ok: false }); });
     });
   }
 

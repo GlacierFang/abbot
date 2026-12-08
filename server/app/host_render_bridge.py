@@ -288,7 +288,7 @@ class HostRenderBridge:
                 return self._command(line)
 
     def reset(self) -> bytes:
-        """复位到首页（丢掉当前导航状态）。"""
+        """复位 = 模拟设备重启：重走固件自己的开机判定 + 给一帧开机画面。"""
         with self._lock:
             try:
                 return self._command("reset")
@@ -296,3 +296,50 @@ class HostRenderBridge:
                 self._kill()
                 self._spawn()
                 return self._command("reset")
+
+    # ---------------------------------------------------------------- 模拟设备环境
+
+    def device_state(self, state: str) -> bytes:
+        """换一台「设备」：bare = 出厂裸机（首次开机流程），online = 已配网已联网。
+
+        改的是**设备的初始状态**，不是界面 —— 界面与流程仍由固件自己的代码跑。
+        """
+        s = (state or "").strip().lower()
+        if s not in ("bare", "online"):
+            raise HostRenderError("未知设备状态：" + (state or ""))
+        with self._lock:
+            line = f"device {s}"
+            try:
+                return self._command(line)
+            except HostRenderError:
+                self._kill()
+                self._spawn()
+                return self._command(line)
+
+    def wifi_aps(self, csv: str) -> bytes:
+        """注入「扫描到的热点」—— 模拟无线电环境，不是伪造界面。
+
+        格式：``SSID:信号dBm:是否加密;SSID2:-60:1``（真机扫到什么就是什么）。
+        """
+        body = (csv or "").strip()
+        if "\n" in body or "\r" in body:
+            raise HostRenderError("热点列表不能含换行")
+        with self._lock:
+            line = f"wifi aps {body}".rstrip()
+            try:
+                return self._command(line)
+            except HostRenderError:
+                self._kill()
+                self._spawn()
+                return self._command(line)
+
+    def wifi_result(self, ok: bool) -> bytes:
+        """设定下一次连接的结果（成功 / 失败）。"""
+        with self._lock:
+            line = "wifi connect ok" if ok else "wifi connect fail"
+            try:
+                return self._command(line)
+            except HostRenderError:
+                self._kill()
+                self._spawn()
+                return self._command(line)

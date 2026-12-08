@@ -510,10 +510,49 @@ def _weather_snapshot(device_id: str = "") -> Dict[str, Any]:
 
 
 # ================================================================ Admin 会话
-_SESSIONS: Dict[str, Dict[str, float]] = {}
+#
+# 会话**落盘**：服务重启（固件看门狗重建 host 渲染器后会自动重启网关）
+# 不该把管理员踢下线 —— 之前会话只在内存里，重启即失效，
+# 管理台「真机画面」轮询拿到 401 就停，画布停在最后一帧
+# （常常正好是开机画面），看起来像「卡死」。
+_SESSION_FILE = Path(__file__).resolve().parents[1] / "data" / "sessions.json"
 SESSION_COOKIE = "sg_session"
 SESSION_IDLE_TTL = 2 * 3600  # 2 小时无操作闲置过期
 SESSION_ABS_TTL = 7 * 24 * 3600  # 7 天绝对过期
+
+
+def _sessions_load() -> Dict[str, Dict[str, float]]:
+    """读回上次进程留下的会话（过期的直接丢掉）。"""
+    try:
+        raw = json.loads(_SESSION_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    now = time.time()
+    out: Dict[str, Dict[str, float]] = {}
+    for token, item in (raw or {}).items():
+        try:
+            created = float(item["created"])
+            last = float(item["last"])
+        except Exception:
+            continue
+        if now - created > SESSION_ABS_TTL or now - last > SESSION_IDLE_TTL:
+            continue
+        out[str(token)] = {"created": created, "last": last}
+    return out
+
+
+def _sessions_save() -> None:
+    """把会话写回磁盘（原子替换）。写失败不致命 —— 只是重启后会掉线。"""
+    try:
+        _SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _SESSION_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_SESSIONS), encoding="utf-8")
+        tmp.replace(_SESSION_FILE)
+    except Exception:
+        pass
+
+
+_SESSIONS: Dict[str, Dict[str, float]] = _sessions_load()
 
 
 def _session_ok(req: Request) -> bool:
@@ -524,9 +563,11 @@ def _session_ok(req: Request) -> bool:
     now = time.time()
     if now - sess["created"] > SESSION_ABS_TTL:
         _SESSIONS.pop(token, None)
+        _sessions_save()
         return False
     if now - sess["last"] > SESSION_IDLE_TTL:
         _SESSIONS.pop(token, None)
+        _sessions_save()
         return False
     sess["last"] = now
     return True
@@ -562,6 +603,7 @@ async def admin_login(req: Request):
     token = secrets.token_urlsafe(32)
     now = time.time()
     _SESSIONS[token] = {"created": now, "last": now}
+    _sessions_save()
     resp = JSONResponse({"ok": True, "msg": "登录成功"})
     resp.set_cookie(
         SESSION_COOKIE, token, httponly=True, samesite="strict", max_age=SESSION_ABS_TTL, path="/"
@@ -574,6 +616,7 @@ async def admin_logout(req: Request):
     """退出登录（清除 Session Cookie）。"""
     token = req.cookies.get(SESSION_COOKIE, "")
     _SESSIONS.pop(token, None)
+    _sessions_save()
     resp = JSONResponse({"ok": True, "msg": "已退出"})
     resp.delete_cookie(SESSION_COOKIE, path="/")
     return resp
@@ -956,6 +999,130 @@ async def admin_device_sim_clock(req: Request):
         )
     try:
         frame = await run_in_threadpool(bridge.set_clock, epoch)
+    except HostRenderError as exc:
+        return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
+    return Response(
+        content=frame,
+        media_type="application/octet-stream",
+        headers={
+            "X-Frame-Width": str(FRAME_W),
+            "X-Frame-Height": str(FRAME_H),
+            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/admin/api/device-sim/device")
+async def admin_device_sim_device(req: Request):
+    """换一台「设备」：出厂裸机（首次开机流程）/ 已配网已联网。
+
+    改的是**设备的初始状态**（像换了一台新机器），界面与流程仍由固件跑。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    raw = await req.body()
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+    except (ValueError, UnicodeDecodeError):
+        data = {}
+    state = str(data.get("state", "")).strip().lower()
+    if state not in ("bare", "online"):
+        return JSONResponse({"ok": False, "msg": "未知设备状态"}, status_code=400)
+    bridge = _host_render_bridge()
+    if not bridge.available():
+        return JSONResponse(
+            {"ok": False, "msg": "固件回显未就绪：host 渲染器尚未构建"}, status_code=503
+        )
+    # 模拟 TF 卡里的设备档案也跟着改：裸机 = 未登记，已联网 = 已登记
+    try:
+        prof = get_storage().root / "sim" / "config" / "profile.json"
+        prof.parent.mkdir(parents=True, exist_ok=True)
+        doc = {}
+        if prof.is_file():
+            try:
+                doc = json.loads(prof.read_text(encoding="utf-8"))
+            except Exception:
+                doc = {}
+        doc["paired"] = (state == "online")
+        prof.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        frame = await run_in_threadpool(bridge.device_state, state)
+    except HostRenderError as exc:
+        return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
+    return Response(
+        content=frame,
+        media_type="application/octet-stream",
+        headers={
+            "X-Frame-Width": str(FRAME_W),
+            "X-Frame-Height": str(FRAME_H),
+            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/admin/api/device-sim/wifi-aps")
+async def admin_device_sim_wifi_aps(req: Request):
+    """注入「扫描到的无线热点」—— 模拟无线电环境，不是伪造界面。
+
+    格式：``SSID:信号dBm:是否加密;SSID2:-60:1``（真机扫到什么就是什么）。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    raw = await req.body()
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+    except (ValueError, UnicodeDecodeError):
+        data = {}
+    aps = str(data.get("aps", ""))
+    bridge = _host_render_bridge()
+    if not bridge.available():
+        return JSONResponse(
+            {"ok": False, "msg": "固件回显未就绪：host 渲染器尚未构建"}, status_code=503
+        )
+    try:
+        frame = await run_in_threadpool(bridge.wifi_aps, aps)
+    except HostRenderError as exc:
+        return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
+    return Response(
+        content=frame,
+        media_type="application/octet-stream",
+        headers={
+            "X-Frame-Width": str(FRAME_W),
+            "X-Frame-Height": str(FRAME_H),
+            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/admin/api/device-sim/wifi-result")
+async def admin_device_sim_wifi_result(req: Request):
+    """设定下一次 Wi-Fi 连接的结果（成功 / 失败）。"""
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    raw = await req.body()
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+    except (ValueError, UnicodeDecodeError):
+        data = {}
+    ok = bool(data.get("ok", True))
+    bridge = _host_render_bridge()
+    if not bridge.available():
+        return JSONResponse(
+            {"ok": False, "msg": "固件回显未就绪：host 渲染器尚未构建"}, status_code=503
+        )
+    try:
+        frame = await run_in_threadpool(bridge.wifi_result, ok)
     except HostRenderError as exc:
         return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
     return Response(
@@ -1531,6 +1698,143 @@ def clean_book_data(raw: bytes, suffix: str, book_id: str, title: str) -> Dict[s
 
 
 # ================================================================ 全局异常 & 静态页
+# ================================================================ 管理台 · 文档中心
+"""
+把 abbot 相关的 Markdown 文档在管理台里直接读。
+
+**只走白名单**（`ADMIN_DOCS`）—— 不像 `/admin/api/memory/<path>` 那样开放任意路径，
+避免把服务端目录结构变成可遍历的资源。
+"""
+
+# abbot 仓库根：`server/app/main.py` → 上两级
+ABBOT_ROOT = Path(__file__).resolve().parents[2]
+# 项目文档区（USER.md 约定：项目 Markdown 一律放 /mnt/openclaw/docs/）
+PROJECT_DOCS_ROOT = Path(os.environ.get("ABBOT_DOCS_DIR") or "/mnt/openclaw/docs")
+
+ADMIN_DOCS: list[Dict[str, Any]] = [
+    {
+        "id": "abbot-service",
+        "group": "项目文档",
+        "title": "abbot 服务总览",
+        "desc": "ESP32-S3 学科盒子固件 + FastAPI 后台：端口 18843、公网 /abbot/、8 个模块重建状态",
+        "path": PROJECT_DOCS_ROOT / "services" / "abbot.md",
+    },
+    {
+        "id": "abbot-echo",
+        "group": "项目文档",
+        "title": "abbot 固件回显调试台",
+        "desc": "管理台「真机画面」这一屏：host 渲染固件 UI 源码，逐像素等于真机屏",
+        "path": PROJECT_DOCS_ROOT / "abbot-固件回显调试台.md",
+    },
+    {
+        "id": "repo-readme",
+        "group": "仓库文档",
+        "title": "README · 学科盒子",
+        "desc": "本地优先、云端增强的随身学习终端：ESP32-S3-CAM + 树莓派 4B 网关",
+        "path": ABBOT_ROOT / "README.md",
+    },
+    {
+        "id": "repo-recovery",
+        "group": "仓库文档",
+        "title": "abbot 恢复说明",
+        "desc": "2026-12-03 数据恢复作业：firmware 来自 GitHub，server 来自 PC 盘 carve",
+        "path": ABBOT_ROOT / "README-恢复说明.md",
+    },
+    {
+        "id": "repo-rebuild-spec",
+        "group": "仓库文档",
+        "title": "服务端重建规格 REBUILD-SPEC",
+        "desc": "8 个后端模块重建的唯一口径，逐字对齐 main.py 调用面与固件解析契约",
+        "path": ABBOT_ROOT / "server" / "REBUILD-SPEC.md",
+    },
+    {
+        "id": "repo-cloud-contract",
+        "group": "仓库文档",
+        "title": "云端接口与 AI 推理引擎契约",
+        "desc": "云端接口 + AI 推理协议：依 main.py / 测试 / 固件解析器重建",
+        "path": ABBOT_ROOT / "server" / "doc" / "05-云端接口与AI推理引擎契约.md",
+    },
+    {
+        "id": "repo-ui-plan",
+        "group": "仓库文档",
+        "title": "固件 UI 层实现计划",
+        "desc": "UI 层实现计划与已修的分页偏移 bug（真页起点反推）",
+        "path": ABBOT_ROOT / "firmware" / "PLAN-ui-layer.md",
+    },
+    {
+        "id": "hardware-audit",
+        "group": "核查报告",
+        "title": "硬件使用现状核查",
+        "desc": "逐件核查麦克风/喇叭/摄像头/摇杆的实际接线完成度，定位两条断链",
+        "path": PROJECT_DOCS_ROOT / "abbot-硬件使用现状核查.md",
+    },
+    {
+        "id": "hw-modules",
+        "group": "核查报告",
+        "title": "硬件接线补齐 · 模块拆分清单",
+        "desc": "按功能域重组为 10 个功能段 + 4 个公共基础块 + 2 条全局横切规则，含依赖与执行批次",
+        "path": PROJECT_DOCS_ROOT / "abbot-硬件接线补齐-模块拆分.md",
+    },
+]
+
+_ADMIN_DOCS_BY_ID = {d["id"]: d for d in ADMIN_DOCS}
+
+
+@app.get("/admin/api/docs")
+async def admin_docs(req: Request):
+    """文档清单：标题 / 分组 / 行数 / 大小 / 更新时间。"""
+    if (fail := _require_session(req)):
+        return fail
+    items = []
+    for d in ADMIN_DOCS:
+        p: Path = d["path"]
+        entry: Dict[str, Any] = {
+            "id": d["id"],
+            "group": d["group"],
+            "title": d["title"],
+            "desc": d["desc"],
+            "path": str(p),
+            "exists": p.exists(),
+            "size": 0,
+            "lines": 0,
+            "mtime": "",
+        }
+        if p.exists():
+            try:
+                st = p.stat()
+                entry["size"] = st.st_size
+                entry["mtime"] = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    entry["lines"] = sum(1 for _ in f)
+            except OSError:
+                pass
+        items.append(entry)
+    groups: list[str] = []
+    for it in items:
+        if it["group"] not in groups:
+            groups.append(it["group"])
+    return JSONResponse({"ok": True, "msg": "ok", "data": {"docs": items, "groups": groups}})
+
+
+@app.get("/admin/api/docs/{doc_id}")
+async def admin_doc_content(req: Request, doc_id: str):
+    """单篇文档的 Markdown 原文（只允许白名单里的 .md）。"""
+    if (fail := _require_session(req)):
+        return fail
+    d = _ADMIN_DOCS_BY_ID.get(doc_id)
+    if not d:
+        return JSONResponse({"ok": False, "msg": "没有这篇文档"}, status_code=404)
+    p: Path = d["path"]
+    if p.suffix != ".md" or not p.exists():
+        return JSONResponse({"ok": False, "msg": "文档还没找到"}, status_code=404)
+    try:
+        content = p.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        print(f"[admin] 读取文档失败 {p}: {e}")
+        return JSONResponse({"ok": False, "msg": "文档读不出来"}, status_code=500)
+    return JSONResponse({"ok": True, "msg": "ok", "data": {"id": doc_id, "title": d["title"], "content": content}})
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(req: Request, exc: Exception):
     """全局兜底 —— 异常不泄到设备端，只记服务端日志。"""
@@ -1572,3 +1876,21 @@ async def ui_asset(name: str):
     if not p.exists() or not p.is_file():
         return JSONResponse({"code": CODE_OK, "msg": "not found"}, status_code=404)
     return FileResponse(str(p))
+
+
+@app.get("/web/{name}")
+async def web_asset(name: str):
+    """管理台静态资源（目前只有 markdown 渲染器 marked.min.js）。
+
+    只放行 `web/` 目录下的 `.js`，别的一律不给 —— 目录穿越和任意文件下载都堵掉。
+    """
+    if not name.endswith(".js") or "/" in name or "\\\\" in name:
+        return JSONResponse({"code": CODE_OK, "msg": "not found"}, status_code=404)
+    p = (WEB_DIR / name).resolve()
+    try:
+        p.relative_to(WEB_DIR.resolve())
+    except ValueError:
+        return JSONResponse({"code": CODE_OK, "msg": "not found"}, status_code=404)
+    if not p.exists() or not p.is_file():
+        return JSONResponse({"code": CODE_OK, "msg": "not found"}, status_code=404)
+    return FileResponse(str(p), media_type="application/javascript")
