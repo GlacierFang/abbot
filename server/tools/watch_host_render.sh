@@ -28,7 +28,8 @@ fingerprint() {
     # 参与 host 编译的全部输入：固件 UI 源码 + 头文件 + host 侧胶水 + lv_conf
     {
         cd "$FW_DIR" || return 1
-        git rev-parse HEAD 2>/dev/null || echo nogit
+        # 只看**文件内容时间** —— 不看 git HEAD：
+        # 提交一次并不会改代码，却会让指纹变 → 白白重建 + 重启（把面板打断）。
         find src include test/host_render -type f \
              \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.sh' \) \
              -printf '%T@ %p\n' 2>/dev/null | sort
