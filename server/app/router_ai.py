@@ -317,6 +317,34 @@ class Router:
 
     # ------------------------------------------------------------ 拍题导学
     @staticmethod
+    def _call_model_judge(self, user_text: str):
+        """卡片追问：让模型顺带判「学生答对没有」（F8-2）。
+
+        返回 (给学生的讲解, 是否答对)。
+        模型没给 JSON / 给的不是 JSON / 判不出来 —— 一律按**没答对**处理：
+        宁可少记一次「已学」，也不要误记（误记会掩盖「还没学会」）。
+        """
+        raw = self._call_model(_VOICE_SYSTEM_PROMPT, user_text)
+        text = _strip_json_fence(raw)
+        data = None
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            start = text.find("{")
+            end = text.rfind("}")
+            if start >= 0 and end > start:
+                try:
+                    data = json.loads(text[start : end + 1])
+                except json.JSONDecodeError:
+                    data = None
+        if not isinstance(data, dict):
+            return raw.strip(), False
+        answer = str(data.get("answer") or "").strip() or raw.strip()
+        correct = data.get("correct")
+        if isinstance(correct, str):
+            correct = correct.strip().lower() in ("true", "yes", "1")
+        return answer, bool(correct)
+
     def _parse_solve_payload(raw: str) -> Dict[str, Any]:
         """把模型输出解析成业务 dict。
 
@@ -482,22 +510,38 @@ class Router:
         grade_anchor = derive_grade_anchor(edu_stage, enrollment_year)
         # 三级：卡片追问 —— 带卡片上下文
         context_hint = ""
+        is_card_ask = False
         if context_page == "card" and isinstance(context, dict) and context:
             question = str(context.get("question") or context.get("q") or "")
             answer = str(context.get("answer") or context.get("ans") or "")
             if question:
+                is_card_ask = True
                 context_hint = (
                     f"\n学生正在追问这张卡片：{question}"
                     + (f"（标准答案：{answer}）" if answer else "")
                     + "请就这张卡片继续讲解。"
                 )
 
-        user_text = (
-            f"当前学段：{grade_anchor}。\n"
-            f"学生说：{transcript}{context_hint}\n"
-            "请直接回答学生的问题，口语化、简洁。"
-        )
-        answer_text = self._call_model(_VOICE_SYSTEM_PROMPT, user_text)
+        # F8-2：卡片追问时，**顺便判一下学生答对没有**（设备端据此记「已学」）。
+        # 判不出来（模型没给 / 给的不是 JSON）就当没答对 —— 不误记比误记强。
+        if is_card_ask:
+            judge_text = (
+                f"当前学段：{grade_anchor}。\n"
+                f"学生说：{transcript}{context_hint}\n"
+                "请只输出一个 JSON 对象（不要解释、不要代码块）：\n"
+                '{"correct":true 或 false, "answer":"给学生的讲解，口语化、简洁"}\n'
+                "其中 correct 表示学生刚才的回答**是否正确**（按上面的标准答案判断；"
+                "学生没答或答非所问一律 false）。"
+            )
+            answer_text, correct = self._call_model_judge(judge_text)
+        else:
+            user_text = (
+                f"当前学段：{grade_anchor}。\n"
+                f"学生说：{transcript}{context_hint}\n"
+                "请直接回答学生的问题，口语化、简洁。"
+            )
+            answer_text = self._call_model(_VOICE_SYSTEM_PROMPT, user_text)
+            correct = False
 
         result: Dict[str, Any] = {
             "status": "SOLVED",
@@ -506,6 +550,9 @@ class Router:
             "speech_text": transcript,
             "effective_remaining_quota": self.effective_remaining(device_id),
         }
+        if is_card_ask:
+            # 只有卡片追问才带这个标记（别的路径没有「对错」这回事）
+            result["correct"] = bool(correct)
         self._attach_audio(device_id, result)
         return result
 
