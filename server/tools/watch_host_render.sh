@@ -54,11 +54,20 @@ while true; do
     prev=$(cat "$STATE_FILE" 2>/dev/null || echo '')
     if [ -n "$cur" ] && [ "$cur" != "$prev" ]; then
         log "固件源码有变化（指纹 $prev → $cur），重建 host 渲染器"
+        # build.sh 会先 rm -rf 产物目录 —— 编译失败就等于**面板直接瘫掉**（503）。
+        # 所以先留一份上一版好的，失败就换回去：面板永远有画面可看。
+        BIN=${BIN:-/mnt/openclaw/.openclaw/workspace/abbot/firmware/test/host_render/build/host_render}
+        BACKUP=${BACKUP:-/tmp/abbot_host_render.lastgood}
+        if [ -x "$BIN" ]; then cp -f "$BIN" "$BACKUP"; fi
         if bash "$BUILD_SH" >> "$LOG" 2>&1; then
             log "重建成功，重启 $SERVICE 让面板用上新二进制"
             systemctl --user restart "$SERVICE" >> "$LOG" 2>&1
         else
-            log "重建失败 —— 面板继续用旧二进制（错误见本日志）"
+            log "重建失败 —— 回滚到上一版二进制（错误见本日志）"
+            if [ -x "$BACKUP" ]; then
+                mkdir -p "$(dirname "$BIN")"
+                cp -f "$BACKUP" "$BIN"
+            fi
         fi
         echo "$cur" > "$STATE_FILE"
     fi
