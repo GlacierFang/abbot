@@ -68,6 +68,30 @@
   .dshint{font-size:12.5px;color:var(--mut);text-align:center;margin:0 0 10px;line-height:1.7}
   details{margin-top:12px}
   summary{cursor:pointer;font-size:13.5px;color:var(--mut)}
+  /* ===== 文档中心 ===== */
+  .doclist{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+  .docitem{border:1px solid var(--line);border-radius:9px;padding:10px 12px;cursor:pointer;background:#fbfcfd;transition:all .15s}
+  .docitem:hover{border-color:var(--pri);background:#f4f8f5}
+  .docitem.on{border-color:var(--pri);background:#eef6f0}
+  .docitem .dt{font-size:14px;font-weight:600;margin-bottom:3px}
+  .docitem .dd{font-size:12.5px;color:var(--mut);line-height:1.6}
+  .docitem .dm{font-size:11.5px;color:#9aa1a9;margin-top:5px}
+  .docgrp{font-size:12.5px;color:var(--mut);font-weight:600;margin:10px 0 2px}
+  .docbody{font-size:14px;line-height:1.75;color:var(--fg);word-break:break-word}
+  .docbody h1{font-size:20px;margin:4px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+  .docbody h2{font-size:17px;margin:20px 0 10px}
+  .docbody h3{font-size:15px;margin:16px 0 8px}
+  .docbody p{margin:10px 0}
+  .docbody ul,.docbody ol{margin:10px 0;padding-left:22px}
+  .docbody li{margin:4px 0}
+  .docbody pre{background:#1e2227;color:#d6dae0;padding:12px;border-radius:7px;overflow:auto;font-size:12.5px;margin:12px 0;max-height:none}
+  .docbody pre code{background:none;color:inherit;padding:0}
+  .docbody code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .docbody blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid var(--line);background:#f7f8fa;color:var(--mut)}
+  .docbody table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13px;display:block;overflow-x:auto}
+  .docbody th,.docbody td{border:1px solid var(--line);padding:7px 9px;text-align:left}
+  .docbody th{background:#f7f8fa;font-weight:600}
+  .docbody hr{border:0;border-top:1px solid var(--line);margin:18px 0}
 </style>
 </head>
 <body>
@@ -101,6 +125,7 @@
       <div class="tab" data-t="books">电子书</div>
       <div class="tab" data-t="ota">固件</div>
       <div class="tab" data-t="dscreen">真机画面</div>
+      <div class="tab" data-t="docs">文档</div>
     </div>
 
     <div class="msg" id="globalMsg"></div>
@@ -209,47 +234,13 @@
     <!-- 真机画面（固件原生回显） -->
     <div class="card pane hide" data-p="dscreen">
       <h2>真机画面 · 固件原生回显</h2>
-      <p class="sub" style="margin:0 0 12px">这一屏不是浏览器画的 —— 它是<strong>固件 UI 源码</strong>在 host 上用同一份 LVGL 配置渲染出来的帧。摇杆与键盘手势直接送进固件自己的 <code>ui_router_handle_gesture()</code>，所以这里显示的就是固件改完后的样子：改固件 → 重新构建 → 这一屏立刻变。</p>
+      <p class="sub" style="margin:0 0 12px">这一屏不是浏览器画的 —— 它是<strong>固件 UI 源码</strong>在 host 上用同一份 LVGL 配置渲染出来的帧。摇杆手势直接送进固件自己的 <code>ui_router_handle_joystick()</code>（与真机同一条链路），所以这里显示的就是固件改完后的样子：改固件 → 重新构建 → 这一屏立刻变。</p>
       <div class="dsrow">
         <div class="dsscreenwrap" id="dsWrap"><canvas id="dsCanvas" width="320" height="480"></canvas></div>
         <div class="dsside">
           <div class="dsbar">
             <div class="row">
-              <label for="dsPage">直达</label>
-              <select id="dsPage">
-                <option value="0">首页</option>
-                <option value="1">开机引导</option>
-                <option value="2">WiFi 扫描</option>
-                <option value="3">设置</option>
-                <option value="4">学科包列表</option>
-                <option value="5">学科包卡片</option>
-                <option value="6">取景器</option>
-                <option value="7">解析结果</option>
-                <option value="8">键盘</option>
-                <option value="9">固件升级</option>
-                <option value="10">番茄钟</option>
-                <option value="11">选择城市</option>
-                <option value="12">手动校时</option>
-                <option value="100">书架</option>
-                <option value="101">阅读正文</option>
-                <option value="102">阅读菜单</option>
-                <option value="103">目录</option>
-                <option value="104">跳转</option>
-                <option value="105">宵禁锁屏</option>
-              </select>
-              <button class="sec" id="dsGo">跳转</button>
-              <button class="sec" id="dsReset">复位</button>
-            </div>
-            <div class="row">
-              <label for="dsClock">时钟</label>
-              <input type="datetime-local" id="dsClock" step="1">
-              <button class="sec" id="dsSetClock">钉死</button>
-              <button class="sec" id="dsRealClock">跟随系统</button>
-            </div>
-            <div class="row full">
-              <label for="dsPayload">灌云端应答（走固件自己的 net_reply 入口）</label>
-              <textarea id="dsPayload" placeholder='{"weather":{"temp":23,"text":"晴"}}'></textarea>
-              <button class="sec" id="dsSendReply">灌入</button>
+              <button class="sec" id="dsReset">复位（模拟设备重启）</button>
             </div>
           </div>
           <div class="dsjoy" id="dsJoy">
@@ -261,14 +252,22 @@
           </div>
           <p class="dshint">四向推杆 ＝ 导航（按住可连发）<br>中心键短按 ＝ 确定 ｜ 中心键按住 ≥600ms 松手 ＝ 退出</p>
           <p class="pill" id="echoState">未连接</p>
-          <p class="dshint">键盘：方向键 ＝ 导航 ｜ Enter/空格 ＝ 确定 ｜ Backspace/Esc ＝ 退出</p>
         </div>
       </div>
+    </div>
+
+    <!-- 文档中心 -->
+    <div class="card pane hide" data-p="docs">
+      <h2>项目文档</h2>
+      <p class="sub" style="margin:0 0 12px">abbot 的服务文档、恢复说明与重建规格，都在这儿直接读。</p>
+      <div class="doclist" id="docList"><div class="sub">加载中…</div></div>
+      <div class="docbody" id="docBody"><div class="sub">选一篇文档查看内容</div></div>
     </div>
 
   </div>
 </div>
 
+<script src="web/marked.min.js"></script>
 <script>
 // ---- 基础工具 ----
 const $ = id => document.getElementById(id);
@@ -309,9 +308,41 @@ $('tabs').addEventListener('click', e => {
   document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('hide', p.dataset.p !== t.dataset.t));
   if(t.dataset.t==='device') loadStatus();
   if(t.dataset.t==='ota') loadStatus();
+  /* 切到「文档」→ 拉文档清单 */
+  if(t.dataset.t==='docs') loadDocs();
   /* 切到「真机画面」→ 唤醒（会话就绪时立刻补一帧） */
   if(t.dataset.t==='dscreen' && typeof window.__wakeSim === 'function') window.__wakeSim();
 });
+
+// ---- 文档中心 ----
+let _docs = [];
+async function loadDocs(){
+  const box = $('docList');
+  const r = await api('/admin/api/docs');
+  if(!r.j.ok){ box.innerHTML = `<div class="sub">${esc(r.j.msg||'加载失败')}</div>`; return; }
+  _docs = (r.j.data && r.j.data.docs) || [];
+  if(!_docs.length){ box.innerHTML = '<div class="sub">还没有文档</div>'; return; }
+  let html = '', cur = null;
+  _docs.forEach((d, i) => {
+    if(d.group !== cur){ cur = d.group; html += `<div class="docgrp">${esc(cur)}</div>`; }
+    html += `<div class="docitem" data-i="${i}" onclick="openDoc(${i})">` +
+      `<div class="dt">${d.exists ? '' : '⚠️ '}${esc(d.title)}</div>` +
+      `<div class="dd">${esc(d.desc||'')}</div>` +
+      `<div class="dm">${d.lines||0} 行 · ${Math.round((d.size||0)/1024)} KB${d.mtime ? ' · '+d.mtime : ''}</div></div>`;
+  });
+  box.innerHTML = html;
+  openDoc(0);
+}
+async function openDoc(i){
+  const d = _docs[i]; if(!d) return;
+  document.querySelectorAll('.docitem').forEach(el => el.classList.toggle('on', +el.dataset.i === i));
+  const body = $('docBody');
+  body.innerHTML = '<div class="sub">加载中…</div>';
+  const r = await api('/admin/api/docs/' + encodeURIComponent(d.id));
+  if(!r.j.ok){ body.innerHTML = `<div class="sub">${esc(r.j.msg||'读取失败')}</div>`; return; }
+  const md = (r.j.data && r.j.data.content) || '';
+  body.innerHTML = (window.marked && marked.parse) ? marked.parse(md) : esc(md);
+}
 
 // ---- 状态 ----
 async function loadStatus(){
@@ -428,7 +459,7 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
  *
  * 这里没有一行界面绘制代码。前端只做两件事：
  *   1. 把固件 UI 的渲染帧解码 → 贴到 canvas；
- *   2. 把摇杆/键盘手势送进固件自己的 ui_router_handle_gesture()。
+ *   2. 把摇杆事件送进固件自己的 ui_router_handle_joystick()。
  *
  * 帧从哪来：**只有一条链路** —— 服务端 host 渲染器出的帧。
  *   它就是固件 UI 源码在 host 上用同一份 LVGL 配置渲染出来的结果，
@@ -675,21 +706,6 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     }
   }
 
-  function bindKeys() {
-    const map = {
-      ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
-      Enter: 'CLICK', ' ': 'CLICK', Backspace: 'LONG_PRESS_END', Escape: 'LONG_PRESS_END'
-    };
-    document.addEventListener('keydown', function (e) {
-      const g = map[e.key];
-      if (!g) return;
-      const a = document.activeElement;
-      if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) return;
-      e.preventDefault();
-      run(function () { return sendJoy(g, 0); });
-    });
-  }
-
   async function start() {
     if (started) return;
     const cv = document.getElementById('dsCanvas');
@@ -699,7 +715,6 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     cv.width = W; cv.height = H;      /* 1× 逻辑尺寸：一个逻辑像素就是一个显示像素 */
     state('连接中…', false);
     bindJoy();
-    bindKeys();
     try {
       await pullFrame();
       state('已连接（固件原生回显）', true);
@@ -756,34 +771,11 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     start();
   });
 
-  /* ---- 调试抽屉：直达页面 / 灌应答 / 钉时钟 / 复位 ---- */
+  /* ---- 复位：模拟设备重启（走固件自己的复位入口）---- */
   function bindSimDebug() {
-    const go = $('dsGo');
-    if (go) go.addEventListener('click', function () {
-      run(function () { return simPost('page', { page: Number($('dsPage').value) }); });
-    });
     const rst = $('dsReset');
     if (rst) rst.addEventListener('click', function () {
       run(function () { return simPost('reset', {}); });
-    });
-    const setClock = $('dsSetClock');
-    if (setClock) setClock.addEventListener('click', function () {
-      const v = $('dsClock').value;
-      if (!v) { state('先选一个时间', false); return; }
-      /* datetime-local 是本地时间（= UTC+8，与真机同语义）→ 转 epoch */
-      const ms = new Date(v).getTime();
-      if (isNaN(ms)) { state('时间不合法', false); return; }
-      run(function () { return simPost('clock', { epoch: Math.floor(ms / 1000) }); });
-    });
-    const realClock = $('dsRealClock');
-    if (realClock) realClock.addEventListener('click', function () {
-      run(function () { return simPost('clock', { epoch: 0 }); });
-    });
-    const sendReply = $('dsSendReply');
-    if (sendReply) sendReply.addEventListener('click', function () {
-      const payload = $('dsPayload').value.trim();
-      if (!payload) { state('应答内容为空', false); return; }
-      run(function () { return simPost('reply', { biz_code: 0, payload: payload }); });
     });
   }
 

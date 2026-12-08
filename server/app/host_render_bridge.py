@@ -66,6 +66,10 @@ class HostRenderBridge:
         self._proc: Optional[subprocess.Popen] = None
         self._frame_fd = -1
         self._lock = threading.Lock()
+        # 进程起来时先出的那一帧（真机 = **开机画面**）。
+        # 它不是废帧，是设备通电后用户看到的第一屏 —— 所以留着，
+        # 第一次取帧时原样交给浏览器，而不是丢掉。
+        self._pending_frame: Optional[bytes] = None
 
     # ---------------------------------------------------------------- 可用性
 
@@ -109,8 +113,8 @@ class HostRenderBridge:
             raise HostRenderError(f"无法启动 host 渲染器：{exc}") from exc
         os.close(write_fd)
         self._frame_fd = read_fd
-        # 启动帧：serve 模式起来就先出一帧
-        self._read_exact(FRAME_BYTES)
+        # 启动帧：serve 模式起来就先出一帧（开机画面）—— 留着，第一次取帧时给出去
+        self._pending_frame = self._read_exact(FRAME_BYTES)
 
     def _kill(self) -> None:
         if self._proc is not None:
@@ -120,6 +124,7 @@ class HostRenderBridge:
             except Exception:
                 pass
             self._proc = None
+            self._pending_frame = None
         if self._frame_fd >= 0:
             try:
                 os.close(self._frame_fd)
@@ -170,8 +175,20 @@ class HostRenderBridge:
     # ---------------------------------------------------------------- 对外接口
 
     def frame(self) -> bytes:
-        """取当前画面。内部发一条 `tick` 让固件自己的定时器走起来。"""
+        """取当前画面。内部发一条 `tick` 让固件自己的定时器走起来。
+
+        第一次取帧给的是**开机画面**（进程启动那一帧）——
+        真机通电先显示开机图，再进 UI 首屏，顺序不能反。
+        """
         with self._lock:
+            # 先确保进程在跑（第一次取帧会把进程拉起来，启动帧 = 开机画面）
+            if self._proc is None or self._proc.poll() is not None:
+                self._kill()
+                self._spawn()
+            pending = self._pending_frame
+            if pending is not None:
+                self._pending_frame = None
+                return pending
             try:
                 return self._command("tick")
             except HostRenderError:

@@ -1,0 +1,7 @@
+{
+  "paired": true,
+  "volume_level": 3,
+  "brightness_level": 3,
+  "curfew_enabled": false,
+  "daily_read_minutes_limit": 30
+}
