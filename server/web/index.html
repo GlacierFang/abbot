@@ -619,19 +619,52 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     const ct = r.headers.get('content-type') || '';
     if (ct.indexOf('image/png') >= 0) {
       const blob = await r.blob();
-      let bmp = null;
-      try { bmp = await createImageBitmap(blob); } catch (e) { bmp = null; }
-      if (bmp) {
-        /* 只有**最新**那一帧才画 —— 慢请求晚到时不能盖掉新画面 */
-        if (seq === frameSeq) cx.drawImage(bmp, 0, 0);
-        bmp.close();
-      }
-      return;
+      const ok = await paintPng(blob, seq);
+      if (ok) return;
+      /* PNG 解不了（老浏览器没有 createImageBitmap / 解码失败）→ 退回原始 RGB565。
+         宁可慢，也不能让画面停在上一帧不动。 */
     }
-    /* 回退：原始 RGB565（服务端没开 PNG 时） */
-    const buf = await r.arrayBuffer();
+    /* 回退：原始 RGB565（服务端没开 PNG / 浏览器解不了 PNG 时） */
+    const raw = await fetch(BASE + 'frame', { credentials: 'same-origin', cache: 'no-store' });
+    if (raw.status === 401) { sessionLost(); throw new Error('请先登录'); }
+    if (!raw.ok) throw new Error('取帧失败 ' + raw.status);
+    const buf = await raw.arrayBuffer();
     if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
     if (seq === frameSeq) paint(buf);
+  }
+
+  /*
+   * 把 PNG blob 画到画布。
+   *
+   * 优先 createImageBitmap（浏览器原生解码，快）；
+   * **老 Safari 没有这个 API**（Safari 15 才有）—— 那种情况下退回
+   * Image + objectURL（老浏览器一直支持）。两条路都失败就返回 false，
+   * 由调用方退回原始 RGB565 路径，绝不能让画面停在上一帧。
+   */
+  async function paintPng(blob, seq) {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bmp = await createImageBitmap(blob);
+        /* 只有**最新**那一帧才画 —— 慢请求晚到时不能盖掉新画面 */
+        if (seq === frameSeq) cx.drawImage(bmp, 0, 0);
+        if (bmp.close) bmp.close();
+        return true;
+      } catch (e) { /* 落到下面的 Image 路径 */ }
+    }
+    try {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      await new Promise(function (res, rej) {
+        img.onload = res;
+        img.onerror = rej;
+        img.src = url;
+      });
+      if (seq === frameSeq) cx.drawImage(img, 0, 0);
+      URL.revokeObjectURL(url);
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   async function pullFrame() {
