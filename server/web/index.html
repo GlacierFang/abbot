@@ -519,6 +519,7 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
   let queue = [];               /* busy 期间到达的手势排队，不丢弃 */
   let started = false;
   let loggedIn = false;         /* 会话是否就绪 —— 未登录时取帧必 401 */
+  let frameSeq = 0;            /* 帧序号 —— 慢请求晚到时不能盖掉更新的画面 */
 
   /* ---------------- 十字键时序（复刻真机 HAL 的归类规则）----------------
    *
@@ -596,49 +597,64 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     await simPost('reply', { biz_code: 0, payload: JSON.stringify(j) });
   }
 
-  async function pullFrame() {
-    const r = await fetch(BASE + 'frame', { credentials: 'same-origin', cache: 'no-store' });
-    if (r.status === 401) {
-      /* 会话没了 → 标记未登录 + 停轮询，等登录成功再唤醒 */
-      sessionLost();
-      throw new Error('请先登录');
-    }
+  /*
+   * 取一帧并画到画布。
+   *
+   * 用 **PNG** 而不是原始 RGB565：
+   *   - 原始帧 307200 字节/帧，经公网反代后一个响应能占住连接几百毫秒，
+   *     手势请求排在它后面 → 「点了没反应」。PNG 只有约 120KB。
+   *   - 画面**没变**时服务端回 304（ETag）→ 浏览器不重下 body → 静态看屏零带宽。
+   *   - PNG 走浏览器**原生解码**（createImageBitmap），比 JS 逐像素转换快得多
+   *     （原来那段 for 循环要跑 15 万次）。
+   * 原始 RGB565 端点保留（脚本、基准帧回归在用）。
+   */
+  async function fetchFrame(path, opts) {
+    const seq = ++frameSeq;
+    const init = Object.assign({ credentials: 'same-origin', cache: 'no-cache' }, opts || {});
+    const r = await fetch(BASE + path, init);
+    if (r.status === 401) { sessionLost(); throw new Error('请先登录'); }
+    if (r.status === 304) return;              /* 画面没变 —— 什么都不用画 */
     if (r.status === 503) throw new Error('渲染器正在重启，稍候自动恢复');
     if (!r.ok) throw new Error('取帧失败 ' + r.status);
+    const ct = r.headers.get('content-type') || '';
+    if (ct.indexOf('image/png') >= 0) {
+      const blob = await r.blob();
+      let bmp = null;
+      try { bmp = await createImageBitmap(blob); } catch (e) { bmp = null; }
+      if (bmp) {
+        /* 只有**最新**那一帧才画 —— 慢请求晚到时不能盖掉新画面 */
+        if (seq === frameSeq) cx.drawImage(bmp, 0, 0);
+        bmp.close();
+      }
+      return;
+    }
+    /* 回退：原始 RGB565（服务端没开 PNG 时） */
     const buf = await r.arrayBuffer();
     if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
-    paint(buf);
+    if (seq === frameSeq) paint(buf);
+  }
+
+  async function pullFrame() {
+    await fetchFrame('frame?fmt=png');
     if (typeof window.__simSessionOk === 'function') window.__simSessionOk();
   }
 
   async function sendGesture(g) {
-    const r = await fetch(BASE + 'gesture', {
+    await fetchFrame('gesture?fmt=png', {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
       body: JSON.stringify({ gesture: g })
     });
-    if (r.status === 401) { sessionLost(); throw new Error('请先登录'); }
-    if (!r.ok) throw new Error('手势失败 ' + r.status);
-    const buf = await r.arrayBuffer();
-    if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
-    paint(buf);            /* 手势处理后的新画面直接回来，不用再轮询 */
+    /* 手势处理后的新画面直接回来，不用再轮询 */
   }
 
   /* 送一个摇杆事件（不是手势！），返回处理后的新画面 */
   async function sendJoy(event, holdMs) {
-    const r = await fetch(BASE + 'joystick', {
+    await fetchFrame('joystick?fmt=png', {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
       body: JSON.stringify({ event: event, hold_ms: holdMs || 0 })
     });
-    if (r.status === 401) { sessionLost(); throw new Error('请先登录'); }
-    if (!r.ok) throw new Error('摇杆事件失败 ' + r.status);
-    const buf = await r.arrayBuffer();
-    if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
-    paint(buf);
-    return buf;
   }
 
   /* 调试通道：直达页面 / 灌应答 / 钉时钟 / 复位 —— 全部走固件自己的入口 */

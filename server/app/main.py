@@ -22,8 +22,10 @@ import hmac
 import json
 import os
 import secrets
+import struct
 import threading
 import time
+import zlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -796,6 +798,116 @@ async def admin_device_sim_bootstrap(req: Request):
     return JSONResponse({"weather": _weather_snapshot(""), "offline": False})
 
 
+# ------------------------------------------------------------------ 帧 → PNG
+#
+# 为什么加这个（2026-12-09）：
+#   原先每帧都是 **原始 RGB565 = 307200 字节**。实测：服务端渲染一帧只要
+#   **5ms**，慢的从来不是渲染，而是**传输** —— 每 700ms 一次轮询就是
+#   持续 425 KB/s 的下行；经公网反代后，一个 300KB 的响应能把连接占住
+#   几百毫秒，手势请求排在它后面 → 「点了没反应」。
+#
+#   PNG 让这一帧从 300KB 变成几十 KB；浏览器还能用**原生解码器**
+#   （createImageBitmap），省掉前端那段 15 万次迭代的 JS 逐像素转换。
+#
+#   没有 Pillow / numpy 也能做：**zlib + struct** 是标准库。
+#   RGB565 → RGB888 的转换用 slice 赋值走 C 层，比逐像素 Python 循环快一个量级。
+#
+#   再加一层**帧缓存**：画面没变时直接复用上次的 PNG ——
+#   静态看屏时服务端几乎零成本，浏览器每次只下几十 KB。
+
+_PNG_CACHE_LOCK = threading.Lock()
+_PNG_CACHE_KEY = b""
+_PNG_CACHE_BYTES = b""
+_PNG_CACHE_ETAG = ""
+
+# RGB565 分量 → 8bit 的查表（32 / 64 / 32 项）
+_R5 = bytes((i * 255 // 31) for i in range(32))
+_G6 = bytes((i * 255 // 63) for i in range(64))
+_B5 = _R5
+
+
+def _encode_png_rgb565(raw: bytes) -> bytes:
+    """RGB565（线序：byte0=高字节）→ PNG（RGB888）。
+
+    纯标准库（zlib + struct），无 Pillow / numpy 依赖。
+    """
+    n = FRAME_W * FRAME_H
+    hi = raw[0 : 2 * n : 2]   # 高字节：RRRRR GGG
+    lo = raw[1 : 2 * n : 2]   # 低字节：GGG BBBBB
+    # 高字节里 R 是 bit7..3，G 是 bit2..0；低字节里 G 是 bit7..5，B 是 bit4..0
+    r = bytes(map(_R5.__getitem__, (b >> 3 for b in hi)))
+    g = bytes(map(_G6.__getitem__, ((b & 0x07) << 3 | (c >> 5) for b, c in zip(hi, lo))))
+    b = bytes(map(_B5.__getitem__, (c & 0x1F for c in lo)))
+    rgb = bytearray(3 * n)
+    rgb[0::3] = r
+    rgb[1::3] = g
+    rgb[2::3] = b
+    # PNG 每行前置一个 filter 字节（0 = None）
+    row_bytes = FRAME_W * 3
+    lines = [b"\x00" + bytes(rgb[y * row_bytes : (y + 1) * row_bytes]) for y in range(FRAME_H)]
+    raw_scan = b"".join(lines)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", FRAME_W, FRAME_H, 8, 2, 0, 0, 0)
+    # compress_level=1：这类 UI 图像压缩率本来就一般，高压缩级别只是白烧 CPU
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw_scan, 1))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _frame_png(raw: bytes) -> bytes:
+    """带缓存的 PNG 编码：画面没变就直接复用上一次的结果。"""
+    global _PNG_CACHE_KEY, _PNG_CACHE_BYTES, _PNG_CACHE_ETAG
+    with _PNG_CACHE_LOCK:
+        if raw == _PNG_CACHE_KEY:
+            return _PNG_CACHE_BYTES
+    png = _encode_png_rgb565(raw)
+    with _PNG_CACHE_LOCK:
+        _PNG_CACHE_KEY = raw
+        _PNG_CACHE_BYTES = png
+        _PNG_CACHE_ETAG = hashlib.sha1(raw).hexdigest()[:16]
+    return png
+
+
+def _frame_response(req: Request, raw: bytes) -> Response:
+    """一帧的统一出口：默认原始 RGB565（脚本/基准帧在用），`?fmt=png` 走 PNG。
+
+    PNG 走 **ETag**：画面没变时服务端回 304，浏览器不重下 body →
+    静态看屏时下行带宽直接归零（每帧 120KB → 0 字节）。
+    """
+    fmt = str(req.query_params.get("fmt") or "").lower()
+    if fmt != "png":
+        return Response(
+            content=raw,
+            media_type="application/octet-stream",
+            headers={
+                "X-Frame-Width": str(FRAME_W),
+                "X-Frame-Height": str(FRAME_H),
+                "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
+                "Cache-Control": "no-store",
+            },
+        )
+    png = _frame_png(raw)
+    etag = _PNG_CACHE_ETAG
+    if req.headers.get("if-none-match", "").strip() == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"ETag": etag, "Cache-Control": "no-cache"},
+    )
+
+
 @app.get("/admin/api/device-sim/frame")
 async def admin_device_sim_frame(req: Request):
     """取一帧固件 UI 画面（原始 RGB565 字节）。
@@ -815,16 +927,7 @@ async def admin_device_sim_frame(req: Request):
         frame = await run_in_threadpool(bridge.frame)
     except HostRenderError as exc:
         return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=503)
-    return Response(
-        content=frame,
-        media_type="application/octet-stream",
-        headers={
-            "X-Frame-Width": str(FRAME_W),
-            "X-Frame-Height": str(FRAME_H),
-            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
-            "Cache-Control": "no-store",
-        },
-    )
+    return _frame_response(req, frame)
 
 
 @app.post("/admin/api/device-sim/gesture")
@@ -849,16 +952,7 @@ async def admin_device_sim_gesture(req: Request):
         frame = await run_in_threadpool(bridge.gesture, gesture)
     except HostRenderError as exc:
         return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
-    return Response(
-        content=frame,
-        media_type="application/octet-stream",
-        headers={
-            "X-Frame-Width": str(FRAME_W),
-            "X-Frame-Height": str(FRAME_H),
-            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
-            "Cache-Control": "no-store",
-        },
-    )
+    return _frame_response(req, frame)
 
 
 @app.post("/admin/api/device-sim/joystick")
@@ -889,16 +983,7 @@ async def admin_device_sim_joystick(req: Request):
         frame = await run_in_threadpool(bridge.joystick, event, hold_ms)
     except HostRenderError as exc:
         return JSONResponse({"ok": False, "msg": f"固件回显失败：{exc}"}, status_code=400)
-    return Response(
-        content=frame,
-        media_type="application/octet-stream",
-        headers={
-            "X-Frame-Width": str(FRAME_W),
-            "X-Frame-Height": str(FRAME_H),
-            "X-Frame-Byte-Order": FRAME_BYTE_ORDER,
-            "Cache-Control": "no-store",
-        },
-    )
+    return _frame_response(req, frame)
 
 
 @app.post("/admin/api/device-sim/page")
