@@ -1,0 +1,9 @@
+### 框架 package.json
+
+### main.cpp 里与 OTA / 回滚 / 标记有效相关的全部行
+
+### main.cpp 全文
+
+### sdkconfig 里的回滚开关
+
+### esp_ota_ops.h 是否存在
