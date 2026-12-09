@@ -14,8 +14,10 @@ __pycache__/
 .venv/
 venv/
 
-# ---- 固件仓是独立仓库（有自己的历史），这里不重复收录 ----
-firmware/
+# ---- 固件就在本仓的 firmware/ 目录（2026-12-09 起并入，不再是独立仓）----
+# 只排除固件的本地运行期目录：
+#   firmware/.openclaw/  —— 本机 agent 的临时产物
+firmware/.openclaw/
 
 # ---- 编辑器 / 系统 ----
 .DS_Store

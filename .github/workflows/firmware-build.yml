@@ -1,0 +1,705 @@
+name: 编译固件
+#
+# 固件就在**本仓的 firmware/ 目录**（不是独立仓）—— 所有路径相对仓库根。
+
+on:
+  # 推 main / recovery/** 即自动编译 —— 固件产出不该依赖"记得手动点一下"。
+  # recovery/** 也要编：真正的固件代码在这条线上（host 渲染那条谱系），
+  # 只盯 main 会让「代码已推、固件没出」——面板与固件就对不上了。
+  push:
+    branches:
+      - main
+      - 'recovery/**'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release 标签（留空则用 fw-<短SHA>）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # 固件 UI · host 目标编译门禁
+  #
+  # 这是「模拟屏 = 固件回显」这套架构的**不变式守门人**：
+  # 只要这条在，回显屏就永远可构建；一旦有人往 src/ui/ 里塞了
+  # 只能在 ESP32 上跑的代码（直接调 Arduino / esp_heap_caps），
+  # 这里立刻红，而不是等模拟屏做不出来时才发现。
+  #
+  # 判定只看「编不编译得过」，**不做像素 diff**：
+  # 基线 PNG 会变成第四个真相源，而 UI 天天在加页面，基线天天要重录。
+  # 截图产出为 artifact，给人眼看 —— 人眼审阅是廉价的一次性判断。
+  # ─────────────────────────────────────────────────────────────
+  host-ui-compile:
+    name: 固件 UI · host 目标编译门禁
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # LVGL 8.3.11 —— 钉死 commit，不跟分支走。
+      # 平台固件用的是 lvgl/lvgl@^8.3.11（PlatformIO 拉的 release/v8.3），
+      # host 侧必须编同一份，否则「同一份 UI 出同一像素」的前提就不成立。
+      # 取法与本机 tools/lvgl/fetch_lvgl.sh 完全一致（codeload tarball + sha256）：
+      # 同一份源码 + 可校验 = 本机编出来的画面与 CI 编出来的是同一张。
+      - name: 取 LVGL 源码（钉死 commit + sha256 校验）
+        run: |
+          set -e
+          mkdir -p /tmp/lvgl83
+          cd /tmp
+          curl -sL --max-time 600 -o lvgl.tar.gz \
+            https://codeload.github.com/lvgl/lvgl/tar.gz/fbb73d4b3ffe086a7218bd1a8e51f9e7a260c4b9
+          echo "96f881e5c542ac299c725745cf7d894b311a7b355b6a03745ac07be14d3ab03b  lvgl.tar.gz" | sha256sum -c -
+          tar xzf lvgl.tar.gz
+          mv lvgl-fbb73d4b3ffe086a7218bd1a8e51f9e7a260c4b9/* /tmp/lvgl83/
+          test -f /tmp/lvgl83/lvgl.h
+          echo "LVGL commit: fbb73d4b3ffe086a7218bd1a8e51f9e7a260c4b9 (sha256 校验通过)"
+
+      # host 构建**不依赖任何系统包**（含 mbedtls）:
+      #   固件头文件链会拉进 <mbedtls/sha256.h>（ota_client.h 用它声明摘要上下文类型），
+      #   但 host 侧只用它的**类型**，不调用任何 mbedtls 函数 ——
+      #   故 test/host_render/stubs/ 提供了类型桩，host 构建自此自足。
+      #   build.sh 会断言该头解析到**仓内桩**，命中系统包即中止，
+      #   防止门禁的成败重新变成「这台 runner 装了什么」。
+      #   （早先版本在这里 apt-get install libmbedtls-dev —— 那只是把环境依赖从
+      #     开发机搬到 runner，门禁还是绑在包状态上；桩更彻底。）
+
+      - name: 编译 host 渲染器（固件 UI 原样编到 host）
+        env:
+          # 上面刚把 LVGL 解到 /tmp/lvgl83 —— 显式告诉构建脚本用哪一份。
+          # 不写死本机路径，runner 上也能编过（这正是上一轮门禁变红的原因）。
+          LVGL_DIR: /tmp/lvgl83
+        run: |
+          set -e
+          # 把完整输出落到文件：runner 日志页有大小限制，而失败信息必须能拿到。
+          bash test/host_render/build.sh 2>&1 | tee /tmp/host_build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=host UI 编译失败::$(tail -n 40 /tmp/host_build.log | tr '\n' '%0A')"
+            exit "$status"
+          fi
+
+      - name: 固件首屏截图（artifact 供人眼审阅，不判 pass/fail）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-ui-snapshot
+          path: |
+            /tmp/abbot_host_home.png
+            /tmp/abbot_host_home.rgb565
+            /tmp/host_build.log
+          if-no-files-found: warn
+
+      # ── 画面基准回归（golden frame）────────────────────────────
+      #
+      # 目的：**改完固件 UI，立刻知道哪一页的像素变了**。
+      #   基准是 14 个页面的 PNG（320×480），逐像素比对，
+      #   差异会精确到「哪一页、几个像素」。
+      #
+      # 为什么**不判 pass/fail**：
+      #   UI 天天在加页面、改排版，基准天天要重录 ——
+      #   把它做成硬门禁只会让人养成"随手 --out 更新基准"的习惯，
+      #   于是基线失去意义（第四个真相源）。
+      #   所以这里只**报告**：差异写进 artifact，由人判断是否预期。
+      #   真要卡门禁，应该卡的是"固件 UI 在 host 目标编译得过"（上面那道），
+      #   那是架构不变式；像素基线是**辅助工具**，不是不变式。
+      - name: 阅读字库字形自检（F7-3）
+        run: |
+          set -e
+          # 验「GB2312 全集每一个字都能真的画出位图」——
+          # 不是查符号表（那查不出位图区缺失），而是直接问字库的
+          # get_glyph_dsc / get_glyph_bitmap 回调。
+          # 自己编需要的 3 个 LVGL 文件（字体格式 + utils + log）——
+          # 不依赖 host 渲染段的 .o 缓存，那份缓存路径是本机约定。
+          LVGL_DIR=/tmp/lvgl83
+          CFLAGS="-O1 -w -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE"
+          INC="-Itest/host_render/lvconf -Iinclude -Isrc -Itest/host_stubs -Itest/host_render/stubs -I$LVGL_DIR"
+          for f in src/font/lv_font_fmt_txt.c src/misc/lv_utils.c src/misc/lv_log.c; do
+            o="/tmp/glyph_$(basename "$f" .c).o"
+            gcc -c $CFLAGS $INC "$LVGL_DIR/$f" -o "$o"
+          done
+          gcc -O1 -g -w -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
+              $INC \
+              test/test_read_font_glyphs.c src/ui/fonts/ui_font_read_12.c \
+              /tmp/glyph_lv_font_fmt_txt.o /tmp/glyph_lv_utils.o /tmp/glyph_lv_log.o \
+              -o /tmp/test_read_font_glyphs -lm
+          /tmp/test_read_font_glyphs
+
+      - name: 画面基准比对（仅报告，不判 pass/fail）
+        if: always()
+        run: |
+          set -e
+          python3 test/host_render/golden/regen.py \
+            --compare test/host_render/golden/baseline \
+            > /tmp/golden_compare.log 2>&1 || true
+          echo "--- 画面基准比对 ---"
+          cat /tmp/golden_compare.log
+
+      - name: 画面基准比对结果（artifact）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-ui-golden
+          path: |
+            /tmp/golden_compare.log
+            firmware/test/host_render/golden/baseline
+          if-no-files-found: warn
+
+  # ─────────────────────────────────────────────────────────────
+  # WASM 目标编译门禁（Step 3 终态）
+  # 守住的是「固件 UI 不只在 native 上能编，还要能在 wasm32 上编」——
+  # 浏览器直跑这条路一旦编不过，整个终态就塌回 host 中转。
+  #
+  # emscripten 用官方 emsdk 装（自带配套的 llvm/binaryen），
+  # 不自己拼 apt 包组合、不用容器 —— 那是 CI 自己的机器，交给 CI 官方路径。
+  wasm-ui-compile:
+    name: 固件 UI · WASM 目标编译门禁
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装 emscripten（官方 emsdk）
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git
+          cd emsdk
+          # 优先用与本机验证过的同版本；该版本若不在 emsdk 索引里则退回 latest
+          ./emsdk install 3.1.69 || ./emsdk install latest
+          ./emsdk activate 3.1.69 || ./emsdk activate latest
+          echo "$PWD/upstream/emscripten" >> "$GITHUB_PATH"
+          sed -n 's/^export EM_CONFIG = "\(.*\)"/EM_CONFIG=\1/p' emsdk_env.sh >> "$GITHUB_ENV"
+
+      - name: 取 LVGL 8.3.11 源码（钉死 commit）
+        run: |
+          set -e
+          mkdir -p /tmp/lvgl83
+          cd /tmp
+          curl -sL --max-time 600 -o lvgl.tar.gz \
+            https://codeload.github.com/lvgl/lvgl/tar.gz/fbb73d4b3ffe086a7218bd1a8e51f9e7a260c4b9
+          echo "96f881e5c542ac299c725745cf7d894b311a7b355b6a03745ac07be14d3ab03b  lvgl.tar.gz" | sha256sum -c -
+          tar xzf lvgl.tar.gz
+          mv lvgl-fbb73d4b3ffe086a7218bd1a8e51f9e7a260c4b9/* /tmp/lvgl83/
+          test -f /tmp/lvgl83/lvgl.h
+          echo "LVGL commit: fbb73d4b3ffe086a7218bd1a8e51f9e7a260c4b9 (sha256 校验通过)"
+
+      - name: 编译 WASM 目标（固件 UI 原样编到 wasm32）
+        env:
+          LVGL_DIR: /tmp/lvgl83
+        run: |
+          set -e
+          bash test/wasm_render/build.sh 2>&1 | tee /tmp/wasm_build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=WASM UI 编译失败::$(tail -n 40 /tmp/wasm_build.log | tr '\n' '%0A')"
+            exit "$status"
+          fi
+
+      - name: WASM 产物（artifact 供人眼审阅，不判 pass/fail）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-ui-build
+          path: |
+            firmware/test/wasm_render/dist/abbotsim.js
+            firmware/test/wasm_render/dist/abbotsim.wasm
+            /tmp/wasm_build.log
+          if-no-files-found: warn
+
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 拉代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          # 保留凭据, 后面推 fw-bin / ci-logs 分支时用得上
+          persist-credentials: true
+
+      - name: 允许 git 读取工作区
+        run: git config --global --add safe.directory '*'
+
+      - name: 装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.9"
+
+      # 只缓存下载体积大的包，不缓存 ~/.platformio/penv。
+      # penv 是 PlatformIO 自己的虚拟环境，shebang 写死创建时的 Python 路径，
+      # Python 补丁号一变就 bad interpreter，命令直接 126 失败。
+      - name: 缓存 PlatformIO 包
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-pkg-${{ hashFiles('firmware/platformio.ini') }}-py3.11.9
+
+      # PlatformIO Core 必须钉在 6.1.18。
+      # 6.2.0 会带 SCons 4.11+，SCons 4.11 起 ${func(args)} 要求被调函数
+      # 接受 target/source/env/for_signature 关键字参数，而 espressif32 的
+      # __get_board_flash_mode(env) 不匹配 -> 替换返回 SCons 的 _Null 哨兵 ->
+      # elf2image 那步 print_cmd_line 里 _Null + str 抛 TypeError。
+      - name: 装 PlatformIO
+        run: |
+          set +e
+          rm -rf ~/.platformio/penv
+          python -m pip install --upgrade pip
+          python -m pip install --upgrade 'platformio==6.1.18'
+          pio --version
+
+      # 主机侧向量测试：固件的端云信封实现必须与服务端逐字节一致
+      # （doc/05 §3.4 锁定向量 + NIST SP 800-38A F.5.1 官方向量）。
+      # 这一步在编译之前跑 —— 信封跑偏的固件编出来也没意义。
+      - name: 主机侧向量测试（端云信封）
+        working-directory: firmware
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libmbedtls-dev
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_net_client.c src/net/net_client.c \
+              -o /tmp/test_net_client -lmbedtls -lmbedcrypto
+          /tmp/test_net_client
+          # 设备端请求层（明文组装 / URL / HTTP 响应解析）——纯 C，同样主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_net_req.c src/net/net_req.c src/net/net_client.c \
+              -o /tmp/test_net_req -lmbedtls -lmbedcrypto
+          /tmp/test_net_req
+          # 网络调度层路由测试（纯 C，桩实现验证 op -> 端点 的映射）
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_net_dispatch.c src/net/net_dispatch.c \
+              -o /tmp/test_net_dispatch
+          /tmp/test_net_dispatch
+          # UI 数据层（TF 卡读卡 + UTF-8 分页 + 课表解析）——纯 C，自带假存储任务
+          gcc -Wall -Wextra -Werror -I test/host_stubs -I include -I src \
+              test/test_ui_data.c src/ui/ui_data.c \
+              -o /tmp/test_ui_data
+          /tmp/test_ui_data
+          # 卡片掌握度（已学/未学 + 读-改-写 progress.json）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_card_progress.c src/ui/card_progress.c \
+              -o /tmp/test_card_progress
+          /tmp/test_card_progress
+
+      - name: 番茄钟时长规则单测（F8-2）
+        run: |
+          set -e
+          # 产品口径（2026-12-08）：跑着/暂停中不许改时长、范围 5~60、
+          # 选完时长要先「准备开始」再短按开始 —— 这些规则必须有测试守着。
+          gcc -std=c11 -Wall -Wextra -Werror -I include \
+              test/test_pomo_state.c src/ui/pomo_state.c \
+              -o /tmp/test_pomo_state
+          /tmp/test_pomo_state
+          # 卡上阅读字库的格式解析（magic/版本/边界 + 二分查找）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_read_font.c src/ui/read_font.c \
+              -o /tmp/test_read_font
+          /tmp/test_read_font
+          # AF 状态机（对焦中 / 已合焦 / 超时 + 1500ms 熔断）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_af_state.c src/hal/af_state.c \
+              -o /tmp/test_af_state
+          /tmp/test_af_state
+          # 电子书阅读护栏（阅读进度 + 宵禁 + 每日上限）——纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I test/host_stubs -I include -I src \
+              test/test_ui_book_guard.c src/ui/ui_book_guard.c \
+              -o /tmp/test_ui_book_guard
+          /tmp/test_ui_book_guard
+          # 语音录音生产者（voice_capture）——纯逻辑部分（字节数/时长下限/音量分档）
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_voice_capture.c \
+              -o /tmp/test_voice_capture
+          /tmp/test_voice_capture
+          # 学科卡片包（cards）——纯 C，自带假存储任务
+          # 含 doc/05 §3.4 的官方锁定向量（cards.enc 局部块偏移解密）
+          gcc -Wall -Wextra -Werror -I test/host_stubs -I include -I src \
+              test/test_cards.c src/net/cards.c src/net/net_client.c \
+              -o /tmp/test_cards -lmbedtls -lmbedcrypto -lz
+          /tmp/test_cards
+          # Wi-Fi 扫描结果解析 + 连接状态机（排序 / 去重 / 信号分级 / 重试）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_wifi_model.c src/net/wifi_model.c \
+              -o /tmp/test_wifi_model
+          /tmp/test_wifi_model
+          # 首屏背景位图（尺寸 / 位布局探针 / 内容非退化）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_wifi_bg.c src/ui/wifi_bg.c \
+              -o /tmp/test_wifi_bg
+          /tmp/test_wifi_bg
+          # 虚拟键盘编辑逻辑（输入 / 退格 / 空格 / 光标 / 大小写 / 掩码）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_keypad.c src/ui/keypad_editor.c \
+              -o /tmp/test_keypad
+          /tmp/test_keypad
+          # Arduino 层（net_api.cpp）的语法检查 —— 用 stub 头在主机上跑。
+          # 这一步不替代下面的 PlatformIO 固件编译：它只是让「一轮只暴露一个
+          # 编译错误」变成「一轮暴露全部」，省掉反复试错。
+          # OTA 客户端（三重校验原语 / 版本比较 / 分区容量）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_ota.c src/net/ota_client.c src/net/net_client.c \
+              -o /tmp/test_ota -lmbedtls -lmbedcrypto
+          /tmp/test_ota
+          # 天气显示 + 设置城市入口（显示策略 / 城市名校验 / 候选城市）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_ui_weather.c src/ui/ui_weather.c src/net/net_req.c src/net/net_client.c \
+              -o /tmp/test_ui_weather -lmbedtls -lmbedcrypto
+          /tmp/test_ui_weather
+          # 开机画面位图（尺寸 / 字节序 / 内容非退化）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_boot_image.c src/ui/boot_image.c \
+              -o /tmp/test_boot_image
+          /tmp/test_boot_image
+          # Markdown 子集解析器（行样式 / 畸形输入 / 缓冲区不越界）—— 纯 C，主机侧可测
+          gcc -std=c11 -Wall -Wextra -Werror -I include \
+              test/test_ui_markdown.c src/ui/ui_markdown.c \
+              -o /tmp/test_ui_markdown
+          /tmp/test_ui_markdown
+          # 语音下载重试策略（重试次数 / 间隔 / 失败分类）—— 纯 C，主机侧可测
+          gcc -std=c11 -Wall -Wextra -Werror -I include \
+              test/test_audio_retry.c src/net/audio_retry.c \
+              -o /tmp/test_audio_retry
+          /tmp/test_audio_retry
+          # 内置城市库（规模 / 码唯一性 / 越界 / 定点往返 / 台湾第三方 id）—— 纯 C，主机侧可测
+          gcc -std=c11 -Wall -Wextra -Werror -I include \
+              test/test_city_db.c src/data/city_db.c src/data/city_db_data.c \
+              -o /tmp/test_city_db
+          /tmp/test_city_db
+          # 城市库生成产物必须与源数据一致（防止有人手改生成文件）
+          python3 tools/gen_city_db.py --check
+          # 关机状态机（IDLE -> ARMED -> RUNNING 的不可逆规则）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_ui_shutdown_state.c src/ui/ui_shutdown_state.c \
+              -o /tmp/test_ui_shutdown_state
+          /tmp/test_ui_shutdown_state
+          bash test/host_check_arduino.sh
+          # C/C++ 静态自检（static 函数先用后声明 / designated initializer 乱序）
+          # —— 这两类错在主机侧就能查出来，不必等 Actions 一轮只暴露一个错误
+          python3 tools/check_cpp_static.py
+
+      - name: 编译固件
+        working-directory: firmware
+        run: |
+          set +e
+          {
+            echo '### pio 版本'
+            pio --version
+            echo
+            echo '### platformio.ini'
+            cat platformio.ini
+            echo
+            echo '### pio run -v'
+          } > build.log
+          pio run -v 2>&1 | tee -a build.log
+          rc=${PIPESTATUS[0]}
+          echo "PIORC=$rc" | tee -a build.log
+          exit $rc
+
+      # 固件段用量 —— 回答「阅读字库到底在不在 flash 里」：
+      #   之前只能靠猜（Flash 77.6% 装不下 3.85MB 字库，却又没溢出 →
+      #   字库多半被链接到了 PSRAM 或别的段）。这里直接把段表和符号地址打出来，
+      #   以后谁问都不用再猜一遍。
+      - name: 固件段用量与字库落位（Flash / PSRAM）
+        if: always()
+        working-directory: firmware
+        run: |
+          set +e
+          ELF=.pio/build/esp32s3/firmware.elf
+          MAP=.pio/build/esp32s3/firmware.map
+          # 工具链不在 PATH 里 —— PlatformIO 装在 ~/.platformio/packages/toolchain-xtensa-esp32s3/。
+          # 之前这里直接写 xtensa-esp32s3-elf-nm，命令不存在，输出被 2>/dev/null 吃掉，
+          # 于是「位图数组落位」这块**从来没真正打出来过**（看着像打印了，其实全空）。
+          TOOL="$(ls -d "$HOME"/.platformio/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf- 2>/dev/null | head -1)"
+          if [ -z "$TOOL" ]; then
+            TOOL="$(command -v xtensa-esp32s3-elf-nm 2>/dev/null)"
+            TOOL="${TOOL%nm}"
+          fi
+          echo "工具链前缀: ${TOOL:-（没找到）}"
+          if [ -f "$ELF" ]; then
+            echo "### 段用量（size -A）"
+            ${TOOL}size -A "$ELF" 2>/dev/null | head -30
+            echo "### 阅读字库符号地址"
+            ${TOOL}nm -S --size-sort "$ELF" 2>/dev/null | grep -i 'font_read' | head -5
+            ${TOOL}nm "$ELF" 2>/dev/null | grep -i 'font_read' | head -5
+          else
+            echo "（没有 $ELF —— 固件没编出来，跳过）"
+          fi
+          if [ -f "$MAP" ]; then
+            echo "### map 里的字库条目（全量）"
+            grep -n 'ui_font_read_12' "$MAP" | head -20
+            echo "### map 里的段汇总（输出段 → 地址/大小）"
+            grep -nE '^\.(flash\.rodata|rodata|iram0_0_seg|iram0_2_seg|dram0_0_seg|psram)' "$MAP" | head -20
+            echo "### 字库里最大的几个符号（位图数组落位）"
+            ${TOOL}nm -S --size-sort "$ELF" 2>/dev/null | tail -8
+            echo "### 所有 .rodata* 输出段（地址 + 大小，位图落位看这里）"
+            grep -nE '^\.rodata' "$MAP" | head -20
+            echo "### flash 段总量（app 分区 4MB 的占用）"
+            grep -nE '^\.(text|flash\.rodata|flash\.rodata_noload|iram0\.text)' "$MAP" | head -12
+          fi
+
+      - name: 上传固件 map（本地离线分析字库落位用）
+        if: always()
+        working-directory: firmware
+        run: |
+          set +e
+          if [ -f .pio/build/esp32s3/firmware.map ]; then
+            mkdir -p mapdist
+            gzip -c .pio/build/esp32s3/firmware.map > mapdist/firmware.map.gz
+            echo "map 大小: $(wc -c < .pio/build/esp32s3/firmware.map) 字节"
+          else
+            echo "（没有 map）"
+          fi
+      - name: 固件 map（artifact）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: abbot-firmware-map
+          path: mapdist/
+          if-no-files-found: ignore
+
+      - name: 提取编译错误
+        if: always()
+        working-directory: firmware
+        run: |
+          set +e
+          echo "日志字节数: $(wc -c < build.log)"
+          echo '### 错误行'
+          grep -hn -iE 'error:|fatal error|undefined reference|no such file|bad interpreter|command not found|Traceback|TypeError' build.log \
+            | grep -viE 'Node\.js 20 is deprecated|deprecat' \
+            | head -20 | while IFS= read -r l; do
+                esc=$(printf '%s' "$l" | sed -e 's/%/%25/g' -e 's/\r//g' | cut -c1-400)
+                echo "::error::$esc"
+              done
+          echo '### 日志尾 20 行'
+          tail -20 build.log | while IFS= read -r l; do
+              esc=$(printf '%s' "$l" | sed -e 's/%/%25/g' -e 's/\r//g' | cut -c1-300)
+              echo "::notice::$esc"
+            done
+
+      # 查清一个关键事实：**Arduino ESP32 核心会不会在 setup() 之后自动调
+      # esp_ota_mark_app_valid_cancel_rollback()**。
+      # 若核心自动标记为 VALID，「新固件崩溃 -> 重启 -> 引导器回滚」这条保护就失效了。
+      #
+      # 本机没有 PlatformIO（硬线：不许为读它去装），也拉不到 Actions 日志
+      # （blob 被出口代理挡 403）—— 所以这一步在 CI 里把框架源码里相关的行
+      # 抓出来，写进 ci-logs 分支，本机从 git 通道读。
+      - name: 探测框架的 OTA 自动标记行为
+        if: always()
+        working-directory: firmware
+        run: |
+          set +e
+          FW="$HOME/.platformio/packages/framework-arduinoespressif32"
+          F="$FW/cores/esp32/main.cpp"
+          SDK="$FW/tools/sdk/esp32s3/sdkconfig"
+          {
+            echo "### 框架 package.json"
+            head -20 "$FW/package.json" 2>/dev/null
+            echo
+            echo "### main.cpp 里与 OTA / 回滚 / 标记有效相关的全部行"
+            grep -n -i -E 'ota|rollback|mark_app_valid|pending_verify|verify' "$F" 2>/dev/null
+            echo
+            echo "### main.cpp 全文"
+            cat "$F" 2>/dev/null
+            echo
+            echo "### sdkconfig 里的回滚开关"
+            grep -n -E 'APP_ROLLBACK|APP_ANTI_ROLLBACK' "$SDK" 2>/dev/null
+            echo
+            echo "### esp_ota_ops.h 是否存在"
+            ls -l "$FW/tools/sdk/esp32s3/include/esp_system/include/esp_ota_ops.h" 2>/dev/null
+          } > framework-ota-probe.txt
+          echo "探针输出 $(wc -c < framework-ota-probe.txt) 字节"
+          grep -n -i -E 'mark_app_valid|rollback|pending_verify' framework-ota-probe.txt | head -20
+
+      # 产物清单 —— 收集 build 目录里真实存在的文件。
+      #
+      # 上一轮在这里栽过：固件产物文件名是硬编码的 5 个，其中 boot_app0.bin
+      # 是 ESP-IDF 的产物，Arduino 框架根本不生成它 -> git hash-object 找不到
+      # 文件 -> 推 fw-bin 分支那一步当场失败，而错误只写在本机拉不到的
+      # step log 里，看不见也修不了。
+      #
+      # 现在改成 glob 收集实际存在的文件 + 写 manifest.txt。
+      # manifest.txt 永远回写 ci-logs 分支（见末尾那一步），
+      # 于是「产物到底叫什么、有多大」这件事由 CI 自证，不用猜。
+      - name: 收集固件产物
+        id: collect
+        if: success()
+        working-directory: firmware
+        run: |
+          set -e
+          B=.pio/build/esp32s3
+          rm -rf dist && mkdir -p dist
+          {
+            echo "### build 目录内容"
+            ls -la "$B" || true
+            echo
+            echo "### 收集到的产物"
+          } > dist/manifest.txt
+          cnt=0
+          for f in "$B"/*.bin; do
+            [ -e "$f" ] || continue
+            cp "$f" dist/
+            echo "  $(basename "$f")  $(wc -c < "$f") 字节" >> dist/manifest.txt
+            cnt=$((cnt+1))
+          done
+          if [ -f "$B/flash_args.txt" ]; then
+            cp "$B/flash_args.txt" dist/
+            echo "  flash_args.txt  $(wc -c < "$B/flash_args.txt") 字节" >> dist/manifest.txt
+          fi
+          echo "  共 $cnt 个 bin" >> dist/manifest.txt
+          echo
+          echo "### sha256" >> dist/manifest.txt
+          (cd dist && sha256sum *.bin flash_args.txt 2>/dev/null || true) >> dist/manifest.txt
+          cat dist/manifest.txt
+          # 固件本体必须有 —— 少了它这个 Release 没意义
+          if [ ! -f dist/firmware.bin ]; then
+            echo "::error::没有 dist/firmware.bin —— Arduino 框架的产物名可能变了"
+            echo "没有 dist/firmware.bin" >> dist/manifest.txt
+            exit 1
+          fi
+
+      # 固件产物推到 fw-bin 分支 —— git 通道在受限网络下比 artifact 下载更稳。
+      - name: 把固件产物推到分支
+        id: push_fwbin
+        if: success()
+        env:
+          SHA: ${{ github.sha }}
+          BRANCH: fw-bin
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: firmware
+        run: |
+          # 推分支是**副作用**：产物同时走 artifact + Release，
+          # 所以并发竞态（两个 run 同时推同一分支 → fetch first 被拒）
+          # 不能把整个构建判红。失败只警告，不失败。
+          set +e
+          git config user.name 'ci'
+          git config user.email 'ci@local'
+          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          for ATTEMPT in 1 2 3; do
+            BASE=''
+            if git ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null 2>&1; then
+              git fetch --depth 1 origin "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" || true
+              BASE=$(git rev-parse "refs/remotes/origin/$BRANCH" 2>/dev/null || true)
+            fi
+            TMPIDX=$(mktemp)
+            export GIT_INDEX_FILE=$TMPIDX
+            if [ -n "$BASE" ]; then git read-tree "$BASE^{tree}"; else git read-tree --empty; fi
+            # 推 dist/ 里实际存在的全部文件（含 manifest.txt），不做文件名假设
+            for f in dist/*; do
+              [ -f "$f" ] || continue
+              BLOB=$(git hash-object -w "$f")
+              git update-index --add --cacheinfo 100644,$BLOB,"$(basename "$f")"
+            done
+            TREE=$(git write-tree)
+            # 首次推送（分支还不存在）时不能带 -p：git commit-tree 的父提交必须是
+            # commit 对象，空树对象会被拒（"is not a valid 'commit' object"）。
+            if [ -n "$BASE" ]; then
+              C=$(git commit-tree "$TREE" -p "$BASE" -m "fw $SHA")
+            else
+              C=$(git commit-tree "$TREE" -m "fw $SHA")
+            fi
+            git update-ref "refs/heads/$BRANCH" "$C"
+            if git push "$URL" "refs/heads/$BRANCH:refs/heads/$BRANCH"; then
+              echo "fw-bin 推送成功（第 $ATTEMPT 次）"
+              exit 0
+            fi
+            echo "::warning::fw-bin 推送被拒（第 $ATTEMPT 次）—— 并发竞态，重新拉远端再试"
+          done
+          echo "::warning::fw-bin 连推 3 次都被拒 —— 不判失败：产物走 artifact + Release"
+          exit 0
+
+      - name: 上传产物
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: abbot-firmware
+          path: dist/
+          if-no-files-found: error
+
+      # 建 Release —— 必须在推 fw-bin 之后，且 gh 需要 GH_TOKEN 才有鉴权。
+      # 上一轮这里没设 GH_TOKEN，gh release create 必然鉴权失败。
+      - name: 建 Release
+        if: success()
+        env:
+          SHA: ${{ github.sha }}
+          TAG: ${{ inputs.release_tag || format('fw-{0}', github.sha) }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: firmware
+        run: |
+          set -e
+          FILES=$(ls dist/*.bin dist/flash_args.txt 2>/dev/null || true)
+          gh release create "$TAG" $FILES \
+            --title "$TAG" --notes "abbot ESP32-S3 固件（提交 $SHA）"
+
+      # 记录这轮所有步骤的结论 —— 写进 ci-logs 后，本机不拉 Actions 日志也能知道
+      # 到底是哪一步挂的（上一轮栽在"看不见失败原因"上）。
+      # 必须排在回写之前，否则 steps.txt 生成得太晚，进不了 ci-logs。
+      - name: 记录步骤结论
+        if: always()
+        working-directory: firmware
+        run: |
+          set +e
+          {
+            echo "commit: ${{ github.sha }}"
+            echo "run:    ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "steps:"
+            echo '${{ toJSON(steps) }}'
+          } > steps.txt
+          head -40 steps.txt
+
+      # 把日志与清单回写到 ci-logs 分支。
+      #
+      # 本机拉不到 Actions 的 logs/artifacts（blob 存储被出口代理挡，403），
+      # git 通道能通 —— 这与 fw-bin 分支取固件产物是同一条思路。
+      #
+      # 这一步 always() 跑：成功时也回写，这样「产物清单」和「完整编译日志」
+      # 永远可查，失败时不用靠猜。
+      - name: 回写日志与清单到 ci-logs 分支
+        if: always()
+        env:
+          SHA: ${{ github.sha }}
+          BRANCH: ci-logs
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: firmware
+        run: |
+          # 推 ci-logs 是**副作用**（日志归档）：被并发竞态拒绝不能判构建失败。
+          set +e
+          git config user.name 'ci'
+          git config user.email 'ci@local'
+          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          for ATTEMPT in 1 2 3; do
+            BASE=''
+            if git ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null 2>&1; then
+              git fetch --depth 1 origin "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" || true
+              BASE=$(git rev-parse "refs/remotes/origin/$BRANCH" 2>/dev/null || true)
+            fi
+            TMPIDX=$(mktemp)
+            export GIT_INDEX_FILE=$TMPIDX
+            if [ -n "$BASE" ]; then git read-tree "$BASE^{tree}"; else git read-tree --empty; fi
+            # 回写三样东西：编译日志、产物清单、以及这轮的所有步骤结论
+            for f in build.log dist/manifest.txt steps.txt framework-ota-probe.txt; do
+              [ -f "$f" ] || continue
+              case "$f" in
+                build.log)  NAME="build-$SHA.log" ;;
+                dist/manifest.txt) NAME="manifest-$SHA.txt" ;;
+                framework-ota-probe.txt) NAME="framework-ota-probe.txt" ;;
+                *)          NAME="steps-$SHA.txt" ;;
+              esac
+              BLOB=$(git hash-object -w "$f")
+              git update-index --add --cacheinfo 100644,$BLOB,"$NAME"
+            done
+            TREE=$(git write-tree)
+            if [ -n "$BASE" ]; then
+              C=$(git commit-tree "$TREE" -p "$BASE" -m "ci log $SHA")
+            else
+              C=$(git commit-tree "$TREE" -m "ci log $SHA")
+            fi
+            git update-ref "refs/heads/$BRANCH" "$C"
+            if git push "$URL" "refs/heads/$BRANCH:refs/heads/$BRANCH"; then
+              echo "ci-logs 推送成功（第 $ATTEMPT 次）"
+              exit 0
+            fi
+            echo "::warning::ci-logs 推送被拒（第 $ATTEMPT 次）—— 并发竞态，重新拉远端再试"
+          done
+          echo "::warning::ci-logs 连推 3 次都被拒 —— 不判失败：日志在本 run 的 artifact 里"
+          exit 0

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>abbot WASM 回显 — 固件 UI 本体</title>
+<style>
+  body { background:#111; color:#ddd; font:14px/1.6 system-ui,sans-serif; margin:20px; }
+  #screen { width:320px; height:480px; display:block; background:#000; image-rendering:pixelated; }
+  #log { margin-top:10px; font-family:ui-monospace,monospace; font-size:12px; color:#8a8; }
+  .hint { color:#888; font-size:12px; }
+</style>
+</head>
+<body>
+<h3>固件 UI 本体 · WASM 直跑</h3>
+<p class="hint">
+  画面 = 同一份 <code>firmware/src/ui/*.cpp</code> + LVGL 8.3.11 编成的 WASM 直接渲染。<br>
+  键位：←→↑↓ 方向键 / Enter 短按 / 空格 短按 / Backspace 长按 / Esc 长按 / C 中心键短按 / L 中心键长按
+</p>
+<canvas id="screen" width="320" height="480"></canvas>
+<div id="log">加载中…</div>
+
+<script src="abbotsim.js"></script>
+<script>
+/*
+ * WASM 宿主 —— 浏览器内直接跑固件 UI
+ *
+ * 与 server/web/index.html 的回显版**同一套解码、同一块画布、同一批键位**，
+ * 差别只有帧的来源:
+ *   回显版: fetch → 服务端 → host 进程 → 帧回来
+ *   本页:   直接读 WASM 堆里的帧缓冲（不经服务端）
+ *
+ * 手势入口是固件源码里的真入口 ui_router_handle_gesture()，
+ * 不是另写一套导航逻辑。
+ */
+(function () {
+  const W = 320, H = 480;
+  const cx = document.getElementById('screen').getContext('2d');
+  const log = document.getElementById('log');
+
+  const GESTURE = { NONE: 0, UP: 1, DOWN: 2, LEFT: 3, RIGHT: 4, CLICK: 5, LONG: 6 };
+
+  let mod = null;
+
+  function say(t) { log.textContent = t; }
+
+  /* RGB565（线序字节）→ RGBA —— 与 server/web/index.html 逐字同口径 */
+  function toImageData(buf) {
+    const bytes = new Uint8Array(buf);
+    const px = new Uint8ClampedArray(W * H * 4);
+    for (let i = 0, j = 0; i < W * H; i++, j += 4) {
+      const b0 = bytes[i * 2], b1 = bytes[i * 2 + 1];
+      const r = (b0 >> 3) & 0x1F;
+      const g = ((b0 & 0x07) << 3) | ((b1 >> 5) & 0x07);
+      const b = b1 & 0x1F;
+      px[j] = (r * 255 / 31) | 0;
+      px[j + 1] = (g * 255 / 63) | 0;
+      px[j + 2] = (b * 255 / 31) | 0;
+      px[j + 3] = 255;
+    }
+    return new ImageData(px, W, H);
+  }
+
+  function paint() {
+    const ptr = mod.HEAPU8 ? mod.HEAPU8 : null;
+    if (!ptr) return;
+    const base = mod._abbotsim_frame();
+    const len = mod._abbotsim_frame_len();
+    cx.putImageData(toImageData(ptr.subarray(base, base + len)), 0, 0);
+  }
+
+  function gesture(code) {
+    mod._abbotsim_gesture(code);
+    paint();
+  }
+
+  const KEYS = {
+    ArrowUp: GESTURE.UP, ArrowDown: GESTURE.DOWN,
+    ArrowLeft: GESTURE.LEFT, ArrowRight: GESTURE.RIGHT,
+    Enter: GESTURE.CLICK, ' ': GESTURE.CLICK,
+    Backspace: GESTURE.LONG, Escape: GESTURE.LONG,
+    c: GESTURE.CLICK, C: GESTURE.CLICK,
+    l: GESTURE.LONG, L: GESTURE.LONG,
+  };
+
+  document.addEventListener('keydown', (e) => {
+    const g = KEYS[e.key];
+    if (g === undefined) return;
+    e.preventDefault();
+    gesture(g);
+  });
+
+  /* 摇杆 —— 与真机同一个 ui_gesture_t 枚举 */
+  const JOY = { up: GESTURE.UP, down: GESTURE.DOWN, left: GESTURE.LEFT, right: GESTURE.RIGHT };
+  window.__abbotGesture = (name) => {
+    const g = JOY[name];
+    if (g !== undefined) gesture(g);
+  };
+
+  function boot() {
+    /* emcc -s MODULARIZE=0 → 全局对象是 Module（非工厂函数）。
+     * 运行时就绪的判据是 Module.calledRun。 */
+    if (typeof Module === 'undefined') {
+      say('abbotsim.js 未加载');
+      return;
+    }
+    const ready = () => {
+      mod = Module;
+      mod._abbotsim_init();
+      paint();
+      say('WASM 就绪 · 已刷像素 ' + mod._abbotsim_pixels() + ' · 当前页面 ' + mod._abbotsim_page());
+      window.__abbotReady = true;
+    };
+    if (Module.calledRun) {
+      ready();
+    } else {
+      Module.onRuntimeInitialized = ready;
+    }
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+.pio/
+.vscode/
+*.bin
+*.elf
+*.map
+
+# host 渲染器构建产物（可由 test/host_render/build.sh 重建）
+test/host_render/build/
+
+# WASM 目标构建产物（可由 test/wasm_render/build.sh 重建）
+test/wasm_render/dist/
+
+# Python 缓存（regen.py 的 __pycache__）
+__pycache__/
+*.pyc
