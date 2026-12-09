@@ -462,7 +462,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: abbot-firmware-map
-          path: mapdist/
+          path: firmware/mapdist/
           if-no-files-found: ignore
 
       - name: 提取编译错误
@@ -620,7 +620,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: abbot-firmware
-          path: dist/
+          path: firmware/dist/
           if-no-files-found: error
 
       # 建 Release —— 必须在推 fw-bin 之后，且 gh 需要 GH_TOKEN 才有鉴权。
