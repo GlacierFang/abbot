@@ -5,9 +5,10 @@
     python3 tools/gen_home_assets.py [ui_dir]   # 一次生成全部
     python3 tools/gen_home_assets.py [ui_dir] --icons   # 只重建图标
 
-`ui_dir` 默认为**固件目录的同级** `ui/`（工作区布局：abbot/firmware/ 与 abbot/ui/）。
-固件发布仓（abbot-firmware）里固件目录就是仓根，没有这层 `ui/` → 那里要显式传路径，
-与 tools/gen_wifi_bg.py / tools/gen_boot_image.py 的「源图由调用方给」约定一致。
+`ui_dir` 默认为**固件目录的同级** `ui/`（仓内布局：abbot/firmware/ 与 abbot/ui/）。
+固件与素材同仓（2026-12-09 起并回 GlacierFang/abbot），所以这个默认值直接可用；
+在别的位置跑要显式传路径 —— 与 tools/gen_wifi_bg.py / tools/gen_boot_image.py 的
+「源图由调用方给」约定一致。
 
 产物:
     src/ui/unibg.c        + include/ui_unibg.h       通用背景图 (320x480)
