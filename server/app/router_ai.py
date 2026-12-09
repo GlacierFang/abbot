@@ -345,6 +345,7 @@ class Router:
             correct = correct.strip().lower() in ("true", "yes", "1")
         return answer, bool(correct)
 
+    @staticmethod
     def _parse_solve_payload(raw: str) -> Dict[str, Any]:
         """把模型输出解析成业务 dict。
 
