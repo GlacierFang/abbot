@@ -5,7 +5,7 @@
 - **硬件**：ESP32-S3-CAM N16R8 + 3.5 寸 320×480 竖屏 + 双轴摇杆，TF 卡（`/sdcard`）为设备唯一真实数据源。
 - **云端**：树莓派 4B 网关（`server/`），承担安全鉴权、多模态 AI 路由、云端 ASR/TTS 中转、
   离线学科包加密打包，以及一个零构建单文件 Web 管理台。
-- **固件**：`firmware/`（独立仓库 [GlacierFang/abbot-firmware](https://github.com/GlacierFang/abbot-firmware)）。
+- **固件**：`firmware/`（**就在本仓**，2026-12-09 起从独立仓并回来；CI 走本仓的 `.github/workflows/firmware-build.yml`）。
 
 断网时本地题库刷卡 / 纯本地电子书阅读 / 番茄钟 / 本地课表 **100% 独立可用**；
 拍题与语音在无网络时明确提示「目前无网络」，不做暂存队列与补传。
@@ -25,7 +25,7 @@ server/            网关（FastAPI）
 ├── tools/         打包与 OTA 工具
 └── config.yaml    配置（可热更新）
 ui/                设计稿原图（开机图 / 首屏背景 / 通用背景 / 功能图标）
-firmware/          固件（独立仓库，本仓不重复收录）
+firmware/          固件（本仓的一部分）
 ```
 
 ## 跑起来（网关）

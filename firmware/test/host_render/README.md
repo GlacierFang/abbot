@@ -124,6 +124,6 @@ bash test/host_render/build.sh
 （直接调 Arduino / esp_heap_caps / 直接读 PSRAM），这一步立刻红。
 这就是「回显永远可构建」这条架构不变式的守门人。
 
-已接入 `GlacierFang/abbot-firmware` 的 CI（job `host-ui-compile`）：
+已接入 `GlacierFang/abbot` 的 CI（job `host-ui-compile`，workflow 在仓库根的 `.github/workflows/firmware-build.yml`）：
 编译通过 = 门禁过；截图作为 artifact 给人眼看，**不做像素 diff 门禁**
 （基线 PNG 会变成第四个真相源，且加页面就天天红）。
