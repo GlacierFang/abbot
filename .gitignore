@@ -2,6 +2,8 @@
 server/.env
 server/.env*
 server/storage/
+# 管理员会话（运行期生成的 token）—— 不该入库
+server/data/sessions.json
 server/logs/
 server/config.local.yaml
 
