@@ -20,6 +20,13 @@ on:
 permissions:
   contents: write
 
+# 所有 run 步骤默认在 firmware/ 下跑 —— 固件在本仓的 firmware/ 目录里。
+# （之前固件是独立仓，路径天然相对它自己的根；并进本仓后必须显式指过去，
+#   否则命令会在仓库根找 test/… src/… 而找不到。）
+defaults:
+  run:
+    working-directory: firmware
+
 jobs:
   # ─────────────────────────────────────────────────────────────
   # 固件 UI · host 目标编译门禁
