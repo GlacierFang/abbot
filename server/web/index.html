@@ -307,8 +307,15 @@ async function api(path, opts){
   // 相对路径：管理台入口可能是 /（本地直连）也可能是 /abbot/（经 nginx 挂载），
   // 相对路径在两种入口下都落在同一个后端路由上，写死 /admin/api 会打到别的服务。
   const r = await fetch(path.replace(/^\//, ''), init);
+  if (r.status === 401) { sessionLost(); }
   let j = null;
-  try { j = await r.json(); } catch(e) { j = {ok:false, msg:'服务器返回异常'}; }
+  try { j = await r.json(); } catch(e) {
+    /* 反代/网关返回的不是 JSON（HTML 错误页）—— 按状态码说人话。 */
+    j = {ok:false, msg: r.status === 502 ? '网关暂时不可用（后端可能正在重启），稍候自动恢复'
+              : r.status === 503 ? '固件渲染器正在重建，稍候自动恢复'
+              : r.status === 401 ? '请先登录'
+              : '服务器返回异常（HTTP ' + r.status + '）'};
+  }
   return {status:r.status, j:j};
 }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
@@ -538,6 +545,22 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
     el.style.color = ok ? 'var(--acc)' : 'var(--warn)';
   }
 
+  /*
+   * 会话失效：**任何**请求拿到 401 都走这里。
+   *
+   * 之前只有 pullFrame() 处理 401，POST（手势 / 复位 / 设备态）拿到 401 时
+   * 会话失效**没被标记** → 轮询照旧每 700ms 拉一帧 → 每帧都 401 →
+   * 控制台无限刷 401，而且浏览器对同一域名的连接槽被这些请求占满
+   * → 真正的手势请求排在队尾 → 整个面板看起来「卡死、点了没反应」。
+   *
+   * 所以：标记失效 → 轮询立刻停 → 提示重新登录。
+   */
+  function sessionLost() {
+    loggedIn = false;
+    if (typeof window.__simSessionLost === 'function') window.__simSessionLost();
+    state('会话已失效，请重新登录', false);
+  }
+
   /* RGB565（线序字节）→ RGBA */
   function toImageData(buf) {
     const bytes = new Uint8Array(buf);
@@ -576,8 +599,8 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
   async function pullFrame() {
     const r = await fetch(BASE + 'frame', { credentials: 'same-origin', cache: 'no-store' });
     if (r.status === 401) {
-      /* 会话没了 → 标记未登录，等登录成功再唤醒（这一屏不能就此死掉） */
-      if (typeof window.__simSessionLost === 'function') window.__simSessionLost();
+      /* 会话没了 → 标记未登录 + 停轮询，等登录成功再唤醒 */
+      sessionLost();
       throw new Error('请先登录');
     }
     if (r.status === 503) throw new Error('渲染器正在重启，稍候自动恢复');
@@ -595,6 +618,7 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
       body: JSON.stringify({ gesture: g })
     });
+    if (r.status === 401) { sessionLost(); throw new Error('请先登录'); }
     if (!r.ok) throw new Error('手势失败 ' + r.status);
     const buf = await r.arrayBuffer();
     if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
@@ -609,6 +633,7 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
       body: JSON.stringify({ event: event, hold_ms: holdMs || 0 })
     });
+    if (r.status === 401) { sessionLost(); throw new Error('请先登录'); }
     if (!r.ok) throw new Error('摇杆事件失败 ' + r.status);
     const buf = await r.arrayBuffer();
     if (buf.byteLength !== W * H * 2) throw new Error('帧长度异常 ' + buf.byteLength);
@@ -624,6 +649,7 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
       body: JSON.stringify(body || {})
     });
+    if (r.status === 401) { sessionLost(); throw new Error('请先登录'); }
     if (!r.ok) {
       let msg = '失败 ' + r.status;
       try { const j = await r.json(); if (j && j.msg) msg = j.msg; } catch (e) {}
@@ -752,6 +778,9 @@ $('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
       pollTimer = setInterval(function () {
         if (document.hidden) return;
         if (!dsPaneVisible()) return;
+        /* 会话没了 → **不再空转**。原来这里照拉不误，每 700ms 撞一次 401：
+           控制台刷屏 + 浏览器连接槽被占满 → 真手势请求排队 → 面板像卡死。 */
+        if (!loggedIn) return;
         if (!busy && !queue.length) run(pullFrame);
       }, POLL_MS);
     } catch (e2) {
