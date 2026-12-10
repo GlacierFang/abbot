@@ -103,9 +103,11 @@ bool net_study_solve(const char *session_id, const char *pack_id, const char *ca
 
 bool net_study_voice(const char *context_page, const char *pack_id, const char *card_id,
                      const uint8_t *pcm_data, size_t pcm_len,
+                     const char *history,
                      int *out_biz_code, char **out_resp_json)
 {
     (void)pcm_data;
+    (void)history;
     g_last_call = CALL_VOICE;
     snprintf(g_last_page, sizeof g_last_page, "%s", context_page ? context_page : "");
     snprintf(g_last_pack, sizeof g_last_pack, "%s", pack_id ? pack_id : "");
