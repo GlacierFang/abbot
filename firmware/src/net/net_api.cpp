@@ -1806,6 +1806,7 @@ bool net_study_solve(const char *session_id, const char *pack_id, const char *ca
 
 bool net_study_voice(const char *context_page, const char *pack_id, const char *card_id,
                      const uint8_t *pcm_data, size_t pcm_len,
+                     const char *history,
                      int *out_biz_code, char **out_resp_json)
 {
     if (!net_clock_gate_user_request("voice")) {
@@ -1828,7 +1829,7 @@ bool net_study_voice(const char *context_page, const char *pack_id, const char *
     net_local_time_utc8(now, local_time, sizeof local_time);
 
     int need = nr_build_voice_plain(&prof, context_page, pack_id, card_id,
-                                    pcm_data, pcm_len, local_time, NULL, 0);
+                                    pcm_data, pcm_len, local_time, history, NULL, 0);
     if (need <= 0) {
         return false;
     }
@@ -1837,7 +1838,7 @@ bool net_study_voice(const char *context_page, const char *pack_id, const char *
         return false;
     }
     if (nr_build_voice_plain(&prof, context_page, pack_id, card_id,
-                             pcm_data, pcm_len, local_time, plain, (size_t)need) < 0) {
+                             pcm_data, pcm_len, local_time, history, plain, (size_t)need) < 0) {
         free(plain);
         return false;
     }

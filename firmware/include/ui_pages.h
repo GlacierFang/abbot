@@ -30,6 +30,11 @@ lv_obj_t *ui_page_content(ui_page_t page);
  * 给需要自己持有并刷新文字的 UI 模块用（如固件升级页）。
  */
 lv_obj_t *ui_pages_make_label(lv_obj_t *parent, const char *text, bool title);
+/**
+ * 阅读字库（GB2312 全集）—— 渲染**模型生成的文本**用（回答里有 ① ² √ ∠）。
+ * 界面字库里没有这些字，用界面字库会显示成方块。
+ */
+const lv_font_t *ui_pages_read_font(void);
 lv_obj_t *ui_page_root_book(ui_book_page_t page);
 lv_obj_t *ui_page_content_book(ui_book_page_t page);
 

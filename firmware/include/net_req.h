@@ -52,6 +52,20 @@ typedef struct {
     char display_markdown[1024];     /* 逐步解析正文 */
     char feynman_question[256];      /* 费曼反问 */
     char speech_text[256];           /* 语音转写（边说边拍时） */
+    /*
+     * 学生这一轮**说的话**（ASR 转写）—— 只有 /api/v1/study/voice 的应答里才有。
+     * 语音问答页是**对话式**的：要把「你问了什么」显示成一条消息，
+     * 就得拿得到这句转写。拍题应答没有这个字段 → 这里是空串。
+     */
+    char transcript[160];
+    /*
+     * 这次应答来自**哪个上下文**（服务端回显）：
+     *   "voice"  = 语音问答页（答案留在本页，像聊天）
+     *   "card"   = 卡片追问（跳解题步骤页）
+     *   "result" = 口述思路（跳解题步骤页）
+     * 拍题应答没有这个字段 → 这里是空串（按拍题处理）。
+     */
+    char context_page[16];
     bool has_audio;                  /* 是否附带语音 */
     /* F6-2：卡片追问时 —— 学生的回答**对不对**（true=答对）。
      * 服务端由 AI 判定（它手里有卡片的准答案）；
@@ -133,6 +147,7 @@ int nr_build_voice_plain(const nr_profile_t *prof, const char *context_page,
                          const char *pack_id, const char *card_id,
                          const uint8_t *pcm, size_t pcm_len,
                          const char *local_time,
+                         const char *history,
                          char *out, size_t out_cap);
 
 /**

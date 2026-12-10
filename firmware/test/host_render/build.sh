@@ -169,6 +169,7 @@ UI_CPP=(
     src/ui/keypad_editor.c
     src/ui/ui_book_guard.c
     src/ui/ui_markdown.c
+    src/ui/ui_voice_chat.cpp
     src/ui/ui_shutdown.cpp
     src/ui/ui_shutdown_state.c
     src/ui/ui_weather.c

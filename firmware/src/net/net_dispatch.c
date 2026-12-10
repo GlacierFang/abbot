@@ -43,6 +43,7 @@ int net_dispatch(const net_request_t *req, char **out_resp_json)
     case NET_OP_VOICE:
         ok = net_study_voice(req->context_page, req->pack_id, req->card_id,
                              (const uint8_t *)req->pcm, (size_t)req->pcm_bytes,
+                             req->voice_history,
                              &biz, &resp);
         /* 同上：不排队、不补传，录音用完即释放，用户重录一次即可。 */
         break;

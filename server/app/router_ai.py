@@ -525,6 +525,9 @@ class Router:
         pcm_b64 = str(payload.get("pcm_base64") or "").strip()
         edu_stage = str(payload.get("edu_stage") or "").strip()
         enrollment_year = payload.get("enrollment_year")
+        # 对话历史（设备端带来的前几轮问答）—— 让「那第二步呢」这类追问接得上话。
+        # 设备端存、设备端传，服务端不持久化（换设备/清缓存即从头开始）。
+        history = str(payload.get("history") or "").strip()
 
         if not pcm_b64:
             raise RouterError("请求里没有音频", CODE_ASR, "没有听清，再说一次好吗")
@@ -585,7 +588,12 @@ class Router:
         else:
             user_text = (
                 f"当前学段：{grade_anchor}。\n"
-                f"学生说：{transcript}{context_hint}\n"
+                + (
+                    f"此前的对话（请顺着它接着回答，别重复已经说过的）：\n{history}\n"
+                    if history
+                    else ""
+                )
+                + f"学生现在说：{transcript}{context_hint}\n"
                 "请直接回答学生的问题，口语化、简洁。"
             )
             answer_text = self._call_model(_VOICE_SYSTEM_PROMPT, user_text)
@@ -595,6 +603,10 @@ class Router:
             "status": "SOLVED",
             "display_markdown": answer_text,
             "feynman_question": "",
+            # 这次应答是**哪个上下文**问出来的（"voice" / "card" / "result"）。
+            # 设备端据此决定往哪显示：语音问答页要把答案**留在本页**当对话，
+            # 卡片追问 / 口述思路才跳解题步骤页。
+            "context_page": context_page,
             # **播报的是 AI 的回答，不是学生刚说的话。**
             # 原先这里填 transcript（学生的原话），_attach_audio() 拿它去合成 TTS ——
             # 于是喇叭播出的是学生的提问本身，学生压根听不到答案。

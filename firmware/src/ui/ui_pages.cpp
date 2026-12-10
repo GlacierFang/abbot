@@ -19,6 +19,7 @@
 #include "lvgl.h"
 #include "ui_font.h"
 #include "ui_markdown.h"
+#include "ui_voice_chat.h"
 #include "preview_pool.h"
 #include "card_progress.h"
 #include "ui_error.h"
@@ -178,6 +179,32 @@ static int s_grid_scroll[PAGE_COUNT];   /* 滚动行偏移 */
 static int s_grid_created[PAGE_COUNT];  /* 实际建了多少格（≠ 当前项数） */
 static int s_grid_x[PAGE_COUNT];        /* 格子区原点（默认 0） */
 static int s_grid_y[PAGE_COUNT];
+/*
+ * 每页可配的格子尺寸与字体（默认全用格子页的通用值 96x54 + 界面字库）。
+ *
+ * 为什么需要「每页可变」：
+ *   通用格子 96px 宽，放「北京市」这种短名没问题；但**学科包名**是
+ *   「七年级上册数学（鲁教五四制）」这种长名 —— 塞进 96px 会被裁掉一半
+ *   （真机截图里就出现过半截名字）。学科包页因此改成**一列整行**：
+ *   一行一个包，名字整行放得下，右边再放一个值。
+ *
+ * 字体同理：学科包名来自服务端 meta.json，界面字库（界面文案那几百字）里没有，
+ * 必须走**阅读字库**（GB2312 全集），否则会显示成方块。
+ */
+static int s_grid_cell_w[PAGE_COUNT];              /* 0 = 用默认 UI_GRID_CELL_W */
+static int s_grid_cell_h[PAGE_COUNT];              /* 0 = 用默认 UI_GRID_CELL_H */
+static uint8_t s_grid_row_mode[PAGE_COUNT];        /* 1 = 整行样式（名字左 / 值右） */
+static const lv_font_t *s_grid_font[PAGE_COUNT];   /* NULL = 用样式里的默认字体 */
+
+static int ui_grid_cell_w(ui_page_t page)
+{
+    return (s_grid_cell_w[page] > 0) ? s_grid_cell_w[page] : UI_GRID_CELL_W;
+}
+
+static int ui_grid_cell_h(ui_page_t page)
+{
+    return (s_grid_cell_h[page] > 0) ? s_grid_cell_h[page] : UI_GRID_CELL_H;
+}
 
 /** 开始建一个格子页（清空该页的格子状态）。 */
 void ui_pages_grid_begin(ui_page_t page, lv_obj_t *parent, int cols, int rows_visible)
@@ -219,8 +246,11 @@ int ui_pages_grid_add(ui_page_t page, const char *text, lv_obj_t **out_value)
         return -1;
     }
     int cols = s_grid_cols[page];
+    int cw = ui_grid_cell_w(page);
+    int ch = ui_grid_cell_h(page);
+    int row_mode = (s_grid_row_mode[page] != 0);
     lv_obj_t *cell = lv_obj_create(s_grid_parent[page]);
-    lv_obj_set_size(cell, UI_GRID_CELL_W, UI_GRID_CELL_H);
+    lv_obj_set_size(cell, cw, ch);
     lv_obj_set_style_bg_color(cell, UI_C_CARD, 0);
     lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(cell, 0, 0);
@@ -228,21 +258,37 @@ int ui_pages_grid_add(ui_page_t page, const char *text, lv_obj_t **out_value)
     lv_obj_set_style_pad_all(cell, 4, 0);
     lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_align(cell, LV_ALIGN_TOP_LEFT,
-                 (n % cols) * (UI_GRID_CELL_W + UI_GRID_GAP),
-                 (n / cols) * (UI_GRID_CELL_H + UI_GRID_GAP));
+                 (n % cols) * (cw + UI_GRID_GAP),
+                 (n / cols) * (ch + UI_GRID_GAP));
 
     lv_obj_t *label = lv_label_create(cell);
     lv_obj_add_style(label, &s_style_body, 0);
+    /* 学科包名用阅读字库（界面字库里没有这些字 → 会显示成方块） */
+    if (s_grid_font[page] != NULL) {
+        lv_obj_set_style_text_font(label, s_grid_font[page], 0);
+    }
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     lv_label_set_text(label, (text != NULL) ? text : "");
-    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 4);
+    if (row_mode) {
+        /* 整行：名字占左侧（给右边的值留出位置），单行不折行 */
+        lv_obj_set_width(label, cw - 92);
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
+    } else {
+        lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 4);
+    }
 
     lv_obj_t *value = NULL;
     if (out_value != NULL) {
         value = lv_label_create(cell);
         lv_obj_add_style(value, &s_style_hint, 0);
         lv_label_set_text(value, "");
-        lv_obj_align(value, LV_ALIGN_BOTTOM_MID, 0, -4);
+        if (row_mode) {
+            lv_obj_set_width(value, 84);
+            lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
+            lv_obj_align(value, LV_ALIGN_RIGHT_MID, 0, 0);
+        } else {
+            lv_obj_align(value, LV_ALIGN_BOTTOM_MID, 0, -4);
+        }
         *out_value = value;
     }
 
@@ -324,8 +370,8 @@ void ui_pages_grid_render(ui_page_t page)
         }
         lv_obj_clear_flag(cell, LV_OBJ_FLAG_HIDDEN);
         lv_obj_align(cell, LV_ALIGN_TOP_LEFT,
-                     s_grid_x[page] + c * (UI_GRID_CELL_W + UI_GRID_GAP),
-                     s_grid_y[page] + vr * (UI_GRID_CELL_H + UI_GRID_GAP));
+                     s_grid_x[page] + c * (ui_grid_cell_w(page) + UI_GRID_GAP),
+                     s_grid_y[page] + vr * (ui_grid_cell_h(page) + UI_GRID_GAP));
         lv_obj_t *label = s_grid_label[page][idx];
         if (label != NULL) {
             lv_label_set_text(label, s_grid_text[page][idx]);
@@ -399,6 +445,23 @@ void ui_pages_grid_set_origin(ui_page_t page, int x, int y)
     s_grid_x[page] = x;
     s_grid_y[page] = y;
     ui_pages_grid_render(page);
+}
+
+/*
+ * 设置某页的格子几何（宽 / 高）与字体 —— 学科包页用它把 3 列小格子
+ * 换成「一列整行」，好让长名字整行放得下。
+ * row_mode = 1 时格子是**整行**样式：名字靠左、值靠右（不是格子里的上下两段）。
+ */
+void ui_pages_grid_set_layout(ui_page_t page, int cell_w, int cell_h,
+                               const lv_font_t *font, int row_mode)
+{
+    if (page < 0 || page >= (int)PAGE_COUNT) {
+        return;
+    }
+    s_grid_cell_w[page] = (cell_w > 0) ? cell_w : 0;
+    s_grid_cell_h[page] = (cell_h > 0) ? cell_h : 0;
+    s_grid_font[page] = font;
+    s_grid_row_mode[page] = (row_mode != 0) ? 1 : 0;
 }
 
 /** 设置格子项数（动态列表用：城市两级项数不同）。 */
@@ -546,9 +609,17 @@ static void ui_pages_refresh_card_study(void);
 /* 学科包列表（读卡上 /subjects 下的真实目录） */
 static char s_pack_ids[UI_MAX_PACKS][UI_PACK_ID_MAX];
 static int s_pack_count = 0;
-/* 格子化（学科包）：3 列 × 3 行 = 9 格，最多 8 个包 */
-#define SUBJECT_GRID_COLS 3
-#define SUBJECT_GRID_ROWS 3
+/*
+ * 学科包页：**一列整行**（不是 3 列小格子）。
+ *
+ * 为什么改：学科包名是「七年级上册数学（鲁教五四制）」这种长名，
+ * 96px 的小格子放不下（真机截图里名字被裁成半截「年级上册数学（鲁」）。
+ * 一行一个包，名字整行放得下，右边再放学习进度。
+ */
+#define SUBJECT_GRID_COLS 1
+#define SUBJECT_GRID_ROWS 8        /* 一屏最多 8 个包（超出可上下滚） */
+#define SUBJECT_CELL_W   296        /* 整行宽度（内容区 304 - 边距） */
+#define SUBJECT_CELL_H   40         /* 整行高度 */
 static lv_obj_t *s_subject_value_labels[UI_MAX_PACKS];   /* 每格的右值标签 */
 static lv_obj_t *s_subject_empty_label = NULL;           /* 空状态文案 */
 
@@ -890,6 +961,19 @@ static lv_obj_t *ui_make_card(lv_obj_t *parent)
 }
 
 /* ===================== 公开接口：给别的 UI 模块建标签 ===================== */
+
+/**
+ * 阅读字库（GB2312 全集）—— 给别的 UI 模块渲染**模型生成的文本**用。
+ *
+ * 为什么外部模块要这个：模型回答里有 ① ² √ ∠ 这类符号，
+ * 界面字库（界面文案那几百字）里没有 → 用界面字库会显示成方块。
+ * 解题步骤页、卡片页、对话页都用它。
+ */
+const lv_font_t *ui_pages_read_font(void)
+{
+    return &s_font_read12;
+}
+
 
 /**
  * 建一个正文 / 标题标签（样式与页面内一致）。
@@ -1492,9 +1576,11 @@ static void ui_build_subject_list(lv_obj_t *content)
     lv_obj_t *title = ui_make_title(content, "学科包");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
 
-    /* 格子化：学科包最多 8 个 → 3 列 × 3 行一屏看全。
-       每格右上/下方是右值（已下载 / [N/M 已学]），与设置页同一套控件。 */
+    /* 一列整行：名字整行放得下（长名字不再被裁），右边放学习进度。
+       字体用阅读字库 —— 学科包名来自服务端，界面字库里没有这些字。 */
     ui_pages_grid_begin(PAGE_SUBJECT_LIST, content, SUBJECT_GRID_COLS, SUBJECT_GRID_ROWS);
+    ui_pages_grid_set_layout(PAGE_SUBJECT_LIST, SUBJECT_CELL_W, SUBJECT_CELL_H,
+                             &s_font_read12, 1);
     int i;
     for (i = 0; i < UI_MAX_PACKS; i++) {
         lv_obj_t *val = NULL;
@@ -2615,7 +2701,14 @@ static void ui_build_ota(lv_obj_t *content)
  */
 const char *ui_subject_pack_display_name(const char *pack_id)
 {
-    static char s_name[UI_PACK_ID_MAX];
+    /*
+     * 缓冲区按**名字**的长度给，不是按 pack_id 的长度给。
+     *
+     * 之前这里用 UI_PACK_ID_MAX(32) —— 而学科包名「七年级上册数学（鲁教五四制）」
+     * 有 42 字节，于是名字被截成「七年级上册数学（鲁教」（真机截图里就是这个半截）。
+     * 现在给 96 字节：够放常见的长名字。
+     */
+    static char s_name[96];
     s_name[0] = 0;
     if (pack_id == NULL || pack_id[0] == 0) {
         return "";
@@ -2727,12 +2820,13 @@ void ui_pages_refresh_subject_list(void)
             continue;
         }
         snprintf(s_pack_ids[s_pack_count], UI_PACK_ID_MAX, "%s", name);
-        /* F8-2：右值 —— 已打开过的包显示「[N/M 已学]」（N=已学张数，M=总张数）；
-           没打开过的包还看不出卡片数，仍显示「已下载」。 */
+        /* 右值 = 学习进度「[N/M 已学]」。
+           **不再显示「已下载」** —— 这一页列的**全都是**已下载的包，
+           「已下载」对每个包都成立，等于没有信息（用户反馈：毫无意义）。
+           进度未知时留空：宁可空着，也不写一句废话。 */
         char right_text[24];
-        if (!ui_subject_pack_progress(name, right_text, sizeof(right_text))) {
-            snprintf(right_text, sizeof(right_text), "已下载");
-        }
+        right_text[0] = '\0';
+        (void)ui_subject_pack_progress(name, right_text, sizeof(right_text));
         ui_pages_grid_set_text(PAGE_SUBJECT_LIST, s_pack_count,
                                 ui_subject_pack_display_name(name));
         ui_pages_grid_set_value(PAGE_SUBJECT_LIST, s_pack_count, right_text);
@@ -2963,47 +3057,12 @@ typedef void (*ui_page_builder_t)(lv_obj_t *content);
  * 翻卡页「语音追问这题」）本来就在功能里，不动。 */
 static void ui_build_voice(lv_obj_t *content)
 {
-    lv_obj_t *title = ui_make_title(content, "语音问答");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
-
     /*
-     * 三行说明必须和**实际交互**一致（2026-12-10 更正）：
-     *   实际是**短按式** —— 短按开始录，再短按一次结束并发送（浮层就写着「短按结束」）。
-     *   原来这里写「按住中心键说话，松开发送」（旧的按住说话说法），和实现对不上；
-     *   又写「问完会在这里出答案」，可答案其实出在**解题步骤页**（问完就跳走了）。
-     *
-     * 还要说清「用摇杆」—— 这台设备**没有触摸**（无 lv_indev 指针输入），
-     * 屏幕上的绿框按不动，只是个视觉锚点；不点明「用摇杆」，孩子会去按那个框。
+     * 语音问答页现在是**对话式**的：一问一答都留在这页上，
+     * 追问「那第二步呢」还能接上话（历史随请求发给云端）。
+     * 具体绘制在 ui_voice_chat.cpp —— 那套逻辑自成一体。
      */
-    lv_obj_t *l1 = ui_make_label(content, "用摇杆中心键开始说话", false);
-    ui_center_label(l1);
-    lv_obj_align(l1, LV_ALIGN_TOP_MID, 0, 64);
-
-    lv_obj_t *l2 = ui_make_label(content, "说完再按一次中心键结束", false);
-    ui_center_label(l2);
-    lv_obj_set_style_text_color(l2, UI_C_SUBTEXT, 0);
-    lv_obj_align(l2, LV_ALIGN_TOP_MID, 0, 88);
-
-    lv_obj_t *l3 = ui_make_label(content, "答案会显示在解题步骤页", false);
-    ui_center_label(l3);
-    lv_obj_set_style_text_color(l3, UI_C_SUBTEXT, 0);
-    lv_obj_align(l3, LV_ALIGN_TOP_MID, 0, 112);
-
-    /* 「开始说话」提示块（**不是可点的按钮**）——
-       这台设备没有触摸输入，屏幕上的东西按不动；它只作视觉锚点，
-       真正的作用是「短按摇杆中心键」（见上面三行说明）。
-       固定宽度 160 居中，不要用 ui_center_label（那会把标签撑满 304px，
-       背景色铺成一条横杠，不像提示块）。 */
-    lv_obj_t *btn = ui_make_label(content, "开始说话", false);
-    lv_obj_set_width(btn, 160);
-    lv_obj_set_style_text_align(btn, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_color(btn, UI_C_SELECT, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(btn, 10, 0);
-    lv_obj_set_style_border_width(btn, 1, 0);
-    lv_obj_set_style_border_color(btn, UI_C_ACCENT, 0);
-    lv_obj_set_style_text_color(btn, UI_C_ACCENT, 0);
-    lv_obj_align(btn, LV_ALIGN_CENTER, 0, 24);
+    ui_voice_chat_build(content);
 }
 
 static const ui_page_builder_t s_page_builders[PAGE_COUNT] = {
@@ -3047,7 +3106,7 @@ static const char *s_page_hints[PAGE_COUNT] = {
     [PAGE_POMODORO]     = "上下选时长 | 短按确认 | 长按退出",
     /* 城市页是省市两级：短按进下一层/确定，长按退一层（F9-3） */
     [PAGE_CITY]         = "上下选择 | 短按确定 | 长按返回",
-    [PAGE_VOICE]        = "短按开始说话 | 长按退出",
+    [PAGE_VOICE]        = "短按说话 | 上下翻对话 | 长按退出",
 };
 
 static const char *s_book_hints[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {

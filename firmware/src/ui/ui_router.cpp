@@ -27,6 +27,7 @@
 #include "ui_weather.h"
 #include "wifi_model.h"
 #include "voice_capture.h"
+#include "ui_voice_chat.h"
 
 #include "hal_interfaces.h"   /* 背光、音频（Arduino.h 也从这里进来） */
 #include "esp_heap_caps.h"    /* 卡片集在 PSRAM（见 tasks.cpp 的分配点） */
@@ -796,6 +797,7 @@ static void ui_page_action(ui_page_t page)
     case PAGE_VOICE:
         /* 语音问答页：短按 = 开始说话（长按退出） */
         ui_voice_enter("VOICE", "", "");
+        ui_voice_chat_set_status("正在思考...");
         break;
     case PAGE_WIFI_SCAN:
         /* 短按：选中热点 →（加密的）进键盘输密码；（开放的）直接连 */
@@ -851,6 +853,11 @@ static void ui_page_nav(ui_page_t page, int delta)
     }
     if (page == PAGE_SOLVE_RESULT) {
         ui_pages_solve_scroll(delta);
+        return;
+    }
+    if (page == PAGE_VOICE) {
+        /* 语音问答页：上下 = 翻对话记录（对话长了要能往上翻） */
+        ui_voice_chat_scroll(delta);
         return;
     }
     if (page == PAGE_WIFI_SCAN) {
@@ -1109,6 +1116,11 @@ static void ui_voice_enter(const char *page, const char *pack_id, const char *ca
     }
     snprintf(ctx.pack_id, sizeof(ctx.pack_id), "%s", pack_id != NULL ? pack_id : "");
     snprintf(ctx.card_id, sizeof(ctx.card_id), "%s", card_id != NULL ? card_id : "");
+    /* 语音问答页是**对话式**的 —— 把前几轮问答带上，
+       「那第二步呢」这类追问才接得上话（卡片追问/口述思路不带）。 */
+    if (page != NULL && strcmp(page, "VOICE") == 0) {
+        snprintf(ctx.history, sizeof(ctx.history), "%s", ui_voice_chat_history());
+    }
     if (!voice_capture_start(&ctx)) {
         return; /* 失败原因已由语音模块提示过 —— 没录成就没抢占，别作废正在播的语音 */
     }
@@ -1563,14 +1575,35 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
     nr_solve_result_t res;
     if (nr_parse_solve_result(s_last_reply, s_last_reply_len, &res) == 0 &&
         res.status[0] != '\0') {
-        /* F8-2：卡片追问**答对** -> 这张卡记成已学（本地 progress.json）。 */
-        if (s_voice_is_card && res.correct && s_voice_card_id[0] != '\0') {
-            ui_pages_mark_card_learned(s_voice_card_id);
+        /*
+         * **语音问答页的答复留在本页**（对话式）：
+         *   服务端在应答里回显了这次是哪个上下文问的（context_page）。
+         *   - "voice"  = 语音问答页 → 追加到本页对话记录，**不跳走**；
+         *   - "card" / "result" = 卡片追问 / 口述思路 → 照旧跳解析结果页。
+         *
+         * 为什么改：跳到解析结果页就**丢掉了对话** —— 追问「那第二步呢」时
+         * 学生看不到自己刚才问了什么，助手也接不上话（历史在设备端攒着）。
+         */
+        if (strcmp(res.context_page, "voice") == 0) {
+            /* 语音问答：追加到本页对话记录，**不跳走**（留住上下文）。 */
+            if (res.transcript[0] != '\0') {
+                ui_voice_chat_add_question(res.transcript);
+            }
+            ui_voice_chat_add_answer(res.display_markdown);
+            ui_voice_chat_set_status("");
+            if (s_current != PAGE_VOICE) {
+                ui_router_go(PAGE_VOICE);
+            }
+        } else {
+            /* F8-2：卡片追问**答对** -> 这张卡记成已学（本地 progress.json）。 */
+            if (s_voice_is_card && res.correct && s_voice_card_id[0] != '\0') {
+                ui_pages_mark_card_learned(s_voice_card_id);
+            }
+            s_voice_is_card = false;
+            s_voice_card_id[0] = '\0';
+            ui_pages_set_solve_result(res.display_markdown, res.feynman_question);
+            ui_router_go(PAGE_SOLVE_RESULT);
         }
-        s_voice_is_card = false;
-        s_voice_card_id[0] = '\0';
-        ui_pages_set_solve_result(res.display_markdown, res.feynman_question);
-        ui_router_go(PAGE_SOLVE_RESULT);
         /*
          * 语音播报（L-2 音频通道）：应答带了音频就播。
          *

@@ -237,7 +237,8 @@ int nr_build_solve_plain(const nr_profile_t *prof, const char *session_id,
 
 static void fill_voice_plain(nr_sb_t *sb, const nr_profile_t *prof, const char *context_page,
                              const char *pack_id, const char *card_id,
-                             const uint8_t *pcm, size_t pcm_len, const char *local_time)
+                             const uint8_t *pcm, size_t pcm_len, const char *local_time,
+                             const char *history)
 {
     sb_putc(sb, '{');
     sb_puts(sb, "\"context_page\":");
@@ -252,6 +253,11 @@ static void fill_voice_plain(nr_sb_t *sb, const nr_profile_t *prof, const char *
     sb_json_str(sb, prof->edu_stage);
     sb_printf(sb, ",\"enrollment_year\":%d,\"local_time\":", prof->enrollment_year);
     sb_json_str(sb, local_time);
+    /* 对话历史（多轮追问用）—— 没有就不带这个键。 */
+    if (history != NULL && history[0] != '\0') {
+        sb_puts(sb, ",\"history\":");
+        sb_json_str(sb, history);
+    }
     sb_putc(sb, '}');
 }
 
@@ -259,6 +265,7 @@ int nr_build_voice_plain(const nr_profile_t *prof, const char *context_page,
                          const char *pack_id, const char *card_id,
                          const uint8_t *pcm, size_t pcm_len,
                          const char *local_time,
+                         const char *history,
                          char *out, size_t out_cap)
 {
     if (prof == NULL) {
@@ -267,12 +274,14 @@ int nr_build_voice_plain(const nr_profile_t *prof, const char *context_page,
     if (out == NULL) {
         nr_sb_t sb;
         sb_init(&sb, NULL, 0);
-        fill_voice_plain(&sb, prof, context_page, pack_id, card_id, pcm, pcm_len, local_time);
+        fill_voice_plain(&sb, prof, context_page, pack_id, card_id, pcm, pcm_len, local_time,
+                         history);
         return (int)(sb.len + 1);
     }
     nr_sb_t sb;
     sb_init(&sb, out, out_cap);
-    fill_voice_plain(&sb, prof, context_page, pack_id, card_id, pcm, pcm_len, local_time);
+    fill_voice_plain(&sb, prof, context_page, pack_id, card_id, pcm, pcm_len, local_time,
+                     history);
     if (sb.overflow) {
         return -2;
     }
@@ -1024,7 +1033,17 @@ int nr_parse_solve_result(const char *json, size_t len, nr_solve_result_t *out)
                                  sizeof out->speech_text) < 0) {
         out->speech_text[0] = '\0';
     }
+    /* 学生这一轮说的话（只有语音应答有）—— 对话式页面要显示成一条消息。 */
+    if (nr_json_get_string_trunc(json, len, "transcript", out->transcript,
+                                sizeof out->transcript) < 0) {
+        out->transcript[0] = '\0';
+    }
     out->has_audio = (nr_json_get_bool(json, len, "has_audio", false) != 0);
+    /* 这次应答的上下文（"voice" / "card" / "result"）—— 决定往哪显示。 */
+    if (nr_json_get_string_trunc(json, len, "context_page", out->context_page,
+                                sizeof out->context_page) < 0) {
+        out->context_page[0] = '\0';
+    }
     /* F6-2：答对标记（老服务端没这个字段 -> false，不记已学） */
     out->correct = (nr_json_get_bool(json, len, "correct", false) != 0);
     /*

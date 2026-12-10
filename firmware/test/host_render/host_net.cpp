@@ -593,7 +593,7 @@ static void host_net_worker(net_request_t req)
         strftime(local_time, sizeof(local_time), "%Y-%m-%dT%H:%M:%S", &tmv);
         int n = nr_build_voice_plain(&prof, req.context_page, req.pack_id, req.card_id,
                                      (const uint8_t *)req.pcm, req.pcm_bytes, local_time,
-                                     plain, sizeof(plain));
+                                     req.voice_history, plain, sizeof(plain));
         if (n <= 0) { s_done.store(true); return; }
         if (post_signed(NR_PATH_VOICE, NULL, plain, strlen(plain), reply, sizeof(reply), &biz) != 0) {
             s_done.store(true);
@@ -729,7 +729,18 @@ extern "C" bool host_net_pump(void)
             ui_router_handle_cards(pack, rc);
             free(pack);
         } else if (s_biz >= 0 || s_reply[0]) {
-            ui_router_handle_net_reply(s_biz, s_reply, (uint32_t)strlen(s_reply));
+            /*
+             * 应答**所有权转给 UI 层**（真机也是这样：net 层 malloc，UI 负责 free）。
+             * s_reply 是静态数组 —— 直接传进去，UI 第二次 free() 时就是
+             * "free(): invalid pointer"，host 渲染器当场崩。
+             * 这里复制一份 malloc 出来的副本交给 UI，契约才对得上。
+             */
+            size_t rlen = strlen(s_reply);
+            char *owned = (char *)malloc(rlen + 1);
+            if (owned != NULL) {
+                memcpy(owned, s_reply, rlen + 1);
+                ui_router_handle_net_reply(s_biz, owned, (uint32_t)rlen);
+            }
         }
         s_reply[0] = '\0';
         s_biz = -1;

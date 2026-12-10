@@ -83,6 +83,7 @@ void submit_recording(void)
     snprintf(req.context_page, sizeof(req.context_page), "%s", s_ctx.page);
     snprintf(req.pack_id, sizeof(req.pack_id), "%s", s_ctx.pack_id);
     snprintf(req.card_id, sizeof(req.card_id), "%s", s_ctx.card_id);
+    snprintf(req.voice_history, sizeof(req.voice_history), "%s", s_ctx.history);
 
     if (hal_net_request_queue() == NULL ||
         xQueueSend(hal_net_request_queue(), &req, 0) != pdTRUE) {

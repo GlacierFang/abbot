@@ -63,6 +63,12 @@ typedef struct {
     char context_page[16]; /* NET_OP_VOICE：当前页面 */
     char pack_id[24];      /* NET_OP_VOICE / NET_OP_SOLVE / NET_OP_CARDS：学科包 id */
     char card_id[24];      /* NET_OP_VOICE / NET_OP_SOLVE：当前卡片 id */
+    /*
+     * NET_OP_VOICE：**前几轮对话**（学生问 + 助手答的摘要，设备端攒的）。
+     * 语音问答页是对话式的 —— 「那第二步呢」这种追问要接得上话，
+     * 就得把前面的问答带上去（服务端只做一次问答，不自己存历史）。
+     */
+    char voice_history[320];
     char edu_stage[16];    /* NET_OP_PROFILE：学段 */
     int enrollment_year;   /* NET_OP_PROFILE：入学年 */
     int remaining_quota;   /* NET_OP_PROFILE：本地估算的剩余配额（仅供对账） */
@@ -342,6 +348,7 @@ bool net_study_solve(const char *session_id, const char *pack_id, const char *ca
                      int *out_biz_code, char **out_resp_json);
 bool net_study_voice(const char *context_page, const char *pack_id, const char *card_id,
                      const uint8_t *pcm_data, size_t pcm_len,
+                     const char *history,
                      int *out_biz_code, char **out_resp_json);
 
 /* ===================== 固件升级（doc/04 固件升级章节） ===================== */
