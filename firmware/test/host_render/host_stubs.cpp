@@ -19,6 +19,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>   /* rmdir / remove —— 递归删目录用 */
 
 #include "Arduino.h"
 #include "esp_heap_caps.h"
@@ -319,6 +320,41 @@ hal_status_t hal_storage_delete_file(const char *path)
     }
     return (remove(p) == 0) ? HAL_OK : HAL_ERR_IO;
 }
+
+/* 递归删目录（模拟 TF 卡）：先删里面所有文件，再删目录本身。
+   真机版在 hal_storage.cpp（用 SD_MMC.remove）。 */
+static int sim_rm_rf(const char *path)
+{
+    DIR *d = opendir(path);
+    if (d != NULL) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+                continue;
+            }
+            char sub[900];
+            snprintf(sub, sizeof(sub), "%s/%s", path, e->d_name);
+            struct stat st;
+            if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
+                sim_rm_rf(sub);
+            } else {
+                remove(sub);
+            }
+        }
+        closedir(d);
+        return rmdir(path);
+    }
+    return remove(path);
+}
+
+hal_status_t hal_storage_delete_dir(const char *path)
+{
+    char p[768];
+    if (!sim_storage_path(path, p, sizeof(p))) {
+        return HAL_ERR_INVALID;
+    }
+    return (sim_rm_rf(p) == 0) ? HAL_OK : HAL_ERR_IO;
+}
 hal_status_t hal_storage_get_dir_usage(const char *dir_path, uint64_t *out_bytes)
 {
     (void)dir_path;
@@ -450,6 +486,9 @@ static void sim_storage_service(storage_req_t *req)
     switch (req->op) {
     case STORAGE_OP_DELETE:
         rc = hal_storage_delete_file(req->path);
+        break;
+    case STORAGE_OP_DELETE_DIR:
+        rc = hal_storage_delete_dir(req->path);
         break;
     case STORAGE_OP_READ_TEXT_IO:
         rc = hal_storage_read_text(req->path, (char *)io->buf, io->buf_cap, &io->out_len);

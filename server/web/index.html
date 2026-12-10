@@ -203,6 +203,11 @@
       <label id="pkDevWrap" class="hide">目标设备编号</label>
       <input id="pkDev" class="hide" placeholder="esp32s3_xxx">
       <div class="row" style="margin-top:12px"><button onclick="buildPack()">加密打包</button></div>
+      <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
+        <h3 style="margin:0 0 4px;font-size:15px">已打包学科包</h3>
+        <p class="sub" style="margin:0 0 8px">设备端按这份清单同步；删掉的包不再下发，设备同步时也会一并清掉。</p>
+        <div id="pkList"><span class="sub">读取中…</span></div>
+      </div>
     </div>
 
     <!-- 电子书 -->
@@ -348,6 +353,8 @@ $('tabs').addEventListener('click', e => {
   if(t.dataset.t==='device') loadStatus();
   /* 切到「电子书」→ 拉已入库书籍清单 */
   if(t.dataset.t==='books') loadBooks();
+  /* 切到「学科包」→ 拉已打包学科包清单 */
+  if(t.dataset.t==='packs') loadPacks();
   if(t.dataset.t==='ota') loadStatus();
   /* 切到「文档」→ 拉文档清单 */
   if(t.dataset.t==='docs') loadDocs();
@@ -495,6 +502,38 @@ async function deleteBook(bookId){
   const r = await api('/admin/api/books/delete', {method:'POST', body:{book_id: bookId}});
   show($('bkMsg'), r.j.ok ? (r.j.msg || '已删除') : (r.j.msg || '删除失败'), r.j.ok ? 'ok' : 'err');
   loadBooks();
+}
+// ---- 学科包列表 / 删除 ----
+async function loadPacks(){
+  const el = $('pkList');
+  if(!el) return;
+  const r = await api('/admin/api/packs');
+  if(!r.j.ok){ el.innerHTML = '<span class="sub">读取失败</span>'; return; }
+  const list = r.j.data || [];
+  if(!list.length){ el.innerHTML = '<span class="sub">还没有已打包的学科包</span>'; return; }
+  el.innerHTML = '';
+  for(const p of list){
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)';
+    const name = document.createElement('span');
+    name.style.cssText = 'flex:1;font-size:14px';
+    name.textContent = p.name;
+    const meta = document.createElement('span');
+    meta.className = 'sub';
+    meta.textContent = (p.card_count||0) + ' 张卡 · ' + Math.round((p.bytes||0)/1024) + ' KB';
+    const btn = document.createElement('button');
+    btn.textContent = '删除';
+    btn.style.cssText = 'padding:4px 10px;font-size:12px';
+    btn.onclick = () => deletePack(p.pack_id, p.name);
+    row.appendChild(name); row.appendChild(meta); row.appendChild(btn);
+    el.appendChild(row);
+  }
+}
+async function deletePack(packId, packName){
+  if(!confirm('删除学科包「'+packName+'」？设备端同步时会一并清掉。')) return;
+  const r = await api('/admin/api/packs/delete', {method:'POST', body:{pack_id: packId}});
+  show($('pkMsg'), r.j.ok ? (r.j.msg || '已删除') : (r.j.msg || '删除失败'), r.j.ok ? 'ok' : 'err');
+  loadPacks();
 }
 // ---- 电子书 ----
 async function cleanBook(){

@@ -243,6 +243,40 @@ hal_status_t hal_storage_delete_file(const char *path)
     return remove_if_exists(path) ? HAL_OK : HAL_ERR_IO;
 }
 
+hal_status_t hal_storage_delete_dir(const char *path)
+{
+    if (path == NULL || path[0] == '\0') {
+        return HAL_ERR_INVALID;
+    }
+    /* 递归删目录：SD_MMC.remove() 只能删**空**目录，
+       学科包目录（/subjects/<pack_id>/）里有 meta.json / index.idx /
+       cards.enc / source.json 四个文件 —— 不先删文件，目录永远删不掉。 */
+    File dir = SD_MMC.open(path);
+    if (!dir) {
+        return HAL_ERR_NOT_FOUND;
+    }
+    for (;;) {
+        File entry = dir.openNextFile();
+        if (!entry) {
+            break;
+        }
+        String name = entry.name();
+        bool is_dir = entry.isDirectory();
+        entry.close();
+        if (name == "." || name == "..") {
+            continue;
+        }
+        String sub = String(path) + "/" + name;
+        if (is_dir) {
+            hal_storage_delete_dir(sub.c_str());
+        } else {
+            SD_MMC.remove(sub.c_str());
+        }
+    }
+    dir.close();
+    return SD_MMC.remove(path) ? HAL_OK : HAL_ERR_IO;
+}
+
 hal_status_t hal_storage_get_dir_usage(const char *dir_path, uint64_t *out_bytes)
 {
     if (dir_path == NULL || out_bytes == NULL) {

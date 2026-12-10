@@ -409,11 +409,10 @@ static void current_city(char *city, size_t city_cap, char *code, size_t code_ca
    → ui_router_handle_cards() 渲染。（与真机同一条链路） */
 static void download_pending_packs(const char *reply, size_t len)
 {
-    nr_pending_t pend[8];
-    int count = 0;
-    int prc = nr_parse_pending(reply, len, "pending_packs", "pack_id", pend, 8, &count);
-    fprintf(stderr, "[net] pending_packs 解析 rc=%d count=%d\n", prc, count);
-    if (prc != 0 || count <= 0) {
+    /* 流式取，不建数组 —— 数组上限 8 会让第 3 个包（12 项）装不下。 */
+    int total = nr_array_count(reply, len, "pending_packs");
+    fprintf(stderr, "[net] pending_packs 解析 rc=0 count=%d\n", total);
+    if (total <= 0) {
         size_t show = len < 300 ? len : 300;
         fwrite(reply, 1, show, stderr);
         fprintf(stderr, "\n");
@@ -422,15 +421,24 @@ static void download_pending_packs(const char *reply, size_t len)
     char base[128];
     snprintf(base, sizeof(base), "http://%s:%d", s_host, s_port);
     char last_pack[32] = { 0 };
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < total; i++) {
+        const char *item = NULL;
+        size_t item_len = 0;
+        if (nr_array_item(reply, len, "pending_packs", i, &item, &item_len) != 0) { continue; }
+        char id[32] = { 0 };
+        char rel_path[80] = { 0 };
+        char token[200] = { 0 };
+        if (nr_json_get_string(item, item_len, "pack_id", id, sizeof(id)) <= 0) { continue; }
+        if (nr_json_get_string(item, item_len, "rel_path", rel_path, sizeof(rel_path)) <= 0) { continue; }
+        if (nr_json_get_string(item, item_len, "token", token, sizeof(token)) <= 0) { continue; }
         char card_path[128];
-        if (nr_map_rel_path(pend[i].rel_path, card_path, sizeof(card_path)) != 0) { continue; }
+        if (nr_map_rel_path(rel_path, card_path, sizeof(card_path)) != 0) { continue; }
         char url[512];
-        if (nr_build_download_url(base, pend[i].token, url, sizeof(url)) <= 0) { continue; }
+        if (nr_build_download_url(base, token, url, sizeof(url)) <= 0) { continue; }
         static char buf[1 << 21];
         size_t buf_len = 0;
         if (!http_get(url, buf, sizeof(buf), &buf_len)) {
-            fprintf(stderr, "[net] 学科包下载失败：%s\n", pend[i].id);
+            fprintf(stderr, "[net] 学科包下载失败：%s\n", id);
             continue;
         }
         /* 剥掉 HTTP 头，只留响应体 */
@@ -466,8 +474,8 @@ static void download_pending_packs(const char *reply, size_t len)
                 continue;
             }
         }
-        fprintf(stderr, "[net] 学科包已下载：%s -> %s（%zu 字节）\n", pend[i].id, card_path, resp.body_len);
-        snprintf(last_pack, sizeof(last_pack), "%s", pend[i].id);
+        fprintf(stderr, "[net] 学科包已下载：%s -> %s（%zu 字节）\n", id, card_path, resp.body_len);
+        snprintf(last_pack, sizeof(last_pack), "%s", id);
     }
     /* 文件齐了再装载并交给 UI（真机：网络任务下完整个包 → cards_load → 投 UI） */
     if (last_pack[0]) {
@@ -497,24 +505,29 @@ static void download_pending_packs(const char *reply, size_t len)
  */
 static void download_pending_books(const char *reply, size_t len)
 {
-    nr_pending_t pend[16];
-    int count = 0;
-    int prc = nr_parse_pending(reply, len, "pending_books", "book_id", pend, 16, &count);
-    fprintf(stderr, "[net] pending_books 解析 rc=%d count=%d\n", prc, count);
-    if (prc != 0 || count <= 0) {
+    int total = nr_array_count(reply, len, "pending_books");
+    fprintf(stderr, "[net] pending_books 解析 rc=0 count=%d\n", total);
+    if (total <= 0) {
         return;
     }
     char base[128];
     snprintf(base, sizeof(base), "http://%s:%d", s_host, s_port);
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < total; i++) {
+        const char *item = NULL;
+        size_t item_len = 0;
+        if (nr_array_item(reply, len, "pending_books", i, &item, &item_len) != 0) { continue; }
+        char rel_path[80] = { 0 };
+        char token[200] = { 0 };
+        if (nr_json_get_string(item, item_len, "rel_path", rel_path, sizeof(rel_path)) <= 0) { continue; }
+        if (nr_json_get_string(item, item_len, "token", token, sizeof(token)) <= 0) { continue; }
         char dev_path[160];
-        if (nr_map_rel_path(pend[i].rel_path, dev_path, sizeof(dev_path)) != 0) { continue; }
+        if (nr_map_rel_path(rel_path, dev_path, sizeof(dev_path)) != 0) { continue; }
         char url[512];
-        if (nr_build_download_url(base, pend[i].token, url, sizeof(url)) <= 0) { continue; }
+        if (nr_build_download_url(base, token, url, sizeof(url)) <= 0) { continue; }
         static char buf[4 << 20];   /* 一本书正文最大 4MB，够用 */
         size_t buf_len = 0;
         if (!http_get(url, buf, sizeof(buf), &buf_len)) {
-            fprintf(stderr, "[net] 电子书下载失败：%s\n", pend[i].rel_path);
+            fprintf(stderr, "[net] 电子书下载失败：%s\n", rel_path);
             continue;
         }
         nr_http_response_t resp;
@@ -548,7 +561,7 @@ static void download_pending_books(const char *reply, size_t len)
             }
         }
         fprintf(stderr, "[net] 电子书已下载：%s -> %s（%zu 字节）\n",
-                pend[i].rel_path, dev_path, resp.body_len);
+                rel_path, dev_path, resp.body_len);
     }
 }
 
@@ -563,11 +576,15 @@ static void cleanup_removed_books(const char *reply, size_t len)
 {
     static char manifest[16][64];
     int mcount = 0;
+    /* 键不存在 → 一个都不删（老服务端）；键存在但为空 → 服务端确实清空了 → 全删 */
+    if (nr_array_count(reply, len, "books_manifest") < 0) {
+        return;
+    }
     if (nr_parse_str_array(reply, len, "books_manifest", &manifest[0][0],
-                          (int)sizeof(manifest[0]),
-                          (int)(sizeof(manifest) / sizeof(manifest[0])),
-                          &mcount) != 0 || mcount <= 0) {
-        return;   /* 清单没拿到 → 一个都不删 */
+                           (int)sizeof(manifest[0]),
+                           (int)(sizeof(manifest) / sizeof(manifest[0])),
+                           &mcount) != 0) {
+        return;
     }
     ui_data_file_t files[UI_DATA_MAX_FILES];
     uint32_t fcount = 0;
@@ -610,6 +627,131 @@ static void cleanup_removed_books(const char *reply, size_t len)
 }
 
 /* ------------------------------------------------------------------ 对外接口 */
+/*
+ * 下载课表（schedule_download 是**对象**，不是数组 —— 与 pack/book 不同）。
+ *
+ * 之前 host 侧根本没处理它 —— 于是面板上改了课表，模拟设备永远不更新
+ * /config/schedule.json，首页那块课表就一直不显示（用户反馈「课表一直
+ * 没有正常显示」的一半原因；另一半是服务端存了中文星期键）。
+ */
+static void download_schedule(const char *reply, size_t len)
+{
+    /* schedule_download 是**对象** —— 必须用 nr_json_get_object 取它的片段，
+       平铺查找 rel_path 会拿错 pending_packs[] 里的那一条。 */
+    const char *obj = NULL;
+    size_t obj_len = 0;
+    if (nr_json_get_object(reply, len, "schedule_download", &obj, &obj_len) != 0) {
+        return;   /* 服务端没有课表 → 不动设备上的 */
+    }
+    char rel[128] = { 0 };
+    char token[512] = { 0 };
+    if (nr_json_get_string(obj, obj_len, "rel_path", rel, sizeof(rel)) <= 0 ||
+        nr_json_get_string(obj, obj_len, "token", token, sizeof(token)) <= 0) {
+        return;
+    }
+
+    char dev_path[160];
+    if (nr_map_rel_path(rel, dev_path, sizeof(dev_path)) != 0) {
+        return;
+    }
+    char base[128];
+    snprintf(base, sizeof(base), "http://%s:%d", s_host, s_port);
+    char url[768];
+    if (nr_build_download_url(base, token, url, sizeof(url)) <= 0) {
+        return;
+    }
+    static char buf[256 * 1024];
+    size_t buf_len = 0;
+    if (!http_get(url, buf, sizeof(buf), &buf_len)) {
+        fprintf(stderr, "[net] 课表下载失败：%s\n", rel);
+        return;
+    }
+    nr_http_response_t resp;
+    memset(&resp, 0, sizeof(resp));
+    if (nr_parse_http_response(buf, buf_len, &resp) != 0) {
+        return;
+    }
+    const char *root = getenv("ABBOT_SIM_STORAGE");
+    if (root == NULL || root[0] == '\0') {
+        root = "/mnt/openclaw/.openclaw/workspace/abbot/server/storage/sim";
+    }
+    char full[512];
+    snprintf(full, sizeof(full), "%s%s", root, dev_path);
+    for (char *q = full + 1; *q; q++) {
+        if (*q == '/') {
+            *q = '\0';
+            mkdir(full, 0755);
+            *q = '/';
+        }
+    }
+    FILE *f = fopen(full, "wb");
+    if (f == NULL) {
+        fprintf(stderr, "[net] 课表落盘失败（打不开）：%s\n", full);
+        return;
+    }
+    size_t wrote = fwrite(resp.body, 1, resp.body_len, f);
+    fclose(f);
+    if (wrote != resp.body_len) {
+        fprintf(stderr, "[net] 课表落盘不完整：%s\n", full);
+        return;
+    }
+    fprintf(stderr, "[net] 课表已下载：%s -> %s（%zu 字节）\n",
+            rel, dev_path, resp.body_len);
+}
+
+/*
+ * 清理服务端已删除的学科包（与固件 net_api.cpp 的 packs_manifest 清理同一套逻辑）。
+ * 学科包是**目录** —— 要连里面所有文件一起删。
+ */
+static void cleanup_removed_packs(const char *reply, size_t len)
+{
+    static char manifest[16][64];
+    int mcount = 0;
+    /* 同上：键不存在 → 不删；键存在但为空 → 全删 */
+    if (nr_array_count(reply, len, "packs_manifest") < 0) {
+        return;
+    }
+    if (nr_parse_str_array(reply, len, "packs_manifest", &manifest[0][0],
+                           (int)sizeof(manifest[0]),
+                           (int)(sizeof(manifest) / sizeof(manifest[0])),
+                           &mcount) != 0) {
+        return;
+    }
+    ui_data_file_t files[UI_DATA_MAX_FILES];
+    uint32_t fcount = 0;
+    if (ui_data_list_files(UI_DATA_DIR_SUBJECTS, files, UI_DATA_MAX_FILES, &fcount) != UI_DATA_OK) {
+        return;
+    }
+    for (uint32_t i = 0; i < fcount; i++) {
+        const char *name = files[i].name;
+        size_t n = strlen(name);
+        if (n == 0 || n >= 60) {
+            continue;
+        }
+        /* 只有**含 meta.json 的目录**才是学科包（manifest.json 是平铺文件）。 */
+        char meta[96];
+        snprintf(meta, sizeof(meta), "%s/%s/meta.json", UI_DATA_DIR_SUBJECTS, name);
+        if (ui_data_file_exists(meta) != UI_DATA_OK) {
+            continue;
+        }
+        bool keep = false;
+        for (int m = 0; m < mcount; m++) {
+            if (strcmp(manifest[m], name) == 0) {
+                keep = true;
+                break;
+            }
+        }
+        if (keep) {
+            continue;
+        }
+        char path[96];
+        snprintf(path, sizeof(path), "%s/%s", UI_DATA_DIR_SUBJECTS, name);
+        if (ui_data_delete_dir(path) == UI_DATA_OK) {
+            fprintf(stderr, "[net] 删除已下架的学科包：%s\n", name);
+        }
+    }
+}
+
 extern "C" void host_net_ota_status(ota_status_t *out)
 {
     if (out) { memcpy(out, &s_ota_status, sizeof(s_ota_status)); }
@@ -686,6 +828,8 @@ static void host_net_worker(net_request_t req)
         download_pending_packs(reply, strlen(reply));
         download_pending_books(reply, strlen(reply));
         cleanup_removed_books(reply, strlen(reply));
+        download_schedule(reply, strlen(reply));
+        cleanup_removed_packs(reply, strlen(reply));
         break;
     }
 

@@ -113,6 +113,8 @@ int ui_data_list_files(const char *dir, ui_data_file_t *out, uint32_t max_count,
 /** 删除 TF 卡上的一个文件（服务端把书删了，设备端要跟着删）。
  *  返回 UI_DATA_OK 表示删掉了。 */
 int ui_data_delete_file(const char *path);
+/** 递归删除 TF 卡上的一个**目录**（连里面所有文件）—— 删学科包用。 */
+int ui_data_delete_dir(const char *path);
 /** 目录占用字节数。 */
 int ui_data_dir_usage(const char *dir, uint64_t *out_bytes);
 /** 原子写文本（.tmp → flush → 校验长度 → .bak → 重命名，doc/04 §2.3）。 */

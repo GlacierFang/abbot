@@ -40,6 +40,8 @@ hal_status_t hal_storage_read_text(const char *path, char *buf, uint32_t max_len
 hal_status_t hal_storage_atomic_write_text(const char *path, const char *text, uint32_t len);
 hal_status_t hal_storage_list_files(const char *dir_path, void (*cb)(const char *name, void *ctx), void *ctx);
 hal_status_t hal_storage_delete_file(const char *path);
+/** 递归删目录（含里面所有文件）—— 删学科包目录用。 */
+hal_status_t hal_storage_delete_dir(const char *path);
 hal_status_t hal_storage_get_dir_usage(const char *dir_path, uint64_t *out_bytes);
 hal_status_t hal_storage_get_file_mtime(const char *path, uint32_t *out_epoch);
 bool        hal_storage_is_mounted(void);

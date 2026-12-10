@@ -318,6 +318,8 @@ async def api_bootstrap(req: Request):
         # **完整书目清单** —— 设备端按它清理「服务端已删除」的书。
         # 没有清单的话，服务端删了书，设备上那份还在（设备不会自己删）。
         "books_manifest": storage.list_book_ids(),
+        # **完整学科包清单** —— 同理：服务端删了包，设备上的包目录也要删。
+        "packs_manifest": storage.list_pack_ids(),
         "effective_remaining_quota": get_router().effective_remaining(device_id),
         "server_time": int(time.time()),
     }
@@ -1501,14 +1503,27 @@ async def admin_schedule_save(req: Request):
     data = await _admin_json(req)
     if not data.get("days"):
         return JSONResponse({"ok": False, "msg": "课表内容不能为空"}, status_code=400)
+    # 固件按**数字星期**查 days（`"1"`~""7"），服务端解析出来的是中文键
+    # （"周一"）—— 键对不上，设备永远查不到当天的课。保存前统一翻成数字。
+    days = get_storage().normalize_schedule_days(data.get("days"))
+    if not days:
+        return JSONResponse(
+            {"ok": False, "msg": "课表的星期键认不出来（要用「周一」或 1~7）"},
+            status_code=400,
+        )
     schedule = {
         "schema_version": 1,
         "updated_at": int(time.time()),
-        "days": data.get("days", {}),
+        "days": days,
         "period_times": data.get("period_times", []),
         "weekend": data.get("weekend", [6, 7]),
         "holidays": data.get("holidays", []),
     }
+    # 学期起始日决定单双周（week_type: OD / EV）。AI 解析不一定会给，
+    # 没给的话按"每天都上"处理（have_week_parity=false → 不过滤）。
+    sem = str(data.get("semester_start_date") or "").strip()
+    if sem:
+        schedule["semester_start_date"] = sem
     if not get_storage().write_schedule(schedule):
         return JSONResponse({"ok": False, "msg": "保存失败"}, status_code=500)
     return JSONResponse({"ok": True, "msg": "课表已保存，设备下次心跳自动拉取"})
@@ -1691,6 +1706,38 @@ async def admin_books_delete(req: Request):
     if not storage.delete_book(book_id):
         return JSONResponse({"ok": False, "msg": f"删不掉：{book_id}"}, status_code=404)
     return JSONResponse({"ok": True, "msg": f"已删除 {book_id}"})
+
+
+@app.get("/admin/api/packs")
+async def admin_packs_list(req: Request):
+    """已打包的学科包列表（管理台「学科包」页用）。
+
+    与电子书列表同一套口径：名字、卡片数、字节数，外加 pack_id（设备端认它）。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    return JSONResponse({"ok": True, "data": get_storage().list_pack_infos()})
+
+
+@app.post("/admin/api/packs/delete")
+async def admin_packs_delete(req: Request):
+    """删掉一个已打包的学科包（`packs/<pack_id>/` 整个目录）。
+
+    设备端那份不会自动消失 —— 设备下一轮同步时按服务端的包清单清理
+    （`packs_manifest`）。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    pack_id = str(data.get("pack_id") or "").strip()
+    if not pack_id:
+        return JSONResponse({"ok": False, "msg": "没指定学科包编号"}, status_code=400)
+    storage = get_storage()
+    if not storage.delete_pack(pack_id):
+        return JSONResponse({"ok": False, "msg": f"删不掉：{pack_id}"}, status_code=404)
+    return JSONResponse({"ok": True, "msg": f"已删除 {pack_id}"})
 
 
 @app.post("/admin/api/books/clean")

@@ -45,7 +45,8 @@ typedef enum {
     STORAGE_OP_GET_SIZE = 8,      /* 取文件大小 -> io->out_size */
     STORAGE_OP_WRITE_TEXT_IO = 9, /* 原子写文本（text+len）-> io->result */
     STORAGE_OP_DIR_USAGE = 10,    /* 目录占用 -> io->dir_bytes */
-    STORAGE_OP_IS_MOUNTED = 11   /* 是否挂载 -> io->mounted */
+    STORAGE_OP_IS_MOUNTED = 11,  /* 是否挂载 -> io->mounted */
+    STORAGE_OP_DELETE_DIR = 12   /* 递归删目录 -> io->result（删学科包目录用） */
 
 } storage_op_t;
 

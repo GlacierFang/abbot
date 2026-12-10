@@ -224,6 +224,20 @@ int ui_data_delete_file(const char *path)
     return ui_data_call(2 /* STORAGE_OP_DELETE */, path, 0, 0, NULL, &io);
 }
 
+int ui_data_delete_dir(const char *path)
+{
+    if (path == NULL || path[0] == '\0') {
+        return UI_DATA_ERR_INVALID;
+    }
+    storage_io_t io;
+    memset(&io, 0, sizeof(io));
+    /* 传空 io —— 与 delete_file 同口径。
+       host 的存储服务对 req->io == NULL 会直接早退（不删），
+       真机 tasks.cpp 的 case 12 会检查 io != NULL，
+       所以这里**必须**给一个非空 io（哪怕里面什么也没有）。 */
+    return ui_data_call(12 /* STORAGE_OP_DELETE_DIR */, path, 0, 0, NULL, &io);
+}
+
 int ui_data_dir_usage(const char *dir, uint64_t *out_bytes)
 {
     if (dir == NULL || out_bytes == NULL) {
@@ -1042,6 +1056,24 @@ int ui_data_parse_schedule(const char *json, size_t len, const ui_data_date_t *d
             if (ov != NULL) {
                 day_list = ov;
                 day_len = olen;
+            }
+            /* 兜底：服务端若存的是**中文星期**（"周一"），数字键查不到。
+               服务端保存时已统一翻成数字键，但老文件 / 手改过的文件仍可能是中文 ——
+               这里再认一次中文，两边都不必迁就对方。
+               （索引 0=周日 … 6=周六，ISO: 周一=1 … 周日=7） */
+            if (day_list == NULL) {
+                static const char *cn_keys[7] = {
+                    "周日", "周一", "周二", "周三", "周四", "周五", "周六"
+                };
+                if (weekday >= 1 && weekday <= 7) {
+                    const char *ck = cn_keys[weekday % 7];
+                    olen = 0;
+                    ov = ui_json_find_value(v, 0, vlen, ck, &olen);
+                    if (ov != NULL) {
+                        day_list = ov;
+                        day_len = olen;
+                    }
+                }
             }
         }
     }

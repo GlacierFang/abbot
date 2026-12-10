@@ -462,6 +462,12 @@ static void task_storage(void *arg)
                 req.io->result = HAL_OK;
             }
             break;
+        case 12: /* 递归删目录（带应答）：删学科包目录用 */
+            if (req.io != NULL) {
+                hal_status_t st = hal_storage_delete_dir(req.path);
+                req.io->result = (int32_t)st;
+            }
+            break;
         default:
             break;
         }

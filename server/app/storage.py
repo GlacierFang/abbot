@@ -234,10 +234,96 @@ class Storage:
         """写课表到 `schedules/latest.json`。"""
         return _write_json(self.schedule_path, schedule or {})
 
+    @staticmethod
+    def normalize_schedule_days(days: Any) -> Dict[str, Any]:
+        """把 `days` 的键统一成**数字星期**（"1"~"7"，周一=1 … 周日=7）。
+
+        为什么必须转：固件按 `weekday` 数字串去 `days` 里查
+        （`ui_data_parse_schedule()` → `snprintf(key, "%d", weekday)`），
+        而服务端解析出来的课表键是**中文**（"周一"）—— 键对不上，
+        固件永远查不到当天的课，首页那块就永远不显示。
+
+        这里两种都收：数字键原样保留，中文键（周一~周日/星期一~星期日/
+        礼拜一~礼拜日）翻成数字。认不出来的键丢掉 —— 留着只会让固件查不到。
+        """
+        if not isinstance(days, dict):
+            return {}
+        cn = {
+            "周一": "1", "星期一": "1", "礼拜一": "1", "周1": "1", "一": "1",
+            "周二": "2", "星期二": "2", "礼拜二": "2", "周2": "2", "二": "2",
+            "周三": "3", "星期三": "3", "礼拜三": "3", "周3": "3", "三": "3",
+            "周四": "4", "星期四": "4", "礼拜四": "4", "周4": "4", "四": "4",
+            "周五": "5", "星期五": "5", "礼拜五": "5", "周5": "5", "五": "5",
+            "周六": "6", "星期六": "6", "礼拜六": "6", "周6": "6", "六": "6",
+            "周日": "7", "星期日": "7", "星期天": "7", "礼拜日": "7", "礼拜天": "7", "周7": "7",
+            "天": "7", "日": "7",
+        }
+        out: Dict[str, Any] = {}
+        for key, val in (days or {}).items():
+            k = str(key).strip()
+            if not k:
+                continue
+            if k.isdigit() and 1 <= int(k) <= 7:
+                out[k] = val
+                continue
+            mapped = cn.get(k)
+            if mapped is None:
+                continue
+            out[mapped] = val
+        return out
+
     # ------------------------------------------------------------ 学科包 / 电子书
     def list_pack_ids(self) -> List[str]:
         """已打包的学科包 id（目录名，升序）。"""
         return self._list_child_dirs(self.packs_dir)
+
+    def delete_pack(self, pack_id: str) -> bool:
+        """删掉一个学科包（`packs/<pack_id>/` 整个目录）。
+
+        管理台的「已打包学科包」列表用它删包。
+        返回 True 表示目录本来就在、且已删掉。
+
+        安全：只删 `packs/` 下面的一层目录，pack_id 里有斜杠或 .. 直接拒
+        （与 `delete_book()` 同一套口径）。
+        """
+        name = str(pack_id).strip()
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            return False
+        d = self.packs_dir / name
+        try:
+            if not d.is_dir():
+                return False
+            shutil.rmtree(d)
+            return True
+        except OSError:
+            return False
+
+    def list_pack_infos(self) -> List[Dict[str, Any]]:
+        """已打包学科包的清单（给管理台列表用）。
+
+        名字从 `meta.json` 的 `name` 取（目录名只是编号，用户看不懂）；
+        卡片数也从 meta 取；字节数是目录里所有文件加起来。
+        """
+        out: List[Dict[str, Any]] = []
+        for pid in self.list_pack_ids():
+            meta = _read_json(self.packs_dir / pid / "meta.json", {})
+            if not isinstance(meta, dict):
+                meta = {}
+            total = 0
+            try:
+                for f in (self.packs_dir / pid).iterdir():
+                    if f.is_file():
+                        total += f.stat().st_size
+            except OSError:
+                pass
+            out.append({
+                "pack_id": pid,
+                "name": str(meta.get("name") or pid),
+                "card_count": int(meta.get("card_count") or 0),
+                "key_type": str(meta.get("key_type") or ""),
+                "bytes": total,
+            })
+        return out
 
     def list_book_ids(self) -> List[str]:
         """已入库的电子书 id（目录名，升序）。"""

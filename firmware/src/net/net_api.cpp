@@ -1489,15 +1489,21 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
      * 清单里没有的书 = 服务端已经删了 —— 设备端要跟着删，
      * 否则管理台删了书、设备书架上那份还在。
      *
-     * 判据要严：清单没拿到或为空 → **什么都不删**（宁可留着，也别误删）。
+     * 判据要严，但**「没拿到」和「拿到但是空的」是两回事**：
+     *   - 键不存在（老服务端 / 协议出错）→ 什么都不删（宁可留着，也别误删）
+     *   - 键存在但数组是空的 → 服务端确实一本书都没有了 → **全删**
+     *     （不删的话，服务端把书全删光后，设备上那些书会永远留着）
      */
     {
         static char manifest[16][64];
         int mcount = 0;
-        if (nr_parse_str_array(bootstrap_json, len, "books_manifest",
-                              &manifest[0][0], (int)sizeof(manifest[0]),
-                              (int)(sizeof(manifest) / sizeof(manifest[0])),
-                              &mcount) == 0 && mcount > 0) {
+        /* 先看键在不在：-1 = 没有这个键（老服务端）→ 不删 */
+        int arr_n = nr_array_count(bootstrap_json, len, "books_manifest");
+        if (arr_n >= 0 &&
+            nr_parse_str_array(bootstrap_json, len, "books_manifest",
+                               &manifest[0][0], (int)sizeof(manifest[0]),
+                               (int)(sizeof(manifest) / sizeof(manifest[0])),
+                               &mcount) == 0) {
             ui_data_file_t files[UI_DATA_MAX_FILES];
             uint32_t fcount = 0;
             if (ui_data_list_files(UI_DATA_DIR_BOOKS, files, UI_DATA_MAX_FILES,
@@ -1540,19 +1546,94 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
         }
     }
 
-    nr_pending_t items[NR_MAX_PENDING];
-    int count = 0;
+    /*
+     * 清理服务端已删除的学科包。
+     *
+     * bootstrap 应答带 packs_manifest（服务端**完整**学科包清单）。
+     * 设备上的包是目录 /subjects/<pack_id>/（里面有 meta.json / index.idx /
+     * cards.enc / source.json）；清单里没有的包 = 服务端已经删了 ——
+     * 设备端要跟着删，否则管理台删了包、设备学科包列表里那份还在。
+     *
+     * 判据要严：清单没拿到或为空 → **什么都不删**（宁可留着，也别误删）。
+     */
+    {
+        static char manifest[16][64];
+        int mcount = 0;
+        /* 同上：键不存在 → 不删；键存在但为空 → 全删 */
+        int arr_n = nr_array_count(bootstrap_json, len, "packs_manifest");
+        if (arr_n >= 0 &&
+            nr_parse_str_array(bootstrap_json, len, "packs_manifest",
+                               &manifest[0][0], (int)sizeof(manifest[0]),
+                               (int)(sizeof(manifest) / sizeof(manifest[0])),
+                               &mcount) == 0) {
+            ui_data_file_t files[UI_DATA_MAX_FILES];
+            uint32_t fcount = 0;
+            if (ui_data_list_files(UI_DATA_DIR_SUBJECTS, files, UI_DATA_MAX_FILES,
+                                  &fcount) == UI_DATA_OK) {
+                for (uint32_t i = 0; i < fcount; i++) {
+                    const char *name = files[i].name;
+                    size_t n = strlen(name);
+                    if (n == 0 || n >= 60) {
+                        continue;
+                    }
+                    /* /subjects 下只有两种东西：学科包目录，和播种用的 manifest.json。
+                       怎么区分「包目录」与「普通文件」？
+                       **靠包里有没有 meta.json** —— 每个学科包必定有 meta.json
+                       （打包时写入），而 manifest.json 是平铺的文件、没有子目录。
+                       这个判据比「名字带不带点」准：包 id 允许带点，manifest.json 才是例外。 */
+                    char meta[96];
+                    snprintf(meta, sizeof(meta), "%s/%s/meta.json",
+                             UI_DATA_DIR_SUBJECTS, name);
+                    if (ui_data_file_exists(meta) != UI_DATA_OK) {
+                        continue;
+                    }
+                    bool keep = false;
+                    for (int m = 0; m < mcount; m++) {
+                        if (strcmp(manifest[m], name) == 0) {
+                            keep = true;
+                            break;
+                        }
+                    }
+                    if (keep) {
+                        continue;
+                    }
+                    char path[96];
+                    snprintf(path, sizeof(path), "%s/%s", UI_DATA_DIR_SUBJECTS, name);
+                    if (ui_data_delete_dir(path) == UI_DATA_OK) {
+                        Serial.printf("[net] 删除已下架的学科包：%s\n", name);
+                    }
+                }
+            }
+        }
+    }
+
     static const char *kArrays[2] = { "pending_packs", "pending_books" };
     static const char *kIdKeys[2] = { "pack_id", "book_id" };
     for (int a = 0; a < 2; a++) {
-        count = 0;
-        if (nr_parse_pending(bootstrap_json, len, kArrays[a], kIdKeys[a], items,
-                            NR_MAX_PENDING, &count) != 0) {
+        /* 流式取：**不建数组**。
+           原来用 `nr_pending_t items[NR_MAX_PENDING]`（栈上 16×312 ≈ 5KB），
+           结果 pending 最多只能带 16 项 —— 3 个学科包（每个 4 个文件）就装满了，
+           第 4 个包的文件**永远下发不到设备**（用户反馈「学科包显示不全」）。
+           现在一次只解析一项、用完就扔 —— 上限只受服务端清单长度约束，
+           栈上也不再压 5KB。 */
+        int total = nr_array_count(bootstrap_json, len, kArrays[a]);
+        if (total <= 0) {
             continue;
         }
-        for (int i = 0; i < count; i++) {
+        for (int i = 0; i < total; i++) {
+            const char *item = NULL;
+            size_t item_len = 0;
+            if (nr_array_item(bootstrap_json, len, kArrays[a], i, &item, &item_len) != 0) {
+                continue;
+            }
+            char rel[80];
+            char token[200];
+            if (nr_json_get_string(item, item_len, "rel_path", rel, sizeof(rel)) <= 0 ||
+                nr_json_get_string(item, item_len, "token", token, sizeof(token)) <= 0) {
+                continue;
+            }
             parsed = true;
-            net_download_one(items[i].rel_path, items[i].token);
+            net_download_one(rel, token);
         }
     }
     return parsed;

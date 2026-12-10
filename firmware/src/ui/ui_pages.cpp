@@ -589,7 +589,12 @@ static int s_battery_pct = -1;   /* 当前电量百分比（-1 = 未知） */
 
 /* ===================== 学科卡片（doc/04 §四） ===================== */
 
-#define UI_MAX_PACKS   8   /* 学科包列表最多显示几个 */
+/* 学科包列表最多显示几个。
+   原来是 8 —— 正好等于「一屏 8 行」，于是**第 9 个包永远看不见**
+   （格子只建 8 个，滚动也滚不到没有格子的第 9 行）。
+   现在建满 24 个格子（= TF 卡一层的条目上限 UI_DATA_MAX_FILES），
+   一屏仍显示 8 行，剩下的靠上下滚。 */
+#define UI_MAX_PACKS   24
 #define UI_PACK_ID_MAX 32  /* 学科包 id 长度上限 */
 
 static const card_pack_t *s_cards = NULL;   /* 已载入的卡片集（UI 持有指针） */
@@ -1621,7 +1626,14 @@ static void ui_build_card_study(lv_obj_t *content)
     lv_obj_t *card = ui_make_card(content);
     lv_obj_set_size(card, 280, 260);
     lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 0);
+    /* 卡片**可滚动** —— 题干长的卡片（理化题动辄一两百字）装不下 260px，
+       不滚动的话下半截永远看不见（用户反馈「学科包显示不全」）。 */
+    lv_obj_add_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *label = ui_make_label(card, "", false);
+    /* 宽度必须是**卡片内容区**宽度（280 - 2×pad4 = 272），
+       原来用 ui_make_label 的默认 280 —— 文字框比卡片内容区宽 8px，
+       每行右边那一个字被卡片圆角裁掉（"直线" 的"线"字只剩一半）。 */
+    lv_obj_set_width(label, 272);
     lv_obj_align(label, LV_ALIGN_TOP_LEFT, 0, 0);
     /* 卡片正文走**阅读字库**（GB2312 全集 + 界面字库兜底）：
        学科卡片里有 ∠ △ ① ² 这类符号，界面字库（界面文案那几百字）里没有 ——
@@ -1638,13 +1650,14 @@ static void ui_build_card_study(lv_obj_t *content)
     s_card_empty_label = empty;
 
     /* 「第 N / M 张」放在**卡片内右下角** ——
-       原来它挂在 content 的右上角，和卡片里的题干文字同在一条横线上，会撞一起。 */
-    lv_obj_t *pos = ui_make_label(card, "", false);
+       原来它挂在 content 的右上角，和卡片里的题干文字同在一条横线上，会撞一起。
+       它挂在 **content**（不是 card）：card 现在可滚动，挂在 card 里会跟着题干一起滚走。 */
+    lv_obj_t *pos = ui_make_label(content, "", false);
     /* 同样按 9.3.1 的坑：标签默认宽 280 文字左对齐，
        直接 BOTTOM_RIGHT 对齐的话文字还是贴在框左边 —— 得给窄宽 + 右对齐。 */
     lv_obj_set_width(pos, 120);
     lv_obj_set_style_text_align(pos, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_align(pos, LV_ALIGN_BOTTOM_RIGHT, -6, -6);
+    lv_obj_align_to(pos, card, LV_ALIGN_BOTTOM_RIGHT, -6, -6);
     s_card_pos_label = pos;
 
     /* 菜单只有两项是**可确认**的（doc/03 §四）：翻面 / 语音追问。

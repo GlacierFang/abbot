@@ -507,6 +507,57 @@ static void test_schedule(void)
     CHECK(count == 0, "周末应 0 节课，实际 %u", (unsigned)count);
 }
 
+/*
+ * 课表 `days` 的键：**数字星期**（"1"~"7"）是正规口径，
+ * 但服务端历史文件 / AI 解析结果里出现过**中文星期**（"周三"）——
+ * 两种都得认，否则设备永远查不到当天的课（首页那块就一直不显示）。
+ */
+static void test_schedule_day_key_forms(void)
+{
+    ui_data_lesson_t lessons[8];
+    uint32_t count = 0;
+
+    /* 中文键：2026-12-02 是周三（weekday=3） */
+    static const char *kCnDays =
+        "{\"semester_start_date\": \"2026-09-01\","
+        "\"weekend\": [6, 7],\"holidays\": [],"
+        "\"period_times\": [],"
+        "\"days\": {\"周三\": ["
+        "{\"period\": 1, \"subject\": \"化学\", \"week_type\": \"ALL\"}]}}";
+    ui_data_date_t d = { 2026, 12, 2 };
+    count = 0;
+    CHECK(ui_data_parse_schedule(kCnDays, strlen(kCnDays), &d, lessons, 8, &count) == UI_DATA_OK,
+          "解析中文星期键的课表应成功");
+    CHECK(count == 1, "中文星期键应查到 1 节课，实际 %u", (unsigned)count);
+    if (count == 1) {
+        CHECK(strcmp(lessons[0].subject, "化学") == 0,
+              "中文星期键的科目应为化学，实际 %s", lessons[0].subject);
+    }
+
+    /* 数字键：正规口径仍然要能查（别被中文兜底带坏） */
+    static const char *kNumDays =
+        "{\"semester_start_date\": \"2026-09-01\","
+        "\"weekend\": [6, 7],\"holidays\": [],"
+        "\"period_times\": [],"
+        "\"days\": {\"3\": ["
+        "{\"period\": 1, \"subject\": \"生物\", \"week_type\": \"ALL\"}]}}";
+    count = 0;
+    CHECK(ui_data_parse_schedule(kNumDays, strlen(kNumDays), &d, lessons, 8, &count) == UI_DATA_OK,
+          "解析数字星期键的课表应成功");
+    CHECK(count == 1, "数字星期键应查到 1 节课，实际 %u", (unsigned)count);
+    if (count == 1) {
+        CHECK(strcmp(lessons[0].subject, "生物") == 0,
+              "数字星期键的科目应为生物，实际 %s", lessons[0].subject);
+    }
+
+    /* 中文键但那天没课（周三键、查周四）→ 0 节，不是报错 */
+    ui_data_date_t d2 = { 2026, 12, 3 };   /* 周四 */
+    count = 0;
+    CHECK(ui_data_parse_schedule(kCnDays, strlen(kCnDays), &d2, lessons, 8, &count) == UI_DATA_OK,
+          "中文星期键查别的日子也应成功");
+    CHECK(count == 0, "没排课的日子应 0 节课，实际 %u", (unsigned)count);
+}
+
 /* ---------- 设置解析 ---------- */
 
 static void test_settings(void)
@@ -837,6 +888,7 @@ int main(void)
     test_prev_start();
     test_prev_page_offset_real();
     test_schedule();
+    test_schedule_day_key_forms();
     test_settings();
     test_date();
     test_percent_jump();
