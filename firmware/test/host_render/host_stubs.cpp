@@ -448,6 +448,9 @@ static void sim_storage_service(storage_req_t *req)
     int32_t rc = HAL_OK;
 
     switch (req->op) {
+    case STORAGE_OP_DELETE:
+        rc = hal_storage_delete_file(req->path);
+        break;
     case STORAGE_OP_READ_TEXT_IO:
         rc = hal_storage_read_text(req->path, (char *)io->buf, io->buf_cap, &io->out_len);
         break;

@@ -55,10 +55,14 @@ install_deb() {
   echo "   已装：$VENDOR/$mod"
 }
 
+# PDF 提取：**pdfminer.six 优先**（它保留 PDF 里表示句界的空格，
+# pypdf 会把那些空格变成换行 -> 排版碎成渣），pypdf 作为回退。
+install_deb python3-pdfminer pdfminer || echo "!! pdfminer.six 没装上 —— PDF 会退回 pypdf（排版较差但能读）"
 install_deb python3-pypdf pypdf || echo "!! pypdf 没装上 —— PDF 清洗会报「缺少 pypdf 依赖」"
 
 # DOCX 不需要外部依赖（纯标准库实现），这里什么都不用装。
 
 echo
 echo "验证："
+PYTHONPATH="$VENDOR" python3 -c 'import pdfminer; print("  pdfminer", pdfminer.__version__)' 2>/dev/null || true
 PYTHONPATH="$VENDOR" python3 -c 'import pypdf; print("  pypdf", pypdf.__version__)'

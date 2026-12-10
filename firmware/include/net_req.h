@@ -250,6 +250,14 @@ typedef struct {
  * `id_key` 取 `pack_id` / `book_id`。
  * 返回 0 成功（`*out_count` 为解析到的条数）；-1 参数非法。
  */
+/**
+ * 取「字符串数组」（bootstrap 的 books_manifest 用）：
+ *
+ * `out` 是二维数组：第 i 项写在 `out + i*item_cap`，每项 item_cap 字节（含结尾 NUL）。
+ * 返回实际取到的项数（写在 *out_count）。
+ */
+int nr_parse_str_array(const char *json, size_t len, const char *array_key,
+                       char *out, int item_cap, int max, int *out_count);
 int nr_parse_pending(const char *json, size_t len, const char *array_key, const char *id_key,
                      nr_pending_t *out, int max, int *out_count);
 

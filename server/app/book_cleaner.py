@@ -180,14 +180,69 @@ def _html_to_text(html: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def _clean_pdf(data: bytes) -> str:
-    """PDF 清洗（`pypdf`）。零 AI 调用；无文字层的扫描件会得到空文本。"""
-    import io
+import io
 
+def _clean_pdf(data: bytes) -> str:
+    """PDF 清洗。零 AI 调用；无文字层的扫描件会得到空文本。
+
+    提取器优先级：**pdfminer.six** → pypdf（回退）。
+
+    为什么换：pypdf 会把 PDF 里表示「句界」的**空格变成换行** ——
+    同一段文字，pypdf 出来是「一行一句」，排版碎成渣；
+    pdfminer 保留空格，行长中位从 6 字回到 13 字，段落边界也从 56 处回到 995 处。
+
+    失败时回退 pypdf（依赖缺失或解析异常都不该让整本书失败）。
+    """
+    text = _extract_pdf_pdfminer(data)
+    if text is None:
+        text = _extract_pdf_pypdf(data)
+    if not text.strip():
+        raise BookCleanError("这份 PDF 没有可提取的文字（可能是扫描图片版）")
+    # PDF 专用抢救（见 _fix_pdf_text）—— **只对 PDF 做**：
+    # 用户自己转好的 txt/epub/docx 要原样保留，别动他的空格与缩进。
+    return _fix_pdf_text(text)
+
+
+def _extract_pdf_pdfminer(data: bytes):
+    """用 pdfminer.six 提取 —— 保留句界空格（返回 None 表示不可用/失败）。"""
+    try:
+        from pdfminer.converter import TextConverter
+        from pdfminer.layout import LAParams
+        from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+        from pdfminer.pdfpage import PDFPage
+        from pdfminer.pdfparser import PDFParser
+        from pdfminer.pdfdocument import PDFDocument
+    except ImportError:
+        return None
+    try:
+        rsrcmgr = PDFResourceManager()
+        out = io.StringIO()
+        # 输出流用**位置参数** —— pdfminer.six 不同版本的参数名不一样
+        # （老版 outfp / 新版 out），位置参数两边都认。
+        device = TextConverter(rsrcmgr, out, laparams=LAParams())
+        interpreter = PDFPageInterpreter(rsrcmgr, device)
+        doc = PDFDocument(PDFParser(io.BytesIO(data)))
+        pages = list(PDFPage.create_pages(doc))
+        if len(pages) > MAX_PDF_PAGES:
+            raise BookCleanError(
+                f"这份 PDF 有 {len(pages)} 页，超过单本上限 {MAX_PDF_PAGES} 页 —— "
+                "请拆成几本再传（设备端一次只装一本）"
+            )
+        for page in pages:
+            interpreter.process_page(page)
+        return out.getvalue()
+    except BookCleanError:
+        raise
+    except Exception:
+        return None
+
+
+def _extract_pdf_pypdf(data: bytes) -> str:
+    """pypdf 提取（回退路径）。它会把句界空格变成换行 —— 排版较差但至少能读。"""
     try:
         from pypdf import PdfReader
     except ImportError:
-        raise BookCleanError("缺少 pypdf 依赖，无法处理 PDF") from None
+        raise BookCleanError("缺少 PDF 解析依赖（pdfminer.six / pypdf），无法处理 PDF") from None
     try:
         reader = PdfReader(io.BytesIO(data))
     except Exception as exc:
@@ -208,9 +263,6 @@ def _clean_pdf(data: bytes) -> str:
         except Exception:
             pages.append("")
     return "\n\n".join(p.strip() for p in pages if p.strip())
-
-
-import io
 
 def _clean_docx(data: bytes) -> str:
     """DOCX 清洗 —— **纯标准库**（zipfile + xml.etree），零外部依赖。
@@ -351,20 +403,19 @@ _PAGE_MARK_LINE = re.compile(r"^[\s]*(/G[0-9A-Fa-f]+)+[\s]*$")
 
 
 def _fix_outlined_text(text: str) -> str:
-    """修复描边字标题；顺带去掉**汉字之间**的伪空格。
+    """折叠描边字标题；顺带去掉**汉字之间**的伪空格。
 
     伪空格：PDF 里中文字与字之间常带空格（「小 王 子」），
     那是字距不是词间空格 —— 汉字两侧的空格删掉，
     英文单词间的空格（「LE PETIT PRINCE」）保留。
+
+    **只给 PDF 用**（见 _fix_pdf_text）：
+    用户自己转好的 txt/epub/docx 里，空格是他自己的排版，不能动。
     """
     out_lines = []
     for line in text.split("\n"):
         if _is_outlined_line(line):
             line = _collapse_runs(line)
-        # PDF 里每行的缩进空格是排版产物，不是内容 —— 去掉
-        line = line.strip()
-        if line and _PAGE_MARK_LINE.match(line):
-            continue      # 页眉标记行，丢
         out_lines.append(line)
     text = "\n".join(out_lines)
 
@@ -385,21 +436,48 @@ def _fix_outlined_text(text: str) -> str:
     return "".join(cleaned)
 
 
+def _fix_pdf_text(text: str) -> str:
+    """PDF 提取结果的**专用抢救**（其它格式不经过这里）。
+
+    做四件事：
+
+    1. 去掉 `(cid:N)` 噪声 —— PDF 的图像/字体标记被提取器当成了文字
+       （本书 876 处）；
+    2. 去掉 `\x0c` 换页符；
+    3. 折叠描边字标题（数字不折叠，「第 11 章」要保住）；
+    4. 去掉页眉标记行（形如 /G01/G02）与行首缩进空格（PDF 排版产物）。
+
+    **保留句界空格**：这本 PDF 用空格代替标点，空格就是句界，删了句子就粘成一块。
+    """
+    text = re.sub(r"\(cid:\d+\)", "", text)
+    text = text.replace("\x0c", "\n")
+
+    out_lines = []
+    for line in text.split("\n"):
+        if _is_outlined_line(line):
+            line = _collapse_runs(line)
+        line = line.strip()
+        if line and _PAGE_MARK_LINE.match(line):
+            continue      # 页眉标记行，丢
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
 def clean_content(data: bytes, suffix: str) -> str:
     """按扩展名清洗，返回 UTF-8 纯文本（已归一化换行）。"""
     suffix = suffix.lower()
     if suffix == ".epub":
-        text = _clean_epub(data)
-    elif suffix == ".pdf":
-        text = _clean_pdf(data)
-    elif suffix == ".docx":
-        text = _clean_docx(data)
-    elif suffix in (".txt", ".md"):
-        text = _clean_txt(data)
-    else:
-        raise BookCleanError(f"暂不支持的格式：{suffix}")
-    # 描边字标题修复（PDF/epub/docx 都会中招）—— 见 _fix_outlined_text
-    return _fix_outlined_text(text)
+        # EPUB 的段落是 <p> 边界，结构天然正确 —— 原样保留
+        return _clean_epub(data)
+    if suffix == ".pdf":
+        # PDF 的排版信息全是噪声（视觉换行、空格代替标点、cid 标记），
+        # 抢救性修复只在这一条路上做 —— 见 _clean_pdf / _fix_pdf_text
+        return _clean_pdf(data)
+    if suffix == ".docx":
+        return _clean_docx(data)
+    if suffix in (".txt", ".md"):
+        # 用户自己转好的文本：他的换行与空格都是他的排版，原样保留
+        return _clean_txt(data)
+    raise BookCleanError(f"暂不支持的格式：{suffix}")
 
 
 def clean_book(

@@ -212,6 +212,11 @@
       <input type="file" id="bkFile" accept=".epub,.pdf,.docx,.txt,.md">
       <div class="msg" id="bkMsg"></div>
       <div class="row" style="margin-top:12px"><button onclick="cleanBook()">上传并清洗</button></div>
+      <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
+        <h3 style="margin:0 0 4px;font-size:15px">已入库书籍</h3>
+        <p class="sub" style="margin:0 0 8px">设备端按这份清单同步；删掉的书不再下发。</p>
+        <div id="bkList"><span class="sub">读取中…</span></div>
+      </div>
     </div>
 
     <!-- 固件 -->
@@ -341,6 +346,8 @@ $('tabs').addEventListener('click', e => {
   document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on', x===t));
   document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('hide', p.dataset.p !== t.dataset.t));
   if(t.dataset.t==='device') loadStatus();
+  /* 切到「电子书」→ 拉已入库书籍清单 */
+  if(t.dataset.t==='books') loadBooks();
   if(t.dataset.t==='ota') loadStatus();
   /* 切到「文档」→ 拉文档清单 */
   if(t.dataset.t==='docs') loadDocs();
@@ -457,6 +464,38 @@ async function buildPack(){
   if(r.j.ok) loadStatus();
 }
 
+async function loadBooks(){
+  const el = $('bkList');
+  if(!el) return;
+  const r = await api('/admin/api/books');
+  if(!r.j.ok){ el.innerHTML = '<span class="sub">读取失败</span>'; return; }
+  const list = r.j.data || [];
+  if(!list.length){ el.innerHTML = '<span class="sub">还没有已入库的电子书</span>'; return; }
+  el.innerHTML = '';
+  for(const b of list){
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)';
+    const name = document.createElement('span');
+    name.style.cssText = 'flex:1;font-size:14px';
+    name.textContent = b.book_id;
+    const meta = document.createElement('span');
+    meta.className = 'sub';
+    meta.textContent = (b.sections||0) + ' 章 · ' + (b.chars||0) + ' 字';
+    const btn = document.createElement('button');
+    btn.textContent = '删除';
+    btn.style.cssText = 'padding:4px 10px;font-size:12px';
+    btn.onclick = () => deleteBook(b.book_id);
+    row.appendChild(name); row.appendChild(meta); row.appendChild(btn);
+    el.appendChild(row);
+  }
+}
+
+async function deleteBook(bookId){
+  if(!confirm('删除《'+bookId+'》？设备端同步时会一并清掉。')) return;
+  const r = await api('/admin/api/books/delete', {method:'POST', body:{book_id: bookId}});
+  show($('bkMsg'), r.j.ok ? (r.j.msg || '已删除') : (r.j.msg || '删除失败'), r.j.ok ? 'ok' : 'err');
+  loadBooks();
+}
 // ---- 电子书 ----
 async function cleanBook(){
   const f = $('bkFile').files[0];

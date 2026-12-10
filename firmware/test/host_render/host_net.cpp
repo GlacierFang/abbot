@@ -552,6 +552,63 @@ static void download_pending_books(const char *reply, size_t len)
     }
 }
 
+/*
+ * 清理服务端已删除的书（与固件 net_api.cpp 的 books_manifest 清理同一套逻辑）。
+ *
+ * 模拟器有自己的一套下载实现（真机走 net_sync_pending_assets），
+ * 所以这里也要按服务端清单清一遍 —— 否则面板上删了书，
+ * 模拟设备的书架上那份还在。
+ */
+static void cleanup_removed_books(const char *reply, size_t len)
+{
+    static char manifest[16][64];
+    int mcount = 0;
+    if (nr_parse_str_array(reply, len, "books_manifest", &manifest[0][0],
+                          (int)sizeof(manifest[0]),
+                          (int)(sizeof(manifest) / sizeof(manifest[0])),
+                          &mcount) != 0 || mcount <= 0) {
+        return;   /* 清单没拿到 → 一个都不删 */
+    }
+    ui_data_file_t files[UI_DATA_MAX_FILES];
+    uint32_t fcount = 0;
+    if (ui_data_list_files(UI_DATA_DIR_BOOKS, files, UI_DATA_MAX_FILES, &fcount) != UI_DATA_OK) {
+        return;
+    }
+    for (uint32_t i = 0; i < fcount; i++) {
+        const char *name = files[i].name;
+        size_t n = strlen(name);
+        if (n < 5) {
+            continue;
+        }
+        const char *ext = name + n - 4;
+        if (strcmp(ext, ".txt") != 0 && strcmp(ext, ".toc") != 0) {
+            continue;
+        }
+        char book[64];
+        size_t blen = n - 4;
+        if (blen >= sizeof(book)) {
+            continue;
+        }
+        memcpy(book, name, blen);
+        book[blen] = '\0';
+        bool keep = false;
+        for (int m = 0; m < mcount; m++) {
+            if (strcmp(manifest[m], book) == 0) {
+                keep = true;
+                break;
+            }
+        }
+        if (keep) {
+            continue;
+        }
+        char path[96];
+        snprintf(path, sizeof(path), "%s/%s", UI_DATA_DIR_BOOKS, name);
+        if (ui_data_delete_file(path) == UI_DATA_OK) {
+            fprintf(stderr, "[net] 删除已下架的书：%s\n", name);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ 对外接口 */
 extern "C" void host_net_ota_status(ota_status_t *out)
 {
@@ -628,6 +685,7 @@ static void host_net_worker(net_request_t req)
         fprintf(stderr, "[net] 心跳应答：biz=%d len=%zu\n", biz, strlen(reply));
         download_pending_packs(reply, strlen(reply));
         download_pending_books(reply, strlen(reply));
+        cleanup_removed_books(reply, strlen(reply));
         break;
     }
 

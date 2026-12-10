@@ -741,6 +741,28 @@ static void test_pending_assets(void)
     CHECK(nr_build_download_url("http://host/abbot", "tk", url, 8) == -1, "链接被截断时返回 -1");
 }
 
+/* 字符串数组（books_manifest）—— 设备端靠它清掉服务端已删的书。 */
+static void test_str_array(void)
+{
+    const char *json = "{\"pending_books\":[],"
+                    "\"books_manifest\":[\"小王子\",\"Alice in Wonderland\"],"
+                    "\"server_time\":123}";
+    static char out[8][64];
+    int count = 0;
+    int rc = nr_parse_str_array(json, strlen(json), "books_manifest",
+                                &out[0][0], (int)sizeof(out[0]),
+                                (int)(sizeof(out) / sizeof(out[0])), &count);
+    CHECK(rc == 0, "字符串数组解析返回 0");
+    CHECK(count == 2, "取到 2 项");
+    CHECK(strcmp(out[0], "小王子") == 0, "中文书名正确");
+    CHECK(strcmp(out[1], "Alice in Wonderland") == 0, "带空格的英文名正确");
+    /* 没有该字段 -> 0 项（设备端据此「一个都不删」） */
+    int c2 = -1;
+    nr_parse_str_array(json, strlen(json), "nope", &out[0][0],
+                        (int)sizeof(out[0]), 8, &c2);
+    CHECK(c2 == 0, "缺字段时取到 0 项");
+}
+
 static void test_ota_reply(void)
 {
     printf("[10] OTA 检查应答解析\n");
@@ -778,6 +800,7 @@ int main(void)
     test_http_response();
     test_solve_result();
     test_pending_assets();
+    test_str_array();
     test_ota_reply();
     printf("\n=== %d PASS / %d FAIL ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

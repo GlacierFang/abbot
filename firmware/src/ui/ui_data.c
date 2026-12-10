@@ -212,6 +212,18 @@ int ui_data_list_files(const char *dir, ui_data_file_t *out, uint32_t max_count,
     return UI_DATA_OK;
 }
 
+int ui_data_delete_file(const char *path)
+{
+    if (path == NULL || path[0] == '\0') {
+        return UI_DATA_ERR_INVALID;
+    }
+    /* 传一个空 io —— 有些存储服务实现（host 模拟器）看到 io == NULL 会直接
+     * 早退，删除请求就什么都不做了。真机不依赖 io，两边都能正常删。 */
+    storage_io_t io;
+    memset(&io, 0, sizeof(io));
+    return ui_data_call(2 /* STORAGE_OP_DELETE */, path, 0, 0, NULL, &io);
+}
+
 int ui_data_dir_usage(const char *dir, uint64_t *out_bytes)
 {
     if (dir == NULL || out_bytes == NULL) {

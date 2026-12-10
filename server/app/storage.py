@@ -14,6 +14,7 @@ app/storage.py —— 文件型存储（设备档案 / 配额账本 / 课表 / �
 from __future__ import annotations
 
 import json
+import shutil
 import os
 import secrets
 import threading
@@ -292,6 +293,27 @@ class Storage:
     def read_book_file(self, book_id: str, filename: str) -> bytes:
         """读电子书文件；不存在抛 FileNotFoundError。"""
         return (self.books_dir / str(book_id) / str(filename)).read_bytes()
+
+
+    def delete_book(self, book_id: str) -> bool:
+        """删掉一本书（`books/<book_id>/` 整个目录）。
+
+        管理台的「已上传书籍」列表用它删书。
+        返回 True 表示目录本来就在、且已删掉。
+
+        安全：只删 `books/` 下面的一层目录，book_id 里有斜杠或 .. 直接拒。
+        """
+        name = str(book_id).strip()
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            return False
+        d = self.books_dir / name
+        try:
+            if not d.is_dir():
+                return False
+            shutil.rmtree(d)
+            return True
+        except OSError:
+            return False
 
     # ------------------------------------------------------------ 城市（服务端权威源）
     def read_settings(self) -> Dict[str, Any]:

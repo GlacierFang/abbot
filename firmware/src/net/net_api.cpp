@@ -53,6 +53,7 @@ extern "C" void configTime(long gmtOffset_sec, int daylightOffset_sec,
 #include "audio_retry.h"
 #include "net_req.h"
 #include "cards.h"
+#include "ui_data.h"
 #include "hal_interfaces.h"
 #include "hal_shared.h"
 
@@ -1480,6 +1481,65 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
     }
 
     /* 学科包与电子书是数组 */
+    /*
+     * 清理服务端已删除的书。
+     *
+     * bootstrap 应答带 books_manifest（服务端**完整**书目清单）。
+     * 设备上的书是平铺的 /books/<书名>.txt + /books/<书名>.toc；
+     * 清单里没有的书 = 服务端已经删了 —— 设备端要跟着删，
+     * 否则管理台删了书、设备书架上那份还在。
+     *
+     * 判据要严：清单没拿到或为空 → **什么都不删**（宁可留着，也别误删）。
+     */
+    {
+        static char manifest[16][64];
+        int mcount = 0;
+        if (nr_parse_str_array(bootstrap_json, len, "books_manifest",
+                              &manifest[0][0], (int)sizeof(manifest[0]),
+                              (int)(sizeof(manifest) / sizeof(manifest[0])),
+                              &mcount) == 0 && mcount > 0) {
+            ui_data_file_t files[UI_DATA_MAX_FILES];
+            uint32_t fcount = 0;
+            if (ui_data_list_files(UI_DATA_DIR_BOOKS, files, UI_DATA_MAX_FILES,
+                                  &fcount) == UI_DATA_OK) {
+                for (uint32_t i = 0; i < fcount; i++) {
+                    const char *name = files[i].name;
+                    size_t n = strlen(name);
+                    if (n < 5) {
+                        continue;
+                    }
+                    const char *ext = name + n - 4;
+                    if (strcmp(ext, ".txt") != 0 && strcmp(ext, ".toc") != 0) {
+                        continue;   /* 只认正文与配套目录 */
+                    }
+                    /* 书名 = 文件名去掉后缀 */
+                    char book[64];
+                    size_t blen = n - 4;
+                    if (blen >= sizeof(book)) {
+                        continue;
+                    }
+                    memcpy(book, name, blen);
+                    book[blen] = '\0';
+                    bool keep = false;
+                    for (int m = 0; m < mcount; m++) {
+                        if (strcmp(manifest[m], book) == 0) {
+                            keep = true;
+                            break;
+                        }
+                    }
+                    if (keep) {
+                        continue;
+                    }
+                    char path[96];
+                    snprintf(path, sizeof(path), "%s/%s", UI_DATA_DIR_BOOKS, name);
+                    if (ui_data_delete_file(path) == UI_DATA_OK) {
+                        Serial.printf("[net] 删除已下架的书：%s\n", name);
+                    }
+                }
+            }
+        }
+    }
+
     nr_pending_t items[NR_MAX_PENDING];
     int count = 0;
     static const char *kArrays[2] = { "pending_packs", "pending_books" };

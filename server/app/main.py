@@ -315,6 +315,9 @@ async def api_bootstrap(req: Request):
         "schedule_download": schedule_download,
         "pending_packs": pending_packs,
         "pending_books": pending_books,
+        # **完整书目清单** —— 设备端按它清理「服务端已删除」的书。
+        # 没有清单的话，服务端删了书，设备上那份还在（设备不会自己删）。
+        "books_manifest": storage.list_book_ids(),
         "effective_remaining_quota": get_router().effective_remaining(device_id),
         "server_time": int(time.time()),
     }
@@ -1632,6 +1635,62 @@ BOOK_UPLOAD_MAX_BYTES = int(
 BOOK_CLEAN_TIMEOUT_SECONDS = int(
     settings.section("books").get("clean_timeout_seconds", 180)
 )
+
+
+@app.get("/admin/api/books")
+async def admin_books_list(req: Request):
+    """已入库的电子书列表（管理台「电子书」页用）。"""
+    if (fail := _require_session(req)):
+        return fail
+    storage = get_storage()
+    items = []
+    for bid in storage.list_book_ids():
+        files = storage.list_book_files(bid)
+        chars = 0
+        toc_sections = 0
+        size = 0
+        for fname in files:
+            try:
+                data = storage.read_book_file(bid, fname)
+            except Exception:
+                continue
+            size += len(data)
+            if fname.endswith(".txt"):
+                chars = len(data.decode("utf-8", "ignore"))
+            elif fname.endswith(".toc"):
+                try:
+                    import json as _json
+                    toc_sections = len((_json.loads(data.decode("utf-8", "ignore")) or {}).get("sections") or [])
+                except Exception:
+                    toc_sections = 0
+        items.append({
+            "book_id": bid,
+            "chars": chars,
+            "sections": toc_sections,
+            "files": files,
+            "bytes": size,
+        })
+    return JSONResponse({"ok": True, "data": items})
+
+
+@app.post("/admin/api/books/delete")
+async def admin_books_delete(req: Request):
+    """删掉一本已入库的电子书（`books/<book_id>/` 整个目录）。
+
+    设备端那份不会自动消失 —— 设备下一轮同步时按服务端的书目清单清理。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    book_id = str(data.get("book_id") or "").strip()
+    if not book_id:
+        return JSONResponse({"ok": False, "msg": "没指定书名"}, status_code=400)
+    storage = get_storage()
+    if not storage.delete_book(book_id):
+        return JSONResponse({"ok": False, "msg": f"删不掉：{book_id}"}, status_code=404)
+    return JSONResponse({"ok": True, "msg": f"已删除 {book_id}"})
 
 
 @app.post("/admin/api/books/clean")

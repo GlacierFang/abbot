@@ -357,6 +357,13 @@ def main() -> int:
         for f in ("weather", "pending_packs", "pending_books", "effective_remaining_quota"):
             check(f"心跳响应含 {f}", f in data)
         check("剩余配额与服务端账本一致", data.get("effective_remaining_quota") == 9, str(data.get("effective_remaining_quota")))
+        # books_manifest = 服务端的**完整**书目清单 ——
+        # 设备端靠它清掉「服务端已删除」的书（不然管理台删了，设备上还在）。
+        check("心跳响应含 books_manifest", "books_manifest" in data, str(list(data.keys())))
+        check("books_manifest 是字符串数组",
+              isinstance(data.get("books_manifest"), list)
+              and all(isinstance(x, str) for x in data.get("books_manifest", [])),
+              str(data.get("books_manifest")))
 
     print("\n=== 9) 固件升级检查 ===")
     resp, env = sim._get("/api/v1/ota/check?current_ver=v1.0.0")

@@ -692,6 +692,45 @@ int nr_array_item(const char *json, size_t len, const char *key, int index,
 
 /* ===================== 待同步资产 ===================== */
 
+int nr_parse_str_array(const char *json, size_t len, const char *array_key,
+                       char *out, int item_cap, int max, int *out_count)
+{
+    if (json == NULL || array_key == NULL || out == NULL || out_count == NULL ||
+        item_cap <= 0 || max <= 0) {
+        return -1;
+    }
+    *out_count = 0;
+    for (int i = 0; i < max; i++) {
+        const char *item = NULL;
+        size_t item_len = 0;
+        if (nr_array_item(json, len, array_key, i, &item, &item_len) != 0) {
+            break;
+        }
+        /* 项形如 "小王子"（带引号）—— 找首尾引号 */
+        size_t n = 0;
+        while (n < item_len && item[n] != '"') {
+            n++;
+        }
+        if (n >= item_len) {
+            continue;
+        }
+        n++;
+        size_t end = n;
+        while (end < item_len && item[end] != '"') {
+            end++;
+        }
+        size_t vlen = end - n;
+        if (vlen == 0 || vlen >= (size_t)item_cap) {
+            continue;
+        }
+        char *dst = out + (size_t)(*out_count) * (size_t)item_cap;
+        memcpy(dst, item + n, vlen);
+        dst[vlen] = '\0';
+        (*out_count)++;
+    }
+    return 0;
+}
+
 int nr_parse_pending(const char *json, size_t len, const char *array_key, const char *id_key,
                      nr_pending_t *out, int max, int *out_count)
 {
