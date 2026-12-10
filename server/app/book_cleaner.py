@@ -204,28 +204,83 @@ def _clean_pdf(data: bytes) -> str:
     return "\n\n".join(p.strip() for p in pages if p.strip())
 
 
+import io
+
 def _clean_docx(data: bytes) -> str:
-    """DOCX 清洗（`python-docx`）。"""
+    """DOCX 清洗 —— **纯标准库**（zipfile + xml.etree），零外部依赖。
+
+    为什么不用 python-docx：它依赖 lxml（C 扩展）+ 系统 libxslt，
+    装起来要赌网络 —— pypi 在本机时通时断，wheel 下载会被中途截断，
+    装进去还是坏的。DOCX 本身就是 zip + XML，标准库完全够用：
+    段落（w:p）与表格（w:tbl）都能按文档顺序取到。
+    """
     import io
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
     try:
-        import docx
-    except ImportError:
-        raise BookCleanError("缺少 python-docx 依赖，无法处理 DOCX") from None
-    try:
-        document = docx.Document(io.BytesIO(data))
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            if "word/document.xml" not in zf.namelist():
+                raise BookCleanError("这不是一个 Word 文档（里面没有 word/document.xml）")
+            xml = zf.read("word/document.xml")
+    except BookCleanError:
+        raise
+    except zipfile.BadZipFile:
+        raise BookCleanError("文件损坏：不是有效的 DOCX（zip 读不开）") from None
     except Exception as exc:
         raise BookCleanError(f"DOCX 解析失败：{exc}") from exc
+
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise BookCleanError(f"DOCX 正文解析失败：{exc}") from exc
+
+    def para_text(p) -> str:
+        """一个段落里的文字：w:t 拼接，w:tab -> 制表，w:br/w:cr -> 换行。"""
+        out: List[str] = []
+        for node in p.iter():
+            tag = node.tag
+            if tag == W + "t":
+                out.append(node.text or "")
+            elif tag == W + "tab":
+                out.append("\t")
+            elif tag in (W + "br", W + "cr"):
+                out.append("\n")
+        return "".join(out).strip()
+
+    def table_text(tbl) -> List[str]:
+        """表格 -> 每行一行，单元格用 | 分隔。"""
+        rows: List[str] = []
+        for tr in tbl.findall(W + "tr"):
+            cells: List[str] = []
+            for tc in tr.findall(W + "tc"):
+                parts = [para_text(p) for p in tc.findall(W + "p")]
+                cells.append(" ".join(x for x in parts if x).strip())
+            if any(cells):
+                rows.append(" | ".join(cells))
+        return rows
+
     blocks: List[str] = []
-    for para in document.paragraphs:
-        text = para.text.strip()
-        if text:
-            blocks.append(text)
-    for table in document.tables:
-        for row in table.rows:
-            cells = [c.text.strip() for c in row.cells if c.text.strip()]
-            if cells:
-                blocks.append(" | ".join(cells))
+
+    def walk(node) -> None:
+        """按文档顺序走一遍正文：段落与表格各归其位。"""
+        for child in node:
+            tag = child.tag
+            if tag == W + "p":
+                t = para_text(child)
+                if t:
+                    blocks.append(t)
+            elif tag == W + "tbl":
+                rows = table_text(child)
+                if rows:
+                    blocks.append("\n".join(rows))
+            elif tag in (W + "sdt", W + "sdtContent", W + "body"):
+                walk(child)
+
+    body = root.find(W + "body")
+    walk(body if body is not None else root)
     return "\n".join(blocks)
 
 

@@ -13,8 +13,10 @@
 #
 # 装了什么：
 #   pypdf  —— PDF 文字层提取（.pdf）
-#   docx   —— DOCX 提取（.docx）；它还需要 lxml + libxslt.so.1，
-#             本机没装系统库，默认**跳过**，只用 .epub / .pdf / .txt / .md。
+#   DOCX 不用装任何东西 —— 2026-12-10 起走**纯标准库**
+#           （zipfile + xml.etree，见 book_cleaner._clean_docx）。
+#           之前想用 python-docx，它依赖 lxml（C 扩展）+ 系统 libxslt，
+#           而 pypi 在本机时通时断、wheel 下载会被中途截断 —— 不赌这条路了。
 
 set -euo pipefail
 
@@ -55,10 +57,7 @@ install_deb() {
 
 install_deb python3-pypdf pypdf || echo "!! pypdf 没装上 —— PDF 清洗会报「缺少 pypdf 依赖」"
 
-# docx 依赖 lxml（C 扩展，还需系统 libxslt）—— 默认不装：
-#   装了一半反而更坑（import docx 直接炸）。要用再把下面这行打开，
-#   并保证系统里有 libxslt1.1。
-# install_deb python3-docx docx || true
+# DOCX 不需要外部依赖（纯标准库实现），这里什么都不用装。
 
 echo
 echo "验证："
