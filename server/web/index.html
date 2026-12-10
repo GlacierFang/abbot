@@ -461,10 +461,38 @@ async function buildPack(){
 async function cleanBook(){
   const f = $('bkFile').files[0];
   if(!f){ show($('bkMsg'),'先选一个文件','warn'); return; }
+  const btn = document.querySelector('button[onclick="cleanBook()"]');
   const fd = new FormData(); fd.append('file', f);
-  const r = await fetch('admin/api/books/clean', {method:'POST', headers:{'X-Requested-With':'XMLHttpRequest'}, body:fd, credentials:'same-origin'});
-  const j = await r.json();
-  show($('bkMsg'), j.ok ? ('清洗完成：'+(j.data.sections||0)+' 个章节，'+(j.data.chars||0)+' 字') : (j.msg||'清洗失败'), j.ok?'ok':'err');
+  /*
+   * 上传 + 清洗是**长活**：厚书要几十秒到几分钟。
+   * 以前这里没有状态、没有超时、没有 catch —— 期间界面毫无反馈，
+   * 一旦中途断开只剩控制台一句 "Failed to fetch"，看着像后台崩了。
+   */
+  const ctl = new AbortController();
+  const timer = setTimeout(()=>ctl.abort(), 10*60*1000);
+  if(btn){ btn.disabled = true; btn.textContent = '上传并清洗中…'; }
+  show($('bkMsg'),'正在上传并清洗（' + (f.size/1048576).toFixed(1) + ' MB）… 厚书要等一会儿','warn');
+  try{
+    const r = await fetch('admin/api/books/clean', {
+      method:'POST',
+      headers:{'X-Requested-With':'XMLHttpRequest'},
+      body:fd,
+      credentials:'same-origin',
+      signal: ctl.signal
+    });
+    const j = await r.json();
+    show($('bkMsg'), j.ok ? ('清洗完成：'+(j.data.sections||0)+' 个章节，'+(j.data.chars||0)+' 字') : (j.msg||('清洗失败（HTTP '+r.status+'）')), j.ok?'ok':'err');
+  }catch(e){
+    show($('bkMsg'),
+      (e && e.name==='AbortError')
+        ? '超过 10 分钟还没完成，已中断 —— 请拆小一点再传'
+        : '连接中断或超时，后台可能还在处理 —— 稍等片刻再看「已上传书籍」列表',
+      'err');
+  }finally{
+    clearTimeout(timer);
+    if(btn){ btn.disabled = false; btn.textContent = '上传并清洗'; }
+    loadStatus();
+  }
 }
 
 // ---- 固件 ----

@@ -20,6 +20,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 SUPPORTED_SUFFIXES = (".epub", ".pdf", ".docx", ".txt", ".md")
 
+# 单本 PDF 的页数上限 —— 超过就是"一本书",不是"一份资料"。
+#
+# 为什么要卡：pypdf 逐页 extract_text() 是纯 CPU 密集操作，
+# 一本 800 页的书能把一台小机器的 CPU 占满好几分钟。
+# 以前没有这道闸，超长 PDF 会把整个面板拖死（事件循环被同步解析堵住）。
+MAX_PDF_PAGES = 600
+
 # 常见中文章节标题：第一章 / 第1节 / 一、 / 1.1 / Chapter N
 _CHAPTER_PATTERNS = (
     re.compile(r"^第[0-9一二三四五六七八九十百]+[章讲]\s*[^\n]{0,60}$"),
@@ -179,6 +186,15 @@ def _clean_pdf(data: bytes) -> str:
         reader = PdfReader(io.BytesIO(data))
     except Exception as exc:
         raise BookCleanError(f"PDF 解析失败：{exc}") from exc
+    try:
+        total_pages = len(reader.pages)
+    except Exception as exc:
+        raise BookCleanError(f"PDF 读取失败：{exc}") from exc
+    if total_pages > MAX_PDF_PAGES:
+        raise BookCleanError(
+            f"这份 PDF 有 {total_pages} 页，超过单本上限 {MAX_PDF_PAGES} 页 —— "
+            "请拆成几本再传（设备端一次只装一本）"
+        )
     pages: List[str] = []
     for page in reader.pages:
         try:

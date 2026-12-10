@@ -20,6 +20,7 @@ import base64
 import hashlib
 import hmac
 import json
+import asyncio
 import os
 import secrets
 import struct
@@ -1613,20 +1614,66 @@ async def admin_packs_build(req: Request):
     return JSONResponse({"ok": True, "msg": "打包完成", "data": built["meta"]})
 
 
+# ── 电子书上传的三道闸 ─────────────────────────────────────────────
+#
+# 为什么要闸：清洗是**纯 CPU 密集**的本地活（解 zip / 解 PDF / 提文字）。
+# 以前它在事件循环里同步跑 —— 一本几百页的书能把整个面板堵死，
+# 别的接口（固件回显、天气）一起跟着挂，浏览器只看到 "Failed to fetch"。
+#
+# 三道闸：① 文件大小  ② 页数（在清洗器里）  ③ 整体超时
+# 清洗本身放到**线程池**跑 —— 它再慢也只占一个线程，不占事件循环。
+BOOK_UPLOAD_MAX_BYTES = int(
+    float(settings.section("books").get("max_upload_mb", 80)) * 1024 * 1024
+)
+BOOK_CLEAN_TIMEOUT_SECONDS = int(
+    settings.section("books").get("clean_timeout_seconds", 180)
+)
+
+
 @app.post("/admin/api/books/clean")
 async def admin_books_clean(req: Request, file: UploadFile = File(...)):
-    """纯本地清洗电子书（**零 AI 调用**）→ `storage/books/`。"""
+    """纯本地清洗电子书（**零 AI 调用**）→ `storage/books/`。
+
+    清洗走线程池 + 大小/页数/超时三道闸 —— 一本厚书不会把面板拖死。
+    """
     if (fail := _require_session(req)):
         return fail
     if (fail := _require_csrf(req)):
         return fail
-    raw = await file.read()
+    # ① 大小闸：多读一个字节，超了立刻拒（不把整本书吃进内存）
+    raw = await file.read(BOOK_UPLOAD_MAX_BYTES + 1)
+    if len(raw) > BOOK_UPLOAD_MAX_BYTES:
+        return JSONResponse(
+            {
+                "ok": False,
+                "msg": (
+                    f"文件太大（上限 {BOOK_UPLOAD_MAX_BYTES // (1024 * 1024)}MB）"
+                    "—— 请拆成几本再传"
+                ),
+            },
+            status_code=400,
+        )
     if not raw:
         return JSONResponse({"ok": False, "msg": "文件是空的"}, status_code=400)
     suffix = Path(file.filename or "").suffix.lower()
     book_id = Path(file.filename or "book").stem
     try:
-        result = clean_book_data(raw, suffix, book_id, book_id)
+        # ② ③ 线程池 + 超时：清洗再慢也只占一个线程，事件循环始终能应答别的请求
+        result = await asyncio.wait_for(
+            run_in_threadpool(clean_book_data, raw, suffix, book_id, book_id),
+            timeout=BOOK_CLEAN_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        return JSONResponse(
+            {
+                "ok": False,
+                "msg": (
+                    f"清洗超时（超过 {BOOK_CLEAN_TIMEOUT_SECONDS} 秒）—— "
+                    "这份文件太大或太复杂，换一本试试"
+                ),
+            },
+            status_code=504,
+        )
     except BookCleanError as exc:
         return JSONResponse({"ok": False, "msg": str(exc)}, status_code=400)
 

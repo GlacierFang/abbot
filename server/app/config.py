@@ -47,6 +47,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "tts_voice": "male-qn-qingse",
         "asr_language": "zh",
     },
+    # 电子书上传闸门（2026-12-10 加）—— 厚书不能再把面板拖死
+    "books": {
+        "max_upload_mb": 80,          # 单本上传上限（MB）
+        "clean_timeout_seconds": 180,  # 清洗整体超时（秒）
+    },
     "ota": {
         "strategy": "ALL",
         "canary_devices": [],
