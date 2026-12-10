@@ -1608,7 +1608,6 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
     }
 
     static const char *kArrays[2] = { "pending_packs", "pending_books" };
-    static const char *kIdKeys[2] = { "pack_id", "book_id" };
     for (int a = 0; a < 2; a++) {
         /* 流式取：**不建数组**。
            原来用 `nr_pending_t items[NR_MAX_PENDING]`（栈上 16×312 ≈ 5KB），
