@@ -140,6 +140,10 @@ void ui_pages_pomodoro_stop(void);
 bool ui_pages_pomodoro_set_preset(int minutes);
 /** 当前时长（分钟）—— 自定义完从键盘回来时用它。 */
 int ui_pages_pomodoro_minutes(void);
+
+/** 番茄钟时长范围（分钟）—— 5~60（pomo_state.h）。UI 要拿它提示用户。 */
+int ui_pages_pomodoro_min_range(void);
+int ui_pages_pomodoro_max_range(void);
 /** 时长是否被锁定（跑着 / 暂停中）—— 路由层用它决定要不要给提示。 */
 bool ui_pages_pomodoro_duration_locked(void);
 /**

@@ -812,6 +812,16 @@ static void ui_page_action(ui_page_t page)
                 int minutes = atoi(ui_pages_keyboard_text());
                 s_keyboard_from_pomodoro = false;
                 ui_pages_keyboard_leave();
+                /*
+                 * 输的值超出 5~60 会被夹到边界 —— **必须说明**。
+                 * 静默改掉的话，用户看到自己选的 1 分钟变成 5 分钟，
+                 * 只会以为设备算错了（这正是用户报的现象）。
+                 */
+                if (minutes > 0 && minutes < ui_pages_pomodoro_min_range()) {
+                    ui_toast("番茄钟最短 5 分钟");
+                } else if (minutes > ui_pages_pomodoro_max_range()) {
+                    ui_toast("番茄钟最长 60 分钟");
+                }
                 ui_pages_pomodoro_set_custom(minutes);
                 /* 回番茄钟时**不重置**时长（否则刚设的分钟数会丢） */
                 s_keyboard_return_to_pomodoro = true;

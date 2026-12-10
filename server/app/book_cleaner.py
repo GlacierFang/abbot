@@ -29,10 +29,16 @@ MAX_PDF_PAGES = 600
 
 # 常见中文章节标题：第一章 / 第1节 / 一、 / 1.1 / Chapter N
 _CHAPTER_PATTERNS = (
-    re.compile(r"^第[0-9一二三四五六七八九十百]+[章讲]\s*[^\n]{0,60}$"),
-    re.compile(r"^第[0-9一二三四五六七八九十百]+[节课]\s*[^\n]{0,60}$"),
+    # 「第 N 章」允许 **N 前后有空格** —— PDF 提取出来常是「第 11 章」
+    # （描边字折叠后空格留下），不允许空格就一个章节都识别不出来。
+    re.compile(r"^第\s*[0-9一二三四五六七八九十百]+\s*[章讲]\s*[^\n]{0,60}$"),
+    re.compile(r"^第\s*[0-9一二三四五六七八九十百]+\s*[节课]\s*[^\n]{0,60}$"),
     re.compile(r"^[一二三四五六七八九十百]+[、.．]\s*[^\n]{0,60}$"),
-    re.compile(r"^\d+(\.\d+)*[、.．]?\s*\S[^\n]{0,60}$"),
+    # 编号式章节：「1.1 标题」「1、标题」「1 标题」
+    #   必须带**分隔符**（点/顿号/空格）—— 否则纯数字行（页码残留、
+    #   正文里的「326」）会被 \d+ 回溯匹配成章节标题。
+    re.compile(r"^\d+(\.\d+)*[、.．]\s*\S[^\n]{0,60}$"),
+    re.compile(r"^\d+\s+\D[^\n]{0,60}$"),
     re.compile(r"^(Chapter|CHAPTER)\s+[0-9IVXLC]+[^\n]{0,60}$"),
 )
 
@@ -284,18 +290,116 @@ def _clean_docx(data: bytes) -> str:
     return "\n".join(blocks)
 
 
+# ---------- 描边字修复（PDF 标题党） ------------------------------
+#
+# 很多书 PDF 的**标题用描边字**画：一个字形被叠着画了两三遍，
+# 文本提取出来就是「小小小小小 王王王王王 子子子子子」。
+# 章节标题更是重灾区（「第第第第第第 11 章章章章章章」）。
+#
+# 判据（保守）：**整行**的非空白字符里，八成以上落在「长度≥2 的重复组」
+# 里，才认定它是描边字并折叠。实测一本 3441 行的书只命中 30 行，
+# 全是标题，正文零误伤 —— 正常句子不会整行都成对重复。
+_OUTLINE_DUP_RATIO = 0.8
+
+
+def _collapse_runs(text: str) -> str:
+    """把连续重复的同字符折叠成一个。
+
+    **数字不折叠** —— 「11」是两个字符，不是描边重绘。
+    折了会把「第 11 章」变成「第 1 章」（章节号全错）。
+    """
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        j = i + 1
+        while j < n and text[j] == text[i]:
+            j += 1
+        ch = text[i]
+        if ch.isdigit():
+            out.append(text[i:j])     # 数字原样保留
+        else:
+            out.append(ch)
+        i = j
+    return "".join(out)
+
+
+def _is_outlined_line(line: str) -> bool:
+    chars = [c for c in line if not c.isspace()]
+    if len(chars) < 4:
+        return False
+    i = 0
+    dup = 0
+    total = 0
+    while i < len(chars):
+        j = i + 1
+        while j < len(chars) and chars[j] == chars[i]:
+            j += 1
+        run = j - i
+        total += run
+        # 数字的「重复」不算描边重绘（「11」是编号，不是叠画）
+        if run >= 2 and not chars[i].isdigit():
+            dup += run
+        i = j
+    return total > 0 and (dup / total) >= _OUTLINE_DUP_RATIO
+
+
+# PDF 里常有一行「页眉标记」：形如 /G01/G02/G03 ——
+# 多半是书签/字体标记被文本提取器当成了文字（每页都来一行）。
+# 整行只有这种标记时直接删掉 —— 正文里不会有这种行。
+_PAGE_MARK_LINE = re.compile(r"^[\s]*(/G[0-9A-Fa-f]+)+[\s]*$")
+
+
+def _fix_outlined_text(text: str) -> str:
+    """修复描边字标题；顺带去掉**汉字之间**的伪空格。
+
+    伪空格：PDF 里中文字与字之间常带空格（「小 王 子」），
+    那是字距不是词间空格 —— 汉字两侧的空格删掉，
+    英文单词间的空格（「LE PETIT PRINCE」）保留。
+    """
+    out_lines = []
+    for line in text.split("\n"):
+        if _is_outlined_line(line):
+            line = _collapse_runs(line)
+        # PDF 里每行的缩进空格是排版产物，不是内容 —— 去掉
+        line = line.strip()
+        if line and _PAGE_MARK_LINE.match(line):
+            continue      # 页眉标记行，丢
+        out_lines.append(line)
+    text = "\n".join(out_lines)
+
+    # 汉字之间的伪空格（英文与数字两侧的空格不动）
+    def _cjk(ch: str) -> bool:
+        return "\u4e00" <= ch <= "\u9fff"
+
+    cleaned = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == " " and 0 < i < n - 1 and _cjk(text[i - 1]) and _cjk(text[i + 1]):
+            i += 1
+            continue
+        cleaned.append(ch)
+        i += 1
+    return "".join(cleaned)
+
+
 def clean_content(data: bytes, suffix: str) -> str:
     """按扩展名清洗，返回 UTF-8 纯文本（已归一化换行）。"""
     suffix = suffix.lower()
     if suffix == ".epub":
-        return _clean_epub(data)
-    if suffix == ".pdf":
-        return _clean_pdf(data)
-    if suffix == ".docx":
-        return _clean_docx(data)
-    if suffix in (".txt", ".md"):
-        return _clean_txt(data)
-    raise BookCleanError(f"暂不支持的格式：{suffix}")
+        text = _clean_epub(data)
+    elif suffix == ".pdf":
+        text = _clean_pdf(data)
+    elif suffix == ".docx":
+        text = _clean_docx(data)
+    elif suffix in (".txt", ".md"):
+        text = _clean_txt(data)
+    else:
+        raise BookCleanError(f"暂不支持的格式：{suffix}")
+    # 描边字标题修复（PDF/epub/docx 都会中招）—— 见 _fix_outlined_text
+    return _fix_outlined_text(text)
 
 
 def clean_book(

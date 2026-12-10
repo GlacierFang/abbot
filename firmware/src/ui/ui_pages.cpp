@@ -1710,7 +1710,22 @@ static void ui_build_pomodoro(lv_obj_t *content)
     ui_pages_grid_begin(PAGE_POMODORO, content, 3, 2);
     int i;
     for (i = 0; i < POMO_ITEM_COUNT; i++) {
-        ui_pages_grid_add(PAGE_POMODORO, items[i], NULL);
+        if (i == POMO_ITEM_CUSTOM) {
+            /*
+             * 「自定义」下面标出范围。
+             *
+             * 为什么必须标：时长范围是 5~60 分钟（pomo_state.h），
+             * 输了 1 分钟会被**静默**夹成 5 —— 用户看着自己选的值变成了 5，
+             * 只会以为设备算错了。先让人看见范围，再谈输多少。
+             */
+            lv_obj_t *range = NULL;
+            ui_pages_grid_add(PAGE_POMODORO, items[i], &range);
+            if (range != NULL) {
+                lv_label_set_text(range, "5~60");
+            }
+        } else {
+            ui_pages_grid_add(PAGE_POMODORO, items[i], NULL);
+        }
     }
     /* 格子整体下移，给大倒计时留位 */
     ui_pages_grid_set_origin(PAGE_POMODORO, 0, 110);
@@ -3574,6 +3589,16 @@ bool ui_pages_pomodoro_set_custom(int minutes)
 int ui_pages_pomodoro_minutes(void)
 {
     return s_focus_minutes;
+}
+
+int ui_pages_pomodoro_min_range(void)
+{
+    return POMO_MIN_MINUTES;
+}
+
+int ui_pages_pomodoro_max_range(void)
+{
+    return POMO_MAX_MINUTES;
 }
 
 /* 时长是否被锁定（跑着/暂停中）—— 路由层用它决定要不要提示。 */
