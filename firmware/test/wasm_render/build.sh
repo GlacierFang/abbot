@@ -98,6 +98,7 @@ echo "=== 2/4 编译固件 UI 源码（同一份 src/ui/*.cpp）==="
 UI_SRCS=(
     src/ui/ui_pages.cpp
     src/ui/ui_router.cpp
+    src/ui/ui_voice_chat.cpp
     src/ui/ui_display_port.cpp
     src/ui/ui_data.c
     src/ui/card_progress.c

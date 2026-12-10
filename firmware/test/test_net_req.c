@@ -193,15 +193,41 @@ static void test_voice_plain(void)
 
     const uint8_t pcm[] = { 0x0A, 0x0B, 0x0C };
     int need = nr_build_voice_plain(&prof, "READER", "m7_geo", "card_03",
-                                    pcm, sizeof pcm, "2026-11-25T09:00:00", NULL, 0);
+                                    pcm, sizeof pcm, "2026-11-25T09:00:00",
+                                    NULL, NULL, 0);
     char *buf = (char *)malloc((size_t)need);
     if (buf == NULL) {
         CHECK(0, "分配缓冲区");
         return;
     }
     nr_build_voice_plain(&prof, "READER", "m7_geo", "card_03",
-                         pcm, sizeof pcm, "2026-11-25T09:00:00", buf, (size_t)need);
+                         pcm, sizeof pcm, "2026-11-25T09:00:00",
+                         NULL, buf, (size_t)need);
     printf("    明文: %s\n", buf);
+
+    /* 多轮上下文：设备端攒的历史要随请求发给服务端。
+       带 history 的请求体必须多出 history 字段（服务端据此注入 prompt）。 */
+    {
+        const char *hist = "学生：鸡兔同笼怎么算？\n小虾：设鸡有 x 只、兔有 y 只\n";
+        int hneed = nr_build_voice_plain(&prof, "VOICE", "m7_geo", "",
+                                         pcm, sizeof pcm, "2026-11-25T09:00:00",
+                                         hist, NULL, 0);
+        char *hbuf = (char *)malloc((size_t)hneed);
+        CHECK(hbuf != NULL, "分配历史请求缓冲区");
+        if (hbuf != NULL) {
+            nr_build_voice_plain(&prof, "VOICE", "m7_geo", "",
+                                 pcm, sizeof pcm, "2026-11-25T09:00:00",
+                                 hist, hbuf, (size_t)hneed);
+            char hval[128];
+            CHECK(nr_json_get_string(hbuf, strlen(hbuf), "history", hval, sizeof hval) > 0,
+                  "history 字段可取");
+            CHECK(strstr(hval, "鸡兔同笼") != NULL, "history 带上一轮问句");
+            /* 不带历史时不该有 history 字段（省带宽，也不给服务端添乱） */
+            CHECK(nr_json_get_string(buf, strlen(buf), "history", hval, sizeof hval) <= 0,
+                  "无历史时不带 history 字段");
+            free(hbuf);
+        }
+    }
 
     char val[64];
     CHECK(nr_json_get_string(buf, strlen(buf), "context_page", val, sizeof val) > 0,
@@ -228,11 +254,13 @@ static void test_voice_plain(void)
      */
     {
         int need2 = nr_build_voice_plain(&prof, "CARD", "zb_m7_math", "c001",
-                                         pcm, sizeof pcm, "2026-11-25T09:00:00", NULL, 0);
+                                         pcm, sizeof pcm, "2026-11-25T09:00:00",
+                                         NULL, NULL, 0);
         char *buf2 = (char *)malloc((size_t)need2);
         if (buf2 != NULL) {
             nr_build_voice_plain(&prof, "CARD", "zb_m7_math", "c001",
-                                 pcm, sizeof pcm, "2026-11-25T09:00:00", buf2, (size_t)need2);
+                                 pcm, sizeof pcm, "2026-11-25T09:00:00",
+                                 NULL, buf2, (size_t)need2);
             const char *body = NULL;
             size_t body_len = 0;
             CHECK(nr_json_get_object(buf2, strlen(buf2), "context", &body, &body_len) == 0,
