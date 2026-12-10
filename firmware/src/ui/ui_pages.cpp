@@ -2966,18 +2966,34 @@ static void ui_build_voice(lv_obj_t *content)
     lv_obj_t *title = ui_make_title(content, "语音问答");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
 
-    lv_obj_t *l1 = ui_make_label(content, "按住中心键说话，松开发送", false);
+    /*
+     * 三行说明必须和**实际交互**一致（2026-12-10 更正）：
+     *   实际是**短按式** —— 短按开始录，再短按一次结束并发送（浮层就写着「短按结束」）。
+     *   原来这里写「按住中心键说话，松开发送」（旧的按住说话说法），和实现对不上；
+     *   又写「问完会在这里出答案」，可答案其实出在**解题步骤页**（问完就跳走了）。
+     *
+     * 还要说清「用摇杆」—— 这台设备**没有触摸**（无 lv_indev 指针输入），
+     * 屏幕上的绿框按不动，只是个视觉锚点；不点明「用摇杆」，孩子会去按那个框。
+     */
+    lv_obj_t *l1 = ui_make_label(content, "用摇杆中心键开始说话", false);
     ui_center_label(l1);
     lv_obj_align(l1, LV_ALIGN_TOP_MID, 0, 64);
 
-    lv_obj_t *l2 = ui_make_label(content, "问完会在这里出答案", false);
+    lv_obj_t *l2 = ui_make_label(content, "说完再按一次中心键结束", false);
     ui_center_label(l2);
     lv_obj_set_style_text_color(l2, UI_C_SUBTEXT, 0);
     lv_obj_align(l2, LV_ALIGN_TOP_MID, 0, 88);
 
-    /* 「开始说话」按钮（短按进入录音）——
+    lv_obj_t *l3 = ui_make_label(content, "答案会显示在解题步骤页", false);
+    ui_center_label(l3);
+    lv_obj_set_style_text_color(l3, UI_C_SUBTEXT, 0);
+    lv_obj_align(l3, LV_ALIGN_TOP_MID, 0, 112);
+
+    /* 「开始说话」提示块（**不是可点的按钮**）——
+       这台设备没有触摸输入，屏幕上的东西按不动；它只作视觉锚点，
+       真正的作用是「短按摇杆中心键」（见上面三行说明）。
        固定宽度 160 居中，不要用 ui_center_label（那会把标签撑满 304px，
-       背景色铺成一条横杠，不像按钮）。 */
+       背景色铺成一条横杠，不像提示块）。 */
     lv_obj_t *btn = ui_make_label(content, "开始说话", false);
     lv_obj_set_width(btn, 160);
     lv_obj_set_style_text_align(btn, LV_TEXT_ALIGN_CENTER, 0);
