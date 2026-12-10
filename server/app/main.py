@@ -286,11 +286,15 @@ async def api_bootstrap(req: Request):
             continue
         for fname in storage.list_pack_files(pid):
             pending_packs.append({"pack_id": pid, "rel_path": f"packs/{pid}/{fname}"})
-    pending_books = [
-        {"book_id": bid, "rel_path": f"books/{bid}/{bid}.txt"}
-        for bid in storage.list_book_ids()
-        if bid not in local_books
-    ]
+    # 电子书：**正文 .txt 与配套目录 .toc 一起下发**。
+    #   固件书架按同名 .toc 重建章节（doc/07 §2.2）——
+    #   只给 .txt 的话，书能列出来，章节全是空的。
+    pending_books = []
+    for bid in storage.list_book_ids():
+        if bid in local_books:
+            continue
+        for fname in storage.list_book_files(bid):
+            pending_books.append({"book_id": bid, "rel_path": f"books/{bid}/{fname}"})
     for item in pending_packs:
         item["token"] = security.issue_token(device_id, item["rel_path"], secret)
     for item in pending_books:

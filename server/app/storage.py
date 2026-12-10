@@ -242,6 +242,20 @@ class Storage:
         """已入库的电子书 id（目录名，升序）。"""
         return self._list_child_dirs(self.books_dir)
 
+    def list_book_files(self, book_id: str) -> List[str]:
+        """某本书的全部文件名（排序）。
+
+        正文 .txt **和配套目录 .toc 都要下发** —— 固件书架靠同名 .toc
+        重建章节（doc/07 §2.2），只给 .txt 的话书能列出来、章节是空的。
+        """
+        d = self.books_dir / book_id
+        try:
+            if not d.is_dir():
+                return []
+            return sorted(p.name for p in d.iterdir() if p.is_file())
+        except OSError:
+            return []
+
     @staticmethod
     def _list_child_dirs(base: Path) -> List[str]:
         try:

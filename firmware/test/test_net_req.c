@@ -720,6 +720,15 @@ static void test_pending_assets(void)
     CHECK(strcmp(dev, "/subjects/m7_geo/cards.enc") == 0, "学科包映射到 /subjects");
     CHECK(nr_map_rel_path("books/xw.txt", dev, sizeof(dev)) == 0, "电子书路径映射成功");
     CHECK(strcmp(dev, "/books/xw.txt") == 0, "电子书映射到 /books");
+    /* 服务端按 book_id 分目录存 -> 设备端必须压平，否则真机书架是空的 */
+    CHECK(nr_map_rel_path("books/小王子/小王子.txt", dev, sizeof(dev)) == 0,
+          "子目录结构的电子书路径映射成功");
+    CHECK(strcmp(dev, "/books/小王子.txt") == 0,
+          "子目录结构压平到 /books/<书名>.txt");
+    CHECK(nr_map_rel_path("books/小王子/小王子.toc", dev, sizeof(dev)) == 0,
+          "配套 .toc 路径映射成功");
+    CHECK(strcmp(dev, "/books/小王子.toc") == 0,
+          "配套 .toc 压平到 /books/<书名>.toc");
     CHECK(nr_map_rel_path("schedules/latest.json", dev, sizeof(dev)) == 0, "课表路径映射成功");
     CHECK(strcmp(dev, "/config/schedule.json") == 0, "课表映射到 /config/schedule.json");
     CHECK(nr_map_rel_path("unknown/x.bin", dev, sizeof(dev)) == -1, "未知前缀映射失败");

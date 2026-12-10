@@ -772,7 +772,19 @@ int nr_map_rel_path(const char *rel_path, char *out, size_t out_cap)
         return 0;
     }
     if (strncmp(rel_path, "books/", 6) == 0) {
-        snprintf(out, out_cap, "/books/%s", rel_path + 6);
+        /*
+         * 设备端书架是**平铺**的：/books/<书名>.txt + /books/<书名>.toc
+         * （doc/04 §2.1；固件 hal_storage_list_files 用 openNextFile，
+         *   **只列文件不列目录** —— 书放在子目录里，真机根本列不出来）。
+         *
+         * 服务端按 book_id 分目录存（books/<book_id>/<文件名>，doc/05 §5.2），
+         * 这里取文件名**压平**，两端才对得上：
+         *   books/小王子/小王子.txt -> /books/小王子.txt
+         *   books/小王子/小王子.toc -> /books/小王子.toc
+         */
+        const char *name = strrchr(rel_path + 6, '/');
+        name = (name != NULL) ? name + 1 : rel_path + 6;
+        snprintf(out, out_cap, "/books/%s", name);
         return 0;
     }
     if (strcmp(rel_path, "schedules/latest.json") == 0) {

@@ -485,6 +485,73 @@ static void download_pending_packs(const char *reply, size_t len)
     }
 }
 
+/* ------------------------------------------------------------------ 电子书下载 */
+/*
+ * 心跳应答里的 pending_books → 真下载 → 存 TF 卡 → 固件书架页就能列出这本书。
+ *
+ * 以前模拟器只实现了 pending_packs（学科包），电子书这条路是空的 ——
+ * 于是面板「真机画面」那屏的模拟设备永远显示「还没有下载内容」，
+ * 真机却能下到书，看着像固件 bug，其实是模拟器缺功能。
+ *
+ * .txt（正文）与 .toc（章节目录）都要下：固件靠同名 .toc 重建章节。
+ */
+static void download_pending_books(const char *reply, size_t len)
+{
+    nr_pending_t pend[16];
+    int count = 0;
+    int prc = nr_parse_pending(reply, len, "pending_books", "book_id", pend, 16, &count);
+    fprintf(stderr, "[net] pending_books 解析 rc=%d count=%d\n", prc, count);
+    if (prc != 0 || count <= 0) {
+        return;
+    }
+    char base[128];
+    snprintf(base, sizeof(base), "http://%s:%d", s_host, s_port);
+    for (int i = 0; i < count; i++) {
+        char dev_path[160];
+        if (nr_map_rel_path(pend[i].rel_path, dev_path, sizeof(dev_path)) != 0) { continue; }
+        char url[512];
+        if (nr_build_download_url(base, pend[i].token, url, sizeof(url)) <= 0) { continue; }
+        static char buf[4 << 20];   /* 一本书正文最大 4MB，够用 */
+        size_t buf_len = 0;
+        if (!http_get(url, buf, sizeof(buf), &buf_len)) {
+            fprintf(stderr, "[net] 电子书下载失败：%s\n", pend[i].rel_path);
+            continue;
+        }
+        nr_http_response_t resp;
+        memset(&resp, 0, sizeof(resp));
+        if (nr_parse_http_response(buf, buf_len, &resp) != 0) { continue; }
+        /* 落盘：模拟 TF 卡就是磁盘上的目录 —— 建目录 + 写文件 */
+        {
+            const char *root = getenv("ABBOT_SIM_STORAGE");
+            if (root == NULL || root[0] == '\0') {
+                root = "/mnt/openclaw/.openclaw/workspace/abbot/server/storage/sim";
+            }
+            char full[512];
+            snprintf(full, sizeof(full), "%s%s", root, dev_path);
+            for (char *q = full + 1; *q; q++) {
+                if (*q == '/') {
+                    *q = '\0';
+                    mkdir(full, 0755);
+                    *q = '/';
+                }
+            }
+            FILE *f = fopen(full, "wb");
+            if (f == NULL) {
+                fprintf(stderr, "[net] 电子书落盘失败（打不开）：%s\n", full);
+                continue;
+            }
+            size_t wrote = fwrite(resp.body, 1, resp.body_len, f);
+            fclose(f);
+            if (wrote != resp.body_len) {
+                fprintf(stderr, "[net] 电子书落盘不完整：%s\n", full);
+                continue;
+            }
+        }
+        fprintf(stderr, "[net] 电子书已下载：%s -> %s（%zu 字节）\n",
+                pend[i].rel_path, dev_path, resp.body_len);
+    }
+}
+
 /* ------------------------------------------------------------------ 对外接口 */
 extern "C" void host_net_ota_status(ota_status_t *out)
 {
@@ -560,6 +627,7 @@ static void host_net_worker(net_request_t req)
         }
         fprintf(stderr, "[net] 心跳应答：biz=%d len=%zu\n", biz, strlen(reply));
         download_pending_packs(reply, strlen(reply));
+        download_pending_books(reply, strlen(reply));
         break;
     }
 

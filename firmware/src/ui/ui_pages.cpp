@@ -636,7 +636,8 @@ static char s_book_names[UI_MAX_BOOKS][UI_DATA_MAX_NAME];
 static uint32_t s_book_sizes[UI_MAX_BOOKS];
 static int s_book_count = 0;
 static int s_book_cursor = 0;
-static lv_obj_t *s_book_labels[UI_MAX_BOOKS];
+static lv_obj_t *s_book_labels[UI_MAX_BOOKS];   /* 左侧：书名（带光标标记） */
+static lv_obj_t *s_book_subs[UI_MAX_BOOKS];     /* 右侧：「未读」/ 百分比 */
 
 static char s_reader_path[UI_DATA_MAX_PATH];
 static uint32_t s_reader_offset = 0;
@@ -986,8 +987,14 @@ lv_obj_t *ui_pages_make_label(lv_obj_t *parent, const char *text, bool title)
 }
 
 /* 列表项: 文案 + 右侧副文案, 返回可点击的整行对象 */
-static lv_obj_t *ui_make_list_item_ex(lv_obj_t *parent, const char *text, const char *sub,
-                                      lv_obj_t **out_sub)
+/*
+ * 列表项：左侧主文本 + 右侧副文本（如「未读」）。
+ *
+ * out_main = 左侧书名标签；out_sub = 右侧副标签。
+ * 两个都要拿到的页面（书架页）用这个；只要副标签的页面用下面的 ex。
+ */
+static lv_obj_t *ui_make_list_item_ex2(lv_obj_t *parent, const char *text, const char *sub,
+                                       lv_obj_t **out_main, lv_obj_t **out_sub)
 {
     lv_obj_t *row = lv_obj_create(parent);
     lv_obj_set_size(row, 280, 34);
@@ -1022,6 +1029,9 @@ static lv_obj_t *ui_make_list_item_ex(lv_obj_t *parent, const char *text, const 
         }
     }
 
+    if (out_main != NULL) {
+        *out_main = label;
+    }
     if (sub != NULL) {
         lv_obj_t *right = lv_label_create(row);
         lv_label_set_text(right, sub);
@@ -1032,6 +1042,12 @@ static lv_obj_t *ui_make_list_item_ex(lv_obj_t *parent, const char *text, const 
         }
     }
     return row;
+}
+
+static lv_obj_t *ui_make_list_item_ex(lv_obj_t *parent, const char *text, const char *sub,
+                                      lv_obj_t **out_sub)
+{
+    return ui_make_list_item_ex2(parent, text, sub, NULL, out_sub);
 }
 
 static lv_obj_t *ui_make_list_item(lv_obj_t *parent, const char *text, const char *sub)
@@ -3961,9 +3977,16 @@ static void ui_bookshelf_render_cursor(void)
         if (s_book_labels[i] == NULL) {
             continue;
         }
+        /* 显示名去掉 .txt 后缀（文件名本体要带后缀，正文路径靠它） */
+        char shown[UI_DATA_MAX_NAME + 1];
+        size_t dn = strlen(s_book_names[i]);
+        if (dn > 4 && strcmp(s_book_names[i] + dn - 4, ".txt") == 0) {
+            dn -= 4;
+        }
+        memcpy(shown, s_book_names[i], dn);
+        shown[dn] = '\0';
         char buf[UI_DATA_MAX_NAME + 4];
-        snprintf(buf, sizeof(buf), "%s%s", (i == s_book_cursor) ? "> " : "  ",
-                 s_book_names[i]);
+        snprintf(buf, sizeof(buf), "%s%s", (i == s_book_cursor) ? "> " : "  ", shown);
         lv_label_set_text(s_book_labels[i], buf);
     }
 }
@@ -3978,6 +4001,7 @@ void ui_pages_refresh_bookshelf(void)
     s_book_count = 0;
     s_book_cursor = 0;
     memset(s_book_labels, 0, sizeof(s_book_labels));
+    memset(s_book_subs, 0, sizeof(s_book_subs));
 
     lv_obj_t *title = ui_make_title(content, "我的书架");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
@@ -4029,8 +4053,9 @@ void ui_pages_refresh_bookshelf(void)
         } else {
             snprintf(sub, sizeof(sub), "未读");
         }
-        lv_obj_t *row = ui_make_list_item_ex(content, "  ", sub,
-                                             &s_book_labels[s_book_count]);
+        lv_obj_t *row = ui_make_list_item_ex2(content, "  ", sub,
+                                              &s_book_labels[s_book_count],
+                                              &s_book_subs[s_book_count]);
         lv_obj_align(row, LV_ALIGN_TOP_LEFT, 0, 44 + s_book_count * 40);
         /* F7-3：书名也用阅读字库（书名可能是生僻字） */
         ui_use_reading_font(s_book_labels[s_book_count]);
