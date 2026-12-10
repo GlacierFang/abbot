@@ -238,6 +238,93 @@ int ui_data_delete_dir(const char *path)
     return ui_data_call(12 /* STORAGE_OP_DELETE_DIR */, path, 0, 0, NULL, &io);
 }
 
+/* ============================================================
+ * 段落首行缩进（中文排版：首行缩进两字）
+ * ============================================================
+ *
+ * 为什么在**排版之后**做，而不是在折行时就把缩进算进去：
+ *   - 页网格（每 14 行一页的边界）由 ui_scan_chunk 与 ui_data_layout_page
+ *     两套实现共同决定，两者必须逐字一致，否则「上一页」会跳错位。
+ *     缩进只增加**输出**的字节，不改变折行位置 → 页网格完全不受影响。
+ *   - 缩进后的最宽行 = 38 半角单位（228px）+ 缩进 24px = 252px，
+ *     标签宽 280px —— 放得下，不会被 LVGL 二次折行。
+ */
+
+int ui_data_apply_para_indent(char *text, uint32_t len, uint32_t cap,
+                              const char *indent, int first_is_para)
+{
+    if (text == NULL || indent == NULL || indent[0] == '\0') {
+        return (int)len;
+    }
+    uint32_t ind_len = (uint32_t)strlen(indent);
+    uint32_t src = 0;
+    uint32_t dst = 0;
+    int prev_empty = 0;   /* 上一行是空行？ */
+    int first = 1;
+
+    while (src <= len) {
+        uint32_t eol = src;
+        while (eol < len && text[eol] != '\n') {
+            eol++;
+        }
+        uint32_t line_len = eol - src;
+        int is_empty = (line_len == 0);
+        /* 段落首行 = 非空行，且（页内：上一行是空行 / 页首：调用方说它是） */
+        int is_para = !is_empty && ((first && first_is_para) || prev_empty);
+
+        /* 先把本行内容挪到「缩进之后」的位置，再写缩进 ——
+           顺序反了会把正要复制的内容盖掉（dst==src 时尤其明显）。 */
+        uint32_t target = dst + ((is_para && dst + ind_len + line_len + 1 <= cap) ? ind_len : 0);
+        if (target + line_len + 1 > cap) {
+            break;   /* 缓冲不够 —— 截断，绝不越界 */
+        }
+        if (target != src) {
+            memmove(text + target, text + src, line_len);
+        }
+        if (target != dst) {
+            memcpy(text + dst, indent, ind_len);
+        }
+        dst = target + line_len;
+        if (eol < len) {
+            text[dst++] = '\n';
+        }
+        src = eol + 1;
+        first = 0;
+        prev_empty = is_empty;
+        if (eol >= len) {
+            break;
+        }
+    }
+    if (dst < cap) {
+        text[dst] = '\0';
+    }
+    return (int)dst;
+}
+
+int ui_data_is_para_start(const char *path, uint32_t offset)
+{
+    if (path == NULL) {
+        return 0;
+    }
+    if (offset == 0) {
+        return 1;   /* 文件第一行 */
+    }
+    /* 回查最多两个字节：上一行以 '\n' 结束，且它自己是空行 → 是段落首行 */
+    uint32_t back = (offset >= 2) ? 2u : 1u;
+    uint8_t pre[2] = { 0, 0 };
+    uint32_t got = 0;
+    if (ui_data_read_range(path, offset - back, pre, back, &got) < 0 || got == 0) {
+        return 0;
+    }
+    if (pre[back - 1] != '\n') {
+        return 0;   /* 上一行没以换行收尾 —— 不是行首（理论上不会发生） */
+    }
+    if (back == 1) {
+        return 1;   /* 文件第一行是空行 */
+    }
+    return (pre[0] == '\n') ? 1 : 0;
+}
+
 int ui_data_dir_usage(const char *dir, uint64_t *out_bytes)
 {
     if (dir == NULL || out_bytes == NULL) {
@@ -423,8 +510,67 @@ static uint32_t ui_data_char_step(const uint8_t *buf, uint32_t len, uint32_t pos
     return n;
 }
 
-int ui_data_layout_page(const uint8_t *buf, uint32_t len, uint32_t *out_consumed,
-                         int *out_lines, char *out_text, uint32_t out_cap)
+/* ============================================================
+ * 段落首行缩进（中文排版：首行缩进两字）
+ * ============================================================
+ *
+ * 缩进在**排版时**加进输出（不是排完再原地插 —— 原地插会覆盖
+ * 还没复制的后续行，源缓冲与输出缓冲分开就没这个问题）。
+ *
+ * 折行规则**一点没改**：缩进不占行宽预算。
+ *   - 页网格（每 14 行一页）由 ui_scan_chunk 与本页排版共同决定，
+ *     两者必须逐字一致 —— 改了折行就要同步改扫描，漏一处就跳页。
+ *   - 缩进后的最宽行 = 38 半角单位（228px）+ 24px = 252px < 标签宽 280px，
+ *     放得下，LVGL 不会二次折行。
+ */
+
+/* 缩进串（由 UI 层按字体宽度设好；空串 = 不缩进）。 */
+static char s_para_indent[UI_DATA_INDENT_MAX];
+
+/* 「不缩进」的源行起点（绝对字节偏移）—— 章节标题等标题行。 */
+#define UI_DATA_NO_INDENT_MAX 64
+static uint32_t s_no_indent[UI_DATA_NO_INDENT_MAX];
+static int s_no_indent_count = 0;
+
+void ui_data_set_para_indent(const char *indent)
+{
+    if (indent == NULL) {
+        s_para_indent[0] = '\0';
+        return;
+    }
+    snprintf(s_para_indent, sizeof(s_para_indent), "%s", indent);
+}
+
+void ui_data_set_no_indent_offsets(const uint32_t *offsets, int count)
+{
+    s_no_indent_count = 0;
+    if (offsets == NULL || count <= 0) {
+        return;
+    }
+    if (count > UI_DATA_NO_INDENT_MAX) {
+        count = UI_DATA_NO_INDENT_MAX;
+    }
+    for (int i = 0; i < count; i++) {
+        s_no_indent[s_no_indent_count++] = offsets[i];
+    }
+}
+
+/** 这个绝对偏移是不是标题行（不缩进）？ */
+static int ui_data_is_no_indent(uint32_t abs_off)
+{
+    for (int i = 0; i < s_no_indent_count; i++) {
+        if (s_no_indent[i] == abs_off) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ui_data_layout_page_ex(const uint8_t *buf, uint32_t len,
+                                   uint32_t *out_consumed, int *out_lines,
+                                   char *out_text, uint32_t out_cap,
+                                   int first_is_para, int *out_next_is_para,
+                                   uint32_t base_offset)
 {
     if (buf == NULL || out_text == NULL || out_cap == 0) {
         return UI_DATA_ERR_INVALID;
@@ -433,8 +579,27 @@ int ui_data_layout_page(const uint8_t *buf, uint32_t len, uint32_t *out_consumed
     uint32_t pos = 0;
     uint32_t out_pos = 0;
     int lines = 0;
+    uint32_t ind_len = (uint32_t)strlen(s_para_indent);
+    int at_src_line_start = 1;   /* 当前显示行是不是一个**新源行**的开头 */
+    int prev_src_empty = 0;      /* 上一条源行是空行？ */
+    int is_para_line = 0;        /* 当前显示行要不要缩进 */
 
     while (pos < len && lines < UI_DATA_PAGE_LINES) {
+        /* —— 判断这一行要不要缩进（只在**源行**开头判，续行不缩进） —— */
+        if (at_src_line_start) {
+            if (pos < len && buf[pos] == '\n') {
+                is_para_line = 0;          /* 空行 —— 不缩进 */
+            } else if (ui_data_is_no_indent(base_offset + pos)) {
+                is_para_line = 0;          /* 章节标题 —— 顶格，不缩进 */
+            } else if (lines == 0) {
+                is_para_line = first_is_para ? 1 : 0;
+            } else {
+                is_para_line = prev_src_empty ? 1 : 0;
+            }
+        } else {
+            is_para_line = 0;              /* 源行的续行 */
+        }
+
         uint32_t line_width = 0;
         uint32_t line_start = pos;
         bool forced_break = false;
@@ -454,10 +619,15 @@ int ui_data_layout_page(const uint8_t *buf, uint32_t len, uint32_t *out_consumed
             pos += n;
         }
 
-        /* 把这一行写进输出缓冲 */
+        /* 把这一行写进输出缓冲（段落首行先写缩进） */
         uint32_t line_len = pos - line_start;
-        if (out_pos + line_len + 2 > out_cap) {
+        uint32_t ind = (is_para_line && ind_len > 0) ? ind_len : 0;
+        if (out_pos + ind + line_len + 2 > out_cap) {
             break;
+        }
+        if (ind > 0) {
+            memcpy(out_text + out_pos, s_para_indent, ind);
+            out_pos += ind;
         }
         memcpy(out_text + out_pos, buf + line_start, line_len);
         out_pos += line_len;
@@ -466,6 +636,11 @@ int ui_data_layout_page(const uint8_t *buf, uint32_t len, uint32_t *out_consumed
 
         if (forced_break) {
             pos++; /* 吃掉换行符 */
+            /* 这条源行结束了：它是不是空行？ */
+            prev_src_empty = (line_len == 0) ? 1 : 0;
+            at_src_line_start = 1;
+        } else {
+            at_src_line_start = 0;   /* 源行被折成了下一条显示行 */
         }
         if (pos == line_start) {
             /* 一个字符都放不下（行宽为 0 的极端情况）：强制前进一字节，避免死循环 */
@@ -480,7 +655,19 @@ int ui_data_layout_page(const uint8_t *buf, uint32_t len, uint32_t *out_consumed
     if (out_lines != NULL) {
         *out_lines = lines;
     }
+    if (out_next_is_para != NULL) {
+        /* 下一条源行是不是段落首行 = 上一条源行是不是空行 */
+        *out_next_is_para = prev_src_empty;
+    }
     return UI_DATA_OK;
+}
+
+int ui_data_layout_page(const uint8_t *buf, uint32_t len, uint32_t *out_consumed,
+                         int *out_lines, char *out_text, uint32_t out_cap)
+{
+    int next_is_para = 0;
+    return ui_data_layout_page_ex(buf, len, out_consumed, out_lines, out_text, out_cap,
+                                   0, &next_is_para, 0);
 }
 
 /* ============================================================
@@ -636,7 +823,11 @@ int ui_data_load_page(const char *path, uint32_t offset, uint32_t *out_consumed,
         out_text[0] = '\0';
         return UI_DATA_OK;
     }
-    return ui_data_layout_page(buf, got, out_consumed, out_lines, out_text, out_cap);
+    /* 页首那行的上一行在页外 —— 回查文件前两个字节才知道它是不是段落首行。 */
+    int first_is_para = ui_data_is_para_start(path, offset);
+    int next_is_para = 0;
+    return ui_data_layout_page_ex(buf, got, out_consumed, out_lines, out_text, out_cap,
+                                   first_is_para, &next_is_para, offset);
 }
 
 int ui_data_prev_page_offset(const char *path, uint32_t offset, uint32_t *out_start)

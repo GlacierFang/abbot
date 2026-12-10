@@ -115,6 +115,34 @@ int ui_data_list_files(const char *dir, ui_data_file_t *out, uint32_t max_count,
 int ui_data_delete_file(const char *path);
 /** 递归删除 TF 卡上的一个**目录**（连里面所有文件）—— 删学科包用。 */
 int ui_data_delete_dir(const char *path);
+
+/* 段落首行缩进串最长（若干个半角空格） */
+#define UI_DATA_INDENT_MAX 16
+/**
+ * 设置正文**段落首行缩进**（中文排版：首行缩进两字）。
+ *
+ * 判据是**上一行是空行** —— 清洗后的正文里空行正好落在段落之间，
+ * 于是「空行之后的第一个非空行」就是段落首行（章节标题也算，
+ * 它同样是独立成段的一行）。
+ *
+ * 缩进串由 UI 层按**字体宽度**算好再传进来（阅读字库里没有全角空格
+ * U+3000，只能用半角空格凑：9 个 ≈ 24px = 2 个全角字）。
+ * 传 NULL 或空串 = 不缩进。
+ */
+void ui_data_set_para_indent(const char *indent);
+/**
+ * 设置「**不缩进**」的源行起点（绝对字节偏移）—— 章节标题等标题行。
+ *
+ * 标题行在正文里也是「空行之后的第一行」，按段落规则会被缩进，
+ * 但中文排版里标题是**顶格**的（不缩进）。
+ * 偏移来自 .toc 的章节条目（它指向标题文字的起始字节），由阅读页喂进来。
+ */
+void ui_data_set_no_indent_offsets(const uint32_t *offsets, int count);
+/**
+ * 文件偏移 `offset` 处（必须是行首）是不是段落首行。
+ * 回查前面最多两个字节：上一行是空行 → 是。
+ */
+int ui_data_is_para_start(const char *path, uint32_t offset);
 /** 目录占用字节数。 */
 int ui_data_dir_usage(const char *dir, uint64_t *out_bytes);
 /** 原子写文本（.tmp → flush → 校验长度 → .bak → 重命名，doc/04 §2.3）。 */

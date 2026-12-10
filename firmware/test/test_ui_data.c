@@ -697,6 +697,136 @@ static void test_weather_cache(void)
     CHECK(ui_data_weather_cache_get(NULL, 10, &len) == UI_DATA_ERR_INVALID, "NULL 缓冲应被拒");
 }
 
+/* ---------- 段落首行缩进（中文排版） ---------- */
+
+static void test_para_indent(void)
+{
+    /* 缩进串 = 9 个半角空格（阅读字库里没有全角空格 U+3000） */
+    static const char *IND = "         ";
+    char out[512];
+    uint32_t consumed = 0;
+    int lines = 0;
+
+    /* ① 空行之后的非空行 = 段落首行 → 加缩进；空行本身不加 */
+    {
+        const char *body = "\n第一段\n\n第二段\n";
+        ui_data_set_para_indent(IND);
+        CHECK(ui_data_layout_page((const uint8_t *)body, (uint32_t)strlen(body),
+                                   &consumed, &lines, out, sizeof(out)) == UI_DATA_OK,
+              "排版应成功");
+        CHECK(strncmp(out, "\n         第一段\n", 16) == 0,
+              "空行之后的行应缩进，实际 [%s]", out);
+        CHECK(strstr(out, "\n\n         第二段") != NULL,
+              "第二段首行应缩进，实际 [%s]", out);
+        /* 空行不能被缩进（否则段落之间会多出一行空白） */
+        CHECK(strstr(out, "         \n") == NULL,
+              "空行不应被缩进，实际 [%s]", out);
+    }
+
+    /* ② 源行的续行不缩进（只有段首那一条缩进） */
+    {
+        /* 一条很长的源行会被折成两条显示行 —— 只有第一条缩进 */
+        char body[256];
+        int n = snprintf(body, sizeof(body), "\n");
+        for (int i = 0; i < 40; i++) {
+            n += snprintf(body + n, sizeof(body) - (size_t)n, "字");
+        }
+        snprintf(body + n, sizeof(body) - (size_t)n, "\n");
+        ui_data_set_para_indent(IND);
+        CHECK(ui_data_layout_page((const uint8_t *)body, (uint32_t)strlen(body),
+                                   &consumed, &lines, out, sizeof(out)) == UI_DATA_OK,
+              "长行排版应成功");
+        CHECK(lines >= 2, "长行应折成多行，实际 %d", lines);
+        CHECK(strncmp(out, "\n         字字字", 16) == 0,
+              "段首行应缩进，实际 [%s]", out);
+        CHECK(strstr(out, "\n字字字") != NULL,
+              "续行不应缩进，实际 [%s]", out);
+    }
+
+    /* ③ 缩进串为空 = 不缩进（行为不变） */
+    {
+        const char *body = "\n某段\n";
+        ui_data_set_para_indent("");
+        CHECK(ui_data_layout_page((const uint8_t *)body, (uint32_t)strlen(body),
+                                   &consumed, &lines, out, sizeof(out)) == UI_DATA_OK,
+              "排版应成功");
+        CHECK(strcmp(out, "\n某段\n") == 0, "空缩进串不应改变文本，实际 [%s]", out);
+    }
+
+    /* ④ 缩进**不占行宽预算** —— 折行位置与不缩进时完全一致
+       （页网格由折行位置决定，两套实现必须一致） */
+    {
+        const char *body = "\n0123456789012345678901234567890123456789\n";
+        uint32_t c1 = 0, c2 = 0;
+        int l1 = 0, l2 = 0;
+        char o2[512];
+        ui_data_set_para_indent(IND);
+        (void)ui_data_layout_page((const uint8_t *)body, (uint32_t)strlen(body),
+                                   &c1, &l1, out, sizeof(out));
+        ui_data_set_para_indent("");
+        (void)ui_data_layout_page((const uint8_t *)body, (uint32_t)strlen(body),
+                                   &c2, &l2, o2, sizeof(o2));
+        CHECK(c1 == c2, "缩进不应改变消耗字节数（%u vs %u）",
+              (unsigned)c1, (unsigned)c2);
+        CHECK(l1 == l2, "缩进不应改变行数（%d vs %d）", l1, l2);
+    }
+
+    ui_data_set_para_indent(NULL);
+}
+
+/* ---------- 标题行顶格（章节标题不缩进） ---------- */
+
+static void test_no_indent_offsets(void)
+{
+    char out[512];
+    uint32_t consumed = 0;
+    int lines = 0;
+    /* 正文：\n第 11 章\n\n正文开始\n  —— 第 11 章 从偏移 1 开始 */
+    const char *body = "\n第 11 章\n\n正文开始\n";
+    uint32_t title_off = 1;   /* "第" 的起始字节 */
+
+    /* ① 不设例外 → 标题也按段落规则缩进 */
+    ui_data_set_para_indent("         ");
+    ui_data_set_no_indent_offsets(NULL, 0);
+    CHECK(ui_data_layout_page((const uint8_t *)body, (uint32_t)strlen(body),
+                               &consumed, &lines, out, sizeof(out)) == UI_DATA_OK,
+          "排版应成功");
+    CHECK(strstr(out, "\n         第 11 章") != NULL,
+          "没有例外时标题会被缩进，实际 [%s]", out);
+
+    /* ② 设了例外 → 标题顶格 */
+    ui_data_set_no_indent_offsets(&title_off, 1);
+    CHECK(ui_data_layout_page((const uint8_t *)body, (uint32_t)strlen(body),
+                               &consumed, &lines, out, sizeof(out)) == UI_DATA_OK,
+          "排版应成功");
+    CHECK(strstr(out, "\n第 11 章") != NULL,
+          "标题应顶格不缩进，实际 [%s]", out);
+    CHECK(strstr(out, "\n\n         正文开始") != NULL,
+          "正文仍应缩进，实际 [%s]", out);
+
+    ui_data_set_no_indent_offsets(NULL, 0);
+    ui_data_set_para_indent(NULL);
+}
+
+/* ---------- 段落首行判定（回查文件前两个字节） ---------- */
+
+static void test_is_para_start(void)
+{
+    const char *path = "/books/para.txt";
+    const char *body = "\n\n第二段\n\n第三段\n";
+    /* 先写进假卡 */
+    CHECK(ui_data_write_text(path, body, (uint32_t)strlen(body)) == UI_DATA_OK,
+          "写测试正文应成功");
+
+    CHECK(ui_data_is_para_start(path, 0) == 1, "文件第一行应算段落首行");
+    CHECK(ui_data_is_para_start(path, 1) == 1, "紧跟空行之后应是段落首行");
+    CHECK(ui_data_is_para_start(path, 2) == 1, "连续空行之后应是段落首行");
+    /* "第二段" 从偏移 2 开始（3 个汉字 = 9 字节）→ 偏移 11 是它后面的空行 */
+    CHECK(ui_data_is_para_start(path, 2) == 1, "段落首字节应是段落首行");
+    CHECK(ui_data_is_para_start(path, 11) == 0, "空行本身不应算段落首行");
+    CHECK(ui_data_is_para_start(path, 13) == 1, "下一段首字节应是段落首行");
+}
+
 
 /* ===================== 百分比跳转与目录解析（doc/07 §3.4 / §6 第 3 条） ===================== */
 
@@ -923,6 +1053,9 @@ int main(void)
     test_focus_presets();
     test_city_code();
     test_weather_cache();
+    test_para_indent();
+    test_no_indent_offsets();
+    test_is_para_start();
 
     printf("ui_data host tests: %d checks, %d failures\n", g_checks, g_fail);
     return (g_fail == 0) ? 0 : 1;

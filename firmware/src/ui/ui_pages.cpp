@@ -4153,6 +4153,9 @@ int ui_pages_bookshelf_move(int delta)
 static void ui_reader_load_toc(void)
 {
     s_chapter_count = 0;
+    /* 先清掉上一本的「标题不缩进」例外表 —— 下面有两个早退路径
+       （.toc 缺失），不清的话会拿上一本的偏移来判。 */
+    ui_data_set_no_indent_offsets(NULL, 0);
     s_chapter_title_idx = -1;
     s_chapter_title[0] = '\0';
     s_toc_page_cached = -1;
@@ -4208,6 +4211,9 @@ static void ui_reader_load_toc(void)
         }
         pos += got;
     }
+    /* 章节标题是**顶格**的（中文排版：标题不缩进）——
+       把它们的正文偏移告诉数据层，排版时跳过缩进。 */
+    ui_data_set_no_indent_offsets(s_chapter_offsets, s_chapter_count);
 }
 
 /**
@@ -4270,7 +4276,8 @@ static int ui_reader_render(void)
     if (s_reader_body == NULL) {
         return -1;
     }
-    static char buf[UI_DATA_PAGE_BYTES + 64];
+    /* 缓冲要多留出缩进的位置：一页 14 行，每行最多加 9 个空格 = 126 字节。 */
+    static char buf[UI_DATA_PAGE_BYTES + 256];
     uint32_t consumed = 0;
     int lines = 0;
     int rc = ui_data_load_page(s_reader_path, s_reader_offset, &consumed, &lines, buf,
@@ -4286,6 +4293,7 @@ static int ui_reader_render(void)
         return 0;
     }
     s_reader_consumed = consumed;
+
     lv_label_set_text(s_reader_body, buf);
 
     if (s_reader_progress_label != NULL) {
@@ -4310,6 +4318,16 @@ int ui_pages_bookshelf_open_selected(void)
     }
     snprintf(s_reader_path, sizeof(s_reader_path), "%s/%s", UI_DATA_DIR_BOOKS,
              s_book_names[s_book_cursor]);
+    /*
+     * 段落首行缩进两字（中文排版）。
+     *
+     * 缩进串为什么是 9 个**半角**空格而不是 2 个全角空格（U+3000）：
+     *   阅读字库（GB2312 全集那 6931 个字形）里**没有 U+3000** ——
+     *   放进去渲染出来宽度是 0，等于没缩进。
+     *   而半角空格 U+0020 的字宽是 43/16 px ≈ 2.69px，
+     *   9 个 ≈ 24.2px ≈ 两个全角字（12px × 2）—— 视觉上就是「缩进两字」。
+     */
+    ui_data_set_para_indent("         ");
     s_reader_offset = 0;
     s_reader_consumed = 0;
     s_reader_history_count = 0;
