@@ -193,11 +193,14 @@ gcc -Wall -Wextra -Werror -I firmware/test/host_stubs -I firmware/include -I fir
 
 引脚矩阵是**零冲突**硬约束，唯一真相源在 `firmware/include/board_config.h`。
 
+**逐信号接线表、通电检查清单与排错表见 [docs/接线说明.md](docs/接线说明.md)。**
+
 ## 文档
 
 | 你想做的事 | 看哪篇 |
 |---|---|
 | 跑起来 | 本 README 的「快速开始」 |
+| **接线** | **[docs/接线说明.md](docs/接线说明.md)** —— 逐信号接线表 + 通电检查清单 |
 | 端云协议 | 本 README 的「端云协议」+ `server/doc/05-云端接口与AI推理引擎契约.md` |
 | 学科包格式 | 本 README 的「学科包格式」+ `firmware/src/net/cards.c` |
 | 安全边界 | [SECURITY.md](SECURITY.md) |

@@ -1473,12 +1473,17 @@ static int s_settings_adjust = 0;
 void ui_pages_settings_adjust_mode(int mode)
 {
     s_settings_adjust = mode;
-    if (s_pages[PAGE_SETTINGS].hint != NULL) {
-        lv_label_set_text(s_pages[PAGE_SETTINGS].hint,
-                          (mode == 1) ? "上下调节音量 | 短按完成"
-                          : (mode == 2) ? "上下调节屏幕亮度 | 短按完成"
-                          : "上下换行 | 左右移动 | 短按确定 | 长按退出");
-    }
+    /*
+     * s_pages[].hint 是 **hint 栏容器（bar）**，文字在它的子 label 里 ——
+     * 直接对它调 lv_label_set_text() 会把容器当 label 用 → 段错误。
+     * （这正是「点音量/亮度后画面变开机画面」的根因：host 渲染器崩了重启，
+     *   重启后设备态回到「裸机」默认态，于是走开机画面 → 首次引导 → 配网页。）
+     * 正确写法是走 ui_set_hint_text()，它自己取 child label。
+     */
+    ui_set_hint_text(s_pages[PAGE_SETTINGS].hint,
+                     (mode == 1) ? "上下调节音量 | 短按完成"
+                     : (mode == 2) ? "上下调节屏幕亮度 | 短按完成"
+                     : "上下换行 | 左右移动 | 短按确定 | 长按退出");
     ui_pages_grid_render(PAGE_SETTINGS);
 }
 
