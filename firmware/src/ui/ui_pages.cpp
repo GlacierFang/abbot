@@ -3042,6 +3042,9 @@ static void ui_use_reading_font(lv_obj_t *label)
 static void ui_build_reader(lv_obj_t *content)
 {
     lv_obj_t *body = ui_make_label(content, "还没有打开书籍", false);
+    /* 标签宽要**撑满内容区**（320 − 2×UI_PAD = 304）——
+       原来用 ui_make_label 的默认 280，正文右边就空掉 24px。 */
+    lv_obj_set_width(body, 304);
     lv_obj_align(body, LV_ALIGN_TOP_LEFT, 0, 0);
     ui_use_reading_font(body);   /* F7-3：正文用阅读字库 */
     s_reader_body = body;

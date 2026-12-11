@@ -256,25 +256,27 @@ static void test_utf8_align(void)
 
 static void test_layout(void)
 {
-    /* 30 个全角汉字：每字 2 单位，一行装 19 字（38 单位） */
+    /* 30 个全角汉字：每字 2 单位，一行装 UI_DATA_LINE_UNITS/2 个字 */
     const char *text =
         "一二三四五六七八九十一二三四五六七八九十"
         "一二三四五六七八九十";
     uint32_t consumed = 0;
     int lines = 0;
     char out[256];
+    int per_line = UI_DATA_LINE_UNITS / 2;      /* 一行几个全角字 */
+    int expect_lines = (30 + per_line - 1) / per_line;
 
     CHECK(ui_data_layout_page((const uint8_t *)text, (uint32_t)strlen(text), &consumed,
                                &lines, out, (uint32_t)sizeof(out)) == UI_DATA_OK,
           "layout 应成功");
 
-    /* 折成 2 行：第一行 19 字（38 单位），第二行 11 字 */
-    CHECK(lines == 2, "应折成 2 行，实际 %d", lines);
+    /* 折成若干行：第一行 per_line 字，剩下的进第二行 */
+    CHECK(lines == expect_lines, "应折成 %d 行，实际 %d", expect_lines, lines);
     /* 两行合计 30 字 × 3 字节 = 90 字节 */
     CHECK(consumed == 90, "本页应消耗 90 字节，实际 %u", (unsigned)consumed);
 
-    /* 折行点必须落在字符边界：第 19 个字后是换行 */
-    CHECK((uint8_t)out[57] == (uint8_t)'\n', "第 19 字后应为换行");
+    /* 折行点必须落在字符边界：第 per_line 个字后是换行 */
+    CHECK((uint8_t)out[per_line * 3] == (uint8_t)'\n', "第 %d 字后应为换行", per_line);
 
     /* 空输入 */
     CHECK(ui_data_layout_page((const uint8_t *)"", 0, &consumed, &lines, out,
@@ -346,16 +348,19 @@ static uint32_t collect_page_starts(const uint8_t *text, uint32_t len, uint32_t 
 
 static void test_prev_start(void)
 {
-    /* 900 个全角汉字 = 2700 字节。一页容量 = 14 行 × 19 全角字 = 266 字 = 798 字节，
-     * 2700 字节足以跨 4 页。页起点不硬编码，用 layout 前向走一遍反推。
+    /* 一页容量 = UI_DATA_PAGE_LINES 行 × (UI_DATA_LINE_UNITS/2) 个全角字。
+     * 正文取**4 页**的量（容量变了也照样跨 4 页 —— 断言与版面规格解耦）。
+     * 页起点不硬编码，用 layout 前向走一遍反推。
      * "中" = E4 B8 AD（三字节），直接写字节避免多字符常量。 */
     static const uint8_t han[3] = { 0xE4, 0xB8, 0xAD };
-    uint8_t text[2700];
+    int per_page = UI_DATA_PAGE_LINES * (UI_DATA_LINE_UNITS / 2);
+    int n_chars = per_page * 4;
+    uint8_t text[24000];
     int i;
-    for (i = 0; i < 900; i++) {
+    for (i = 0; i < n_chars; i++) {
         memcpy(text + i * 3, han, 3);
     }
-    uint32_t len = 2700;
+    uint32_t len = (uint32_t)n_chars * 3;
 
     uint32_t starts[16];
     uint32_t pages = collect_page_starts(text, len, starts, 16);
@@ -389,16 +394,19 @@ static void test_prev_start(void)
 static void test_prev_page_offset_real(void)
 {
     static const uint8_t han[3] = { 0xE4, 0xB8, 0xAD };
-    uint8_t text[2700];
+    int per_page = UI_DATA_PAGE_LINES * (UI_DATA_LINE_UNITS / 2);
+    int n_chars = per_page * 4;
+    uint8_t text[24000];
     const char *path = "/books/prev.txt";
     int i;
-    for (i = 0; i < 900; i++) {
+    for (i = 0; i < n_chars; i++) {
         memcpy(text + i * 3, han, 3);
     }
-    CHECK(fake_put(path, text, 2700) == 0, "假卡应能写入测试书");
+    uint32_t len = (uint32_t)n_chars * 3;
+    CHECK(fake_put(path, text, len) == 0, "假卡应能写入测试书");
 
     uint32_t starts[16];
-    uint32_t pages = collect_page_starts(text, 2700, starts, 16);
+    uint32_t pages = collect_page_starts(text, len, starts, 16);
     CHECK(pages >= 4, "长文本应至少 4 页，实际 %u", (unsigned)pages);
 
     for (i = 1; i < (int)pages; i++) {
@@ -417,9 +425,11 @@ static void test_prev_page_offset_real(void)
 
     /* 混排内容（半角+全角）下页边界同样必须精确 */
     {
-        uint8_t mix[1200];
+        /* 每个混排单元 = 1 个半角 + 1 个全角 = 3 单位；取两页的量 */
+        int n_mix = (UI_DATA_PAGE_LINES * (UI_DATA_LINE_UNITS / 2) / 3) * 2;
+        uint8_t mix[12000];
         uint32_t m = 0;
-        for (i = 0; i < 200; i++) {
+        for (i = 0; i < n_mix; i++) {
             mix[m++] = 'A';
             memcpy(mix + m, han, 3);
             m += 3;

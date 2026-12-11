@@ -291,9 +291,14 @@ async def api_bootstrap(req: Request):
     #   只给 .txt 的话，书能列出来，章节全是空的。
     pending_books = []
     for bid in storage.list_book_ids():
-        if bid in local_books:
-            continue
+        in_local = bid in local_books
         for fname in storage.list_book_files(bid):
+            # 目录（`.toc`）**每次都重发**：它很小（几百字节），
+            # 但服务端重洗一本书 / 改了章节表之后，设备上那份必须立刻换掉 ——
+            # 只按 book_id 判断「设备有没有这本书」的话，设备会一直拿着旧目录
+            # （固件按 `.toc` 重建章节 → 目录页空、章节跳转不到）。
+            if in_local and not fname.endswith(".toc"):
+                continue
             pending_books.append({"book_id": bid, "rel_path": f"books/{bid}/{fname}"})
     for item in pending_packs:
         item["token"] = security.issue_token(device_id, item["rel_path"], secret)
@@ -1673,11 +1678,11 @@ async def admin_books_list(req: Request):
             if fname.endswith(".txt"):
                 chars = len(data.decode("utf-8", "ignore"))
             elif fname.endswith(".toc"):
-                try:
-                    import json as _json
-                    toc_sections = len((_json.loads(data.decode("utf-8", "ignore")) or {}).get("sections") or [])
-                except Exception:
-                    toc_sections = 0
+                # `.toc` 是**逐行**格式（`标题|字节偏移`）—— 与固件端一致。
+                # 数非空行就是章节数。
+                toc_sections = sum(
+                    1 for ln in data.decode("utf-8", "ignore").splitlines() if ln.strip()
+                )
         items.append({
             "book_id": bid,
             "chars": chars,
@@ -1921,14 +1926,8 @@ def clean_book_data(raw: bytes, suffix: str, book_id: str, title: str) -> Dict[s
     if not text.strip():
         raise BookCleanError("这份文件没有可提取的文字（可能是扫描图片版），需要另行识别后才能入库")
     toc = _build_toc(text)
-    toc_bytes = (
-        json.dumps(
-            {"schema_version": 1, "book_id": book_id, "title": title, "sections": toc},
-            ensure_ascii=False,
-            indent=2,
-        ).encode("utf-8")
-        + b"\n"
-    )
+    from app.book_cleaner import _toc_to_bytes
+    toc_bytes = _toc_to_bytes(toc)
     txt_bytes = text.encode("utf-8")
     return {
         "book_id": book_id,

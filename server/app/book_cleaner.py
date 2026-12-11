@@ -81,6 +81,25 @@ def _build_toc(text: str) -> List[Dict[str, Any]]:
     return toc
 
 
+def _toc_to_bytes(toc: List[Dict[str, Any]]) -> bytes:
+    """章节表落盘格式：**一行一条** `标题|字节偏移`。
+
+    为什么不用 JSON：固件端解析 `.toc` 用的是**逐行**格式
+    （`ui_data_parse_toc()`：找行内最后一个 `|`，后面必须是十进制偏移）。
+    服务端之前写的是 JSON —— 固件一行都认不出来，于是：
+      - 目录页永远是「这本书没有章节」；
+      - 章节跳转从来没有生效过。
+    固件侧没有 JSON 解析器（数据层是纯 C），所以**格式以固件为准**。
+
+    标题里可以带 `|`（固件取**最后一个** `|` 当分隔符）。
+    """
+    out = []
+    for item in toc:
+        title = str(item.get("title", "")).replace("\r", " ").replace("\n", " ").strip()
+        out.append(f"{title}|{int(item.get('offset', 0))}")
+    return ("\n".join(out) + "\n").encode("utf-8")
+
+
 def _decode_text(data: bytes) -> str:
     """按 UTF-8 → GB18030 → UTF-16 顺序尝试解码（GB18030 是 GBK 超集）。"""
     for enc in ("utf-8", "gb18030", "utf-16"):
@@ -511,14 +530,7 @@ def clean_book(
     toc = _build_toc(text)
 
     txt_bytes = text.encode("utf-8")
-    toc_bytes = (
-        json.dumps(
-            {"schema_version": 1, "book_id": book_id, "title": title, "sections": toc},
-            ensure_ascii=False,
-            indent=2,
-        ).encode("utf-8")
-        + b"\n"
-    )
+    toc_bytes = _toc_to_bytes(toc)
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
