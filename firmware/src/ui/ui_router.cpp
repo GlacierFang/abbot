@@ -1197,21 +1197,11 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
             ui_book_gesture(gesture);
             break;
         }
-        if (s_current == PAGE_POMODORO) {
-            /* 番茄钟页是**列表**了 —— 上下键移光标（在 15/25/45/自定义 四行里选） */
-            ui_pages_cursor_move(s_current, -1);
-            break;
-        }
         ui_page_nav(s_current, -1);
         break;
     case GESTURE_DOWN:
         if (s_in_book) {
             ui_book_gesture(gesture);
-            break;
-        }
-        if (s_current == PAGE_POMODORO) {
-            /* 番茄钟页是**列表**了 —— 上下键移光标（在 15/25/45/自定义 四行里选） */
-            ui_pages_cursor_move(s_current, 1);
             break;
         }
         ui_page_nav(s_current, 1);
