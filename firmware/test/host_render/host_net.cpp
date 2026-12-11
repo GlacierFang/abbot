@@ -756,6 +756,14 @@ extern "C" void host_net_ota_status(ota_status_t *out)
 {
     if (out) { memcpy(out, &s_ota_status, sizeof(s_ota_status)); }
 }
+
+/* 设备编号（真机在 src/net/net_api.cpp 里从 NVS 读）。
+   host 侧不编 net_api.cpp，所以这里给一个桩：模拟器的编号就是
+   ABBOT_SIM_DEVICE_ID（默认 sim_abbot）。设备信息页要显示它。 */
+extern "C" const char *net_device_id(void)
+{
+    return s_device_id;
+}
 extern "C" void host_net_init(void)
 {
     snprintf(s_host, sizeof(s_host), "%s", env_or("ABBOT_SIM_GATEWAY_HOST", "127.0.0.1"));
