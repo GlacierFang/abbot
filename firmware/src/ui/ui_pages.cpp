@@ -1468,39 +1468,6 @@ static void ui_build_settings(lv_obj_t *content)
     }
 }
 
-static int s_settings_adjust = 0;
-
-void ui_pages_settings_adjust_mode(int mode)
-{
-    s_settings_adjust = mode;
-    /*
-     * s_pages[].hint 是 **hint 栏容器（bar）**，文字在它的子 label 里 ——
-     * 直接对它调 lv_label_set_text() 会把容器当 label 用 → 段错误。
-     * （这正是「点音量/亮度后画面变开机画面」的根因：host 渲染器崩了重启，
-     *   重启后设备态回到「裸机」默认态，于是走开机画面 → 首次引导 → 配网页。）
-     * 正确写法是走 ui_set_hint_text()，它自己取 child label。
-     */
-    ui_set_hint_text(s_pages[PAGE_SETTINGS].hint,
-                     (mode == 1) ? "上下调节音量 | 短按完成"
-                     : (mode == 2) ? "上下调节屏幕亮度 | 短按完成"
-                     : "上下换行 | 左右移动 | 短按确定 | 长按退出");
-    ui_pages_grid_render(PAGE_SETTINGS);
-}
-
-int ui_pages_settings_adjust_active(void)
-{
-    return s_settings_adjust;
-}
-
-void ui_pages_settings_adjust(int delta)
-{
-    if (s_settings_adjust == 1) {
-        ui_pages_volume_adjust(delta);
-    } else if (s_settings_adjust == 2) {
-        ui_pages_brightness_adjust(delta);
-    }
-}
-
 /* ===================== 13. 选择城市 (PAGE_CITY) ===================== */
 #define CITY_GRID_COLS    3
 #define CITY_VISIBLE_ROWS 6
@@ -2670,6 +2637,9 @@ static void ui_build_book_locked(lv_obj_t *content)
 
 typedef void (*ui_page_builder_t)(lv_obj_t *content);
 
+/* 音量 / 亮度调节二级页：定义在页面表之后，这里先声明 */
+static void ui_build_levels(lv_obj_t *content);
+
 static void ui_build_voice(lv_obj_t *content)
 {
     ui_voice_chat_build(content);
@@ -2689,6 +2659,7 @@ static const ui_page_builder_t s_page_builders[PAGE_COUNT] = {
     [PAGE_POMODORO]     = ui_build_pomodoro,
     [PAGE_CITY]         = ui_build_city,
     [PAGE_VOICE]        = ui_build_voice,
+    [PAGE_LEVELS]       = ui_build_levels,
 };
 
 static const ui_page_builder_t s_book_builders[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
@@ -3212,6 +3183,212 @@ void ui_pages_brightness_adjust(int delta)
     ui_data_device_levels_set(s_volume_level, s_brightness_level);
     ui_levels_refresh_labels();
 }
+
+/* ===================== 音量 / 屏幕亮度调节页 (PAGE_LEVELS) ===================== */
+
+/*
+ * 为什么是二级页（2026-12-11）：
+ *   原来「音量」「屏幕亮度」在设置页**原地调档** —— 短按那格进入调档模式，
+ *   再按上下改数值，但画面还是那张九宫格，用户既不知道自己在调什么，
+ *   也看不到调节的直观反馈。反人类。
+ *
+ * 现在：设置页短按 → 进这一页 → 页里用**仿真图形**展示当前档位，上下键调节。
+ *   - 音量：声波柱（已达档位实心，未达空心）
+ *   - 亮度：圆形光晕（半径随档位变大，亮度色随档位变亮）
+ *
+ * 亮度最低档锁在 UI_DATA_BRIGHTNESS_MIN(=1)：档位 0 会把背光全灭，
+ * 用户在调亮度的页面上把自己调瞎了就回不来了。
+ */
+
+#define LEVELS_MAX_BARS  5   /* 刻度格子数 = 档位上限 */
+
+static int s_levels_mode = 0;         /* 0=音量 1=屏幕亮度 */
+static lv_obj_t *s_levels_title = NULL;
+static lv_obj_t *s_levels_value = NULL;    /* 「3 档」 */
+static lv_obj_t *s_levels_bars[LEVELS_MAX_BARS] = { NULL }; /* 刻度格 / 声波柱 */
+static lv_obj_t *s_levels_wave[LEVELS_MAX_BARS] = { NULL };  /* 音量：声波柱 */
+static lv_obj_t *s_levels_glow = NULL;     /* 亮度：光晕圆 */
+static lv_obj_t *s_levels_icon = NULL;     /* 亮度：中心圆 */
+
+void ui_pages_levels_enter(int mode)
+{
+    s_levels_mode = (mode == 1) ? 1 : 0;
+    ui_levels_load();
+    ui_levels_render();
+}
+
+int ui_pages_levels_active(void)
+{
+    return s_levels_mode;
+}
+
+/* 读当前档位（音量 0 号，亮度 1 号） */
+static int ui_levels_current(void)
+{
+    return (s_levels_mode == 1) ? s_brightness_level : s_volume_level;
+}
+
+static int ui_levels_min(void)
+{
+    return (s_levels_mode == 1) ? UI_DATA_BRIGHTNESS_MIN : UI_DATA_VOLUME_MIN;
+}
+
+static int ui_levels_max(void)
+{
+    return (s_levels_mode == 1) ? UI_DATA_BRIGHTNESS_MAX : UI_DATA_VOLUME_MAX;
+}
+
+/* 刻度条：每一格代表一档，已达档位实心（强调色），未达空心（浅灰） */
+static void ui_levels_render_bars(int level)
+{
+    int i;
+    for (i = 0; i < LEVELS_MAX_BARS; i++) {
+        if (s_levels_bars[i] == NULL) {
+            continue;
+        }
+        bool on = (i < level);
+        lv_obj_set_style_bg_color(s_levels_bars[i], on ? UI_C_ACCENT : UI_C_LINE, 0);
+        lv_obj_set_style_bg_opa(s_levels_bars[i], LV_OPA_COVER, 0);
+    }
+}
+
+void ui_levels_render(void)
+{
+    int level = ui_levels_current();
+    int i;
+
+    if (s_levels_title != NULL) {
+        lv_label_set_text(s_levels_title, (s_levels_mode == 1) ? "屏幕亮度" : "音量");
+    }
+    if (s_levels_value != NULL) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), "%d 档", level);
+        lv_label_set_text(s_levels_value, buf);
+    }
+
+    /* 刻度条（两页共用） */
+    ui_levels_render_bars(level);
+
+    /* 音量：声波柱 —— 第 i 根柱子的高度按固定波形排，达标的柱子是实心深色，
+       未达标的是浅灰 —— 一眼看出「现在到第几档」。 */
+    if (s_levels_mode == 0) {
+        static const int wave_h[LEVELS_MAX_BARS] = { 28, 46, 64, 46, 28 };
+        for (i = 0; i < LEVELS_MAX_BARS; i++) {
+            if (s_levels_wave[i] == NULL) {
+                continue;
+            }
+            bool on = (i < level);
+            lv_obj_set_size(s_levels_wave[i], 28, wave_h[i]);
+            /* 高度变了要重新贴底，否则整排柱子的底边会跟着跳 */
+            lv_obj_align(s_levels_wave[i], LV_ALIGN_TOP_MID, -84 + i * 42, 152 - wave_h[i]);
+            lv_obj_set_style_bg_color(s_levels_wave[i], on ? UI_C_ACCENT : UI_C_LINE, 0);
+            lv_obj_set_style_bg_opa(s_levels_wave[i], LV_OPA_COVER, 0);
+        }
+        if (s_levels_glow != NULL) {
+            lv_obj_add_flag(s_levels_glow, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_levels_icon != NULL) {
+            lv_obj_add_flag(s_levels_icon, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+
+    /* 亮度：光晕圆 —— 半径随档位变大，颜色从浅灰渐亮到暖黄。
+       屏幕本身背光也在跟着变（hal_display_set_backlight），
+       所以这一页的仿真图形 + 真实背光一起反馈。 */
+    if (s_levels_glow != NULL) {
+        int r = 34 + (level - ui_levels_min()) * 12;
+        lv_obj_set_size(s_levels_glow, (lv_coord_t)(r * 2), (lv_coord_t)(r * 2));
+        lv_obj_set_style_bg_color(s_levels_glow, UI_C_ACCENT, 0);
+        lv_obj_set_style_bg_opa(s_levels_glow,
+                                (LV_OPA_COVER - (level - ui_levels_min()) * 18), 0);
+        lv_obj_align(s_levels_glow, LV_ALIGN_TOP_MID, 0, 152 - r);
+    }
+    if (s_levels_icon != NULL) {
+        lv_obj_set_style_bg_color(s_levels_icon, UI_C_ACCENT, 0);
+        lv_obj_set_style_bg_opa(s_levels_icon, LV_OPA_COVER, 0);
+        lv_obj_align(s_levels_icon, LV_ALIGN_TOP_MID, 0, 152 - 26);
+    }
+    for (i = 0; i < LEVELS_MAX_BARS; i++) {
+        if (s_levels_wave[i] != NULL) {
+            lv_obj_add_flag(s_levels_wave[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+/* 上下键调一档 —— 立刻生效、立刻落盘（长按退出时不需要再保存） */
+void ui_pages_levels_adjust(int delta)
+{
+    if (s_levels_mode == 1) {
+        ui_pages_brightness_adjust(delta);
+    } else {
+        ui_pages_volume_adjust(delta);
+    }
+    ui_levels_render();
+}
+
+static void ui_build_levels(lv_obj_t *content)
+{
+    s_levels_title = ui_make_title(content, "音量");
+    lv_obj_align(s_levels_title, LV_ALIGN_TOP_MID, 0, 0);
+
+    /* 音量：5 根声波柱（固定高度波形，高亮到当前档位） */
+    int i;
+    for (i = 0; i < LEVELS_MAX_BARS; i++) {
+        lv_obj_t *wave = lv_obj_create(content);
+        lv_obj_remove_style_all(wave);
+        lv_obj_set_size(wave, 28, 28);
+        lv_obj_set_style_bg_color(wave, UI_C_LINE, 0);
+        lv_obj_set_style_bg_opa(wave, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(wave, 6, 0);
+        /* 底边对齐：不同高度的柱子顶端自然错开，像声波 */
+        lv_obj_align(wave, LV_ALIGN_TOP_MID, -84 + i * 42, 152 - 28);
+        lv_obj_clear_flag(wave, LV_OBJ_FLAG_SCROLLABLE);
+        s_levels_wave[i] = wave;
+    }
+
+    /* 亮度：外层光晕 + 中心实心圆（半径/透明度随档位变） */
+    lv_obj_t *glow = lv_obj_create(content);
+    lv_obj_remove_style_all(glow);
+    lv_obj_set_size(glow, 68, 68);
+    lv_obj_set_style_bg_color(glow, UI_C_ACCENT, 0);
+    lv_obj_set_style_bg_opa(glow, LV_OPA_60, 0);
+    lv_obj_set_style_radius(glow, 34, 0);
+    lv_obj_align(glow, LV_ALIGN_TOP_MID, 0, 152 - 34);
+    lv_obj_clear_flag(glow, LV_OBJ_FLAG_SCROLLABLE);
+    s_levels_glow = glow;
+
+    lv_obj_t *icon = lv_obj_create(content);
+    lv_obj_remove_style_all(icon);
+    lv_obj_set_size(icon, 52, 52);
+    lv_obj_set_style_bg_color(icon, UI_C_ACCENT, 0);
+    lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(icon, 26, 0);
+    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 152 - 26);
+    lv_obj_clear_flag(icon, LV_OBJ_FLAG_SCROLLABLE);
+    s_levels_icon = icon;
+
+    /* 大号档位数字 */
+    s_levels_value = ui_make_label(content, "3 档", false);
+    lv_obj_set_style_text_font(s_levels_value, &ui_font_cn_20, 0);
+    ui_center_label(s_levels_value);
+    lv_obj_align(s_levels_value, LV_ALIGN_TOP_MID, 0, 214);
+
+    /* 刻度条：5 格，实心到当前档位 */
+    for (i = 0; i < LEVELS_MAX_BARS; i++) {
+        lv_obj_t *bar = lv_obj_create(content);
+        lv_obj_remove_style_all(bar);
+        lv_obj_set_size(bar, 44, 10);
+        lv_obj_set_style_bg_color(bar, UI_C_LINE, 0);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(bar, 5, 0);
+        /* 5 格 × 44px + 4 段 8px 间隔 = 252px，整体居中 */
+        lv_obj_align(bar, LV_ALIGN_TOP_MID, -126 + i * 52, 300);
+        lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+        s_levels_bars[i] = bar;
+    }
+}
+
 
 /* ===================== 首页今日课程（读 /config/schedule.json） ===================== */
 

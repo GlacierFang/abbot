@@ -529,16 +529,23 @@ static void ui_page_action(ui_page_t page)
         default: break;
         }
         break;
+    case PAGE_LEVELS:
+        /* 调节页短按 = 完成，返回设置页（档位早已实时落盘） */
+        ui_router_go(PAGE_SETTINGS);
+        break;
     case PAGE_SETTINGS:
-        if (ui_pages_settings_adjust_active() != 0) {
-            ui_pages_settings_adjust_mode(0);
-            break;
-        }
         switch (idx) {
         case 0: ui_router_go(PAGE_WIFI_SCAN); break;
         case 3: ui_router_go(PAGE_OTA); break;
-        case 1: ui_pages_settings_adjust_mode(1); break;
-        case 2: ui_pages_settings_adjust_mode(2); break;
+        /* 音量 / 屏幕亮度 → 进二级页（页里有仿真图形），不在设置页原地调 */
+        case 1:
+            ui_pages_levels_enter(0);
+            ui_router_go(PAGE_LEVELS);
+            break;
+        case 2:
+            ui_pages_levels_enter(1);
+            ui_router_go(PAGE_LEVELS);
+            break;
         case 4: ui_router_go(PAGE_CITY); break;
         case 5:
             if (ui_shutdown_armed()) {
@@ -710,11 +717,12 @@ static void ui_page_nav(ui_page_t page, int delta)
         ui_pages_city_move(delta);
         return;
     }
+    if (page == PAGE_LEVELS) {
+        /* 调节页：上下 = 调一档（左右不响应，避免和上下混淆） */
+        ui_pages_levels_adjust(delta);
+        return;
+    }
     if (ui_pages_grid_cols(page) > 0) {
-        if (page == PAGE_SETTINGS && ui_pages_settings_adjust_active() != 0) {
-            ui_pages_settings_adjust(delta);
-            return;
-        }
         ui_pages_grid_move(page, 0, delta);
         return;
     }
@@ -723,6 +731,10 @@ static void ui_page_nav(ui_page_t page, int delta)
 
 static void ui_page_side(ui_page_t page, int delta)
 {
+    if (page == PAGE_LEVELS) {
+        /* 调节页左右不响应 —— 上下调档就够，混淆方向只会误操作 */
+        return;
+    }
     if (page == PAGE_HOME) {
         ui_pages_home_move(delta, 0);
         return;
@@ -1005,10 +1017,6 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
         ui_page_side(s_current, (gesture == GESTURE_LEFT) ? -1 : 1);
         break;
     case GESTURE_LONG:
-        if (s_current == PAGE_SETTINGS && ui_pages_settings_adjust_active() != 0) {
-            ui_pages_settings_adjust_mode(0);
-            break;
-        }
         if (s_current == PAGE_SETTINGS && ui_shutdown_armed() &&
             ui_pages_cursor_index(s_current) == UI_SETTINGS_SHUTDOWN_ITEM) {
             ui_shutdown_confirm();
@@ -1038,6 +1046,9 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
             s_solve_from_card = false;
             ui_router_go(PAGE_CARD_STUDY);
         } else if (s_current == PAGE_WIFI_SCAN || s_current == PAGE_OTA) {
+            ui_router_go(PAGE_SETTINGS);
+        } else if (s_current == PAGE_LEVELS) {
+            /* 调节页长按 = 直接保存退出（档位早就实时落盘了，不需要再保存一次） */
             ui_router_go(PAGE_SETTINGS);
         } else if (s_current == PAGE_CITY) {
             if (ui_pages_city_back() == 0) {

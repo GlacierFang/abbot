@@ -80,10 +80,11 @@ void ui_pages_grid_set_count(ui_page_t page, int count);
 lv_obj_t *ui_pages_grid_cell(ui_page_t page, int index);
 /* 格子区原点（默认 0,0）。 */
 void ui_pages_grid_set_origin(ui_page_t page, int x, int y);
-/* 设置页调档模式（音量/亮度）：短按进入，上下调节，短按完成。 */
-void ui_pages_settings_adjust_mode(int mode);
-int ui_pages_settings_adjust_active(void);
-void ui_pages_settings_adjust(int delta);
+/* 音量 / 屏幕亮度调节页（PAGE_LEVELS）：二级页，页里有仿真图形。 */
+void ui_pages_levels_enter(int mode);   /* mode: 0=音量 1=屏幕亮度 */
+int ui_pages_levels_active(void);
+void ui_pages_levels_adjust(int delta);
+void ui_levels_render(void);
 
 /* ---------- 首页宫格光标（3 列 × 2 行） ---------- */
 /**
