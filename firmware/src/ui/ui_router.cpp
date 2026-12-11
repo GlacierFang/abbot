@@ -504,7 +504,6 @@ static void ui_page_action(ui_page_t page)
             if (!s_paired) {
                 if (s_pair_state == UI_PAIR_STATE_PENDING &&
                     s_net_status.wifi_state == WIFI_STATE_CONNECTED) {
-                    /* 网已连上，只是后台登记还没完成 —— 说清楚，别笼统说「未联网」。 */
                     ui_toast("正在连接学习助手，请稍候");
                     break;
                 }
@@ -624,11 +623,9 @@ static void ui_page_action(ui_page_t page)
         }
         switch (idx) {
         case 0:
-            /* 短按 = 翻面（正面题干 ↔ 背面答案） */
             ui_pages_show_card(ui_pages_card_index(), !ui_pages_card_answer_shown());
             break;
         case 1:
-            /* 语音追问这题 —— 带上学科包与卡片号，云端才知道在问哪张卡 */
             ui_pages_card_set_status("");
             ui_voice_enter("CARD", ui_pages_current_pack_id(),
                            ui_pages_current_card_id());
@@ -665,8 +662,6 @@ static void ui_page_action(ui_page_t page)
             } else {
                 const char *pwd = ui_pages_keyboard_text();
                 ui_pages_wifi_scan_connect(ui_pages_keyboard_target(), pwd, (uint32_t)millis());
-                /* 连接结果的基线对齐到「发起连接这一刻」——
-                   否则上一轮的结果可能被当成这一轮的，连上后跳不回主页。 */
                 s_wifi_result_seq = net_wifi_connect_result_seq();
                 ui_pages_keyboard_leave();
                 ui_router_go(PAGE_WIFI_SCAN);
@@ -1010,6 +1005,10 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
         ui_page_side(s_current, (gesture == GESTURE_LEFT) ? -1 : 1);
         break;
     case GESTURE_LONG:
+        if (s_current == PAGE_SETTINGS && ui_pages_settings_adjust_active() != 0) {
+            ui_pages_settings_adjust_mode(0);
+            break;
+        }
         if (s_current == PAGE_SETTINGS && ui_shutdown_armed() &&
             ui_pages_cursor_index(s_current) == UI_SETTINGS_SHUTDOWN_ITEM) {
             ui_shutdown_confirm();
@@ -1036,9 +1035,10 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
         } else if (s_current == PAGE_CARD_STUDY) {
             ui_router_go(PAGE_SUBJECT_LIST);
         } else if (s_current == PAGE_SOLVE_RESULT && s_solve_from_card) {
-            /* 从卡片追问跳来的解析结果页，长按退回原卡片继续学习 */
             s_solve_from_card = false;
             ui_router_go(PAGE_CARD_STUDY);
+        } else if (s_current == PAGE_WIFI_SCAN || s_current == PAGE_OTA) {
+            ui_router_go(PAGE_SETTINGS);
         } else if (s_current == PAGE_CITY) {
             if (ui_pages_city_back() == 0) {
                 break;

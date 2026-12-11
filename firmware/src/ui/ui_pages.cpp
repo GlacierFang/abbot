@@ -523,7 +523,7 @@ static lv_obj_t *s_oobe_state_label = NULL;
 /* ===================== 书架与阅读页（doc/07） ===================== */
 
 #define UI_MAX_BOOKS            24
-#define UI_BOOKSHELF_PAGE_ROWS  7   /* 书架卡片行一屏最多 7 行 */
+#define UI_BOOKSHELF_PAGE_ROWS  7
 #define UI_BOOK_ROW_W           296
 #define UI_BOOK_ROW_H           44
 #define UI_BOOK_ROW_GAP         6
@@ -1745,10 +1745,6 @@ static void ui_wifi_take_scan_results(void)
     }
     memcpy(s_wifi_aps, s_wifi_raw, (size_t)n * sizeof(struct WifiApInfo));
     s_wifi_ap_count = n;
-    /*
-     * 光标**尽量保住**：刷出新结果不该把用户正在选的那一格拽回第 0 格。
-     * 列表变短时 ui_pages_grid_set_count() 会把光标夹回有效范围。
-     */
     s_wifi_scroll = 0;
     wifi_conn_scan_finish(&s_wifi_conn, n);
     ui_wifi_render_rows();
@@ -1886,7 +1882,6 @@ void ui_pages_wifi_scan_action(uint32_t now_ms)
 #define KEY_TOP_Y     74
 #define KEY_IDLE_MS   60000UL
 
-/* 数字层（s_key_layer == 2）A 方案：3×4 九宫格数字 + 底部等宽 退格/清除/确定 */
 #define NUM_KEY_ROWS  5
 #define NUM_KEY_COLS  3
 #define NUM_KEY_W     92
@@ -2212,7 +2207,7 @@ void ui_pages_keyboard_move(int dx, int dy, uint32_t now_ms)
         if (c >= NUM_KEY_COLS) { c = NUM_KEY_COLS - 1; }
         if (!ui_keyboard_digit_slot_valid(r, c)) {
             if (r == 3) {
-                c = 1; /* 0 键居中吸附 */
+                c = 1;
             } else {
                 c = (dx < 0) ? 1 : ((dx > 0) ? 1 : c);
                 if (!ui_keyboard_digit_slot_valid(r, c)) {
@@ -2339,10 +2334,23 @@ static void ui_build_ota(lv_obj_t *content)
     lv_obj_t *title = ui_make_title(content, "固件升级");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
 
-    ui_ota_page_build(content);
+    lv_obj_t *card = ui_make_card(content);
+    lv_obj_set_size(card, 296, 168);
+    lv_obj_set_style_radius(card, 10, 0);
+    lv_obj_set_style_pad_all(card, 12, 0);
+    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 36);
+
+    ui_ota_page_build(card);
 
     lv_obj_t *item = ui_make_list_item(content, "> [ 检查更新 ]", NULL);
-    lv_obj_align(item, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_size(item, 220, 36);
+    lv_obj_align(item, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_t *item_label = lv_obj_get_child(item, 0);
+    if (item_label != NULL) {
+        lv_obj_set_width(item_label, 212);
+        lv_obj_set_style_text_align(item_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(item_label, UI_C_ACCENT, 0);
+    }
 }
 
 /* ===================== 学科卡片：公开接口 ===================== */
@@ -3445,7 +3453,6 @@ void ui_pages_reader_leave(void)
     ui_book_save_progress();
 }
 
-/** 重画书架可见卡片行（圆角卡片 + 选中高亮）。 */
 static void ui_bookshelf_render_rows(void)
 {
     int row;
