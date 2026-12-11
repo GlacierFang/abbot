@@ -19,6 +19,11 @@ venv/
 #   firmware/.openclaw/  —— 本机 agent 的临时产物
 firmware/.openclaw/
 
+# 手工备份文件（.bak.* / ~ 结尾）—— 是过程垃圾，不该进仓
+*.bak.*
+*.bak
+*~
+
 # ---- 编辑器 / 系统 ----
 .DS_Store
 *.swp
