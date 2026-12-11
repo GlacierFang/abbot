@@ -458,8 +458,7 @@ hal_status_t hal_storage_factory_reset(void)
         hal_storage_atomic_write_text(kDefaultFiles[i].path, kDefaultFiles[i].content,
                                       (uint32_t)strlen(kDefaultFiles[i].content));
     }
-    Serial.printf("[%s] 恢复出厂完成（档案已重置）
-", TAG);
+    Serial.printf("[%s] 重置全部完成（档案已重置）\n", TAG);
     return HAL_OK;
 }
 

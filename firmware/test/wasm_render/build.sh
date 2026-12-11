@@ -108,6 +108,7 @@ UI_SRCS=(
     src/ui/ui_markdown.c
     src/ui/ui_shutdown.cpp
     src/ui/ui_shutdown_state.c
+    src/ui/ui_storage_state.c
     src/ui/ui_weather.c
     src/ui/ui_ota_page.cpp
     src/ui/ui_boot_screen.cpp
