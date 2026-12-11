@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 16 px
  * Bpp: 4
- * Opts: --font /mnt/openclaw/.openclaw/workspace/.openclaw/tmp/tmp.Em2QVzy923/subset_plus.ttf --size 16 --bpp 4 --format lvgl --lv-include lvgl.h --no-compress --no-kerning --lv-font-name ui_font_city_16 --symbols 丘丹丽乌乐九乡亚亳什仁伊伦佛佳儋元兰兴冈凉别勒华博卫厦县古吉吐吕吴吾呼和咸哈唐商喀善嘉嘴园坊坝埠堰塔壁壮夏太娄孜孝宜宝宣家宾宿察尔山岗岛岩岭岳峡峪峰崇川巴布庄店康廊延彦彰徐德徽忠忻怀怒恩惠感扬抚掖揭攀政斯族昌春昭晋普曲朔木林枝枣柳栗株桂桃梁梅梧楚楞榆毕水汕江汾沂沈沙沧河治泉泰泸泽洛洱洲济浙浩淄淖淮温渭港湖湘湛湾溪滁滨漯漳潍潭潮澎澳濮烟牡特犁玉玛珠甘田疆皇盐眉石福秦竹绍绥维绵聊肃肇肥舟芜芝芦苗茂荆莆莞莲菏萍营萨葫蒙蚌衢襄贡贵贺资赣赤辽迁远迪遂遵邢邯邵郑郭郴郸鄂酒金钦铜银锡锦镇阜阳阿陇陕陵隆雄雅青靖鞍韶饶香马鲁鸡鸭鹤鹰黄黑黔龙 -o /mnt/openclaw/.openclaw/workspace/abbot/firmware/src/ui/fonts/ui_font_city_16.c
+ * Opts: --font /mnt/openclaw/.openclaw/workspace/.openclaw/tmp/tmp.XBCqdKNWnm/subset_plus.ttf --size 16 --bpp 4 --format lvgl --lv-include lvgl.h --no-compress --no-kerning --lv-font-name ui_font_city_16 --symbols 丘丹丽乌乐九乡亚亳什仁伊伦佛佳儋元兰兴冈凉别勒华博卫厦县古吉吐吕吴吾呼和咸哈唐商喀善嘉嘴园坊坝埠堰塔壁壮夏太娄孜孝宜宝宣家宾宿察尔山岗岛岩岭岳峡峪峰崇川巴布庄店康廊延彦彰徐德徽忠忻怀怒恩惠感扬抚掖揭攀政斯族昌春昭晋普曲朔木林枝枣柳栗株桂桃梁梅梧楚楞榆毕水汕江汾沂沈沙沧河治泉泰泸泽洛洱洲济浙浩淄淖淮温渭港湖湘湛湾溪滁滨漯漳潍潭潮澎澳濮烟牡特犁玉玛珠甘田疆皇盐眉石福秦竹绍绥维绵聊肃肇肥舟芜芝芦苗茂荆莆莞莲菏萍营萨葫蒙蚌衢襄贡贵贺资赣赤辽迁远迪遂遵邢邯邵郑郭郴郸鄂酒金钦铜银锡锦镇阜阳阿陇陕陵隆雄雅青靖鞍韶饶香马鲁鸡鸭鹤鹰黄黑黔龙 -o /mnt/openclaw/.openclaw/workspace/abbot/firmware/src/ui/fonts/ui_font_city_16.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

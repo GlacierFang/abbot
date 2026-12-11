@@ -375,6 +375,10 @@ jobs:
           /tmp/test_city_db
           # 城市库生成产物必须与源数据一致（防止有人手改生成文件）
           python3 tools/gen_city_db.py --check
+          # 字库完备性：上屏文案的汉字必须在 charset 清单里，
+          # 且字库 .c 必须已同步（改了 charset 忘了跑 gen_font.sh 会红）
+          # —— 漏字在真机上显示空白方框，编译期查不出来，只能靠这道门禁
+          python3 tools/check_charset.py
           # 关机状态机（IDLE -> ARMED -> RUNNING 的不可逆规则）—— 纯 C，主机侧可测
           gcc -Wall -Wextra -Werror -I include -I src \
               test/test_ui_shutdown_state.c src/ui/ui_shutdown_state.c \

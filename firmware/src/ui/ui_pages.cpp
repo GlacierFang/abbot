@@ -4701,7 +4701,7 @@ void ui_overlay_set_visible(ui_overlay_t overlay, bool visible)
  *     格0 存储状态   —— 信息格，显示容量/已用，**不可执行**
  *     格1 清空内容   —— 温和：删书籍/学科包/记录，保留 /config
  *     格2 格式化卡   —— 危险：整卡重写文件系统
- *     格3 重置全部   —— 危险：清内容 + 重置档案
+ *     格3 恢复出厂   —— 危险：清内容 + 重置档案
  *
  * 危险项必须**长按**才执行（短按只选中），沿用关机那套「长按确认」的手感。
  *
@@ -4753,7 +4753,7 @@ void ui_pages_storage_refresh(void)
     /* 操作进行中：状态格显示进度，其余项禁用。 */
     ui_storage_op_state_t st = ui_storage_state_get();
     if (st == UI_STORAGE_OP_RUNNING) {
-        lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], "处理中，请等待");
+        lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], "处理中，请勿拔卡");
         return;
     }
     if (st == UI_STORAGE_OP_DONE) {
@@ -4799,7 +4799,7 @@ static void ui_build_storage(lv_obj_t *content)
     ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_STATUS, "存储状态");
     ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR,  "清空内容");
     ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化 TF 卡");
-    ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "重置全部");
+    ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "恢复出厂");
 
     ui_pages_grid_set_value(PAGE_STORAGE, UI_STORAGE_ITEM_STATUS, "读取中");
     ui_pages_grid_set_value(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR,  "保留设置");
@@ -4832,7 +4832,7 @@ void ui_pages_storage_armed(int item)
         switch (s_storage_armed_item) {
         case UI_STORAGE_ITEM_CLEAR:  ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容"); break;
         case UI_STORAGE_ITEM_FORMAT: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化 TF 卡"); break;
-        case UI_STORAGE_ITEM_FACTORY: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "重置全部"); break;
+        case UI_STORAGE_ITEM_FACTORY: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "恢复出厂"); break;
         default: break;
         }
     }
@@ -4840,7 +4840,7 @@ void ui_pages_storage_armed(int item)
     if (item == UI_STORAGE_ITEM_FORMAT) {
         ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化（长按确认）");
     } else if (item == UI_STORAGE_ITEM_FACTORY) {
-        ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "重置全部（长按确认）");
+        ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "恢复出厂（长按确认）");
     } else if (item == UI_STORAGE_ITEM_CLEAR) {
         ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容（长按确认）");
     }
@@ -4850,7 +4850,7 @@ void ui_pages_storage_armed(int item)
 /*
  * 执行一个操作。
  *   - 清空内容：同步执行（删几个目录，几秒内）
- *   - 格式化 / 重置全部：长耗时，走**异步**（投递不等待 + 状态轮询）
+ *   - 格式化 / 恢复出厂：长耗时，走**异步**（投递不等待 + 状态轮询）
  * 返回 0 = 已受理（可能在后台跑），负值 = 出错。
  */
 int ui_pages_storage_execute(int item)
@@ -4874,7 +4874,7 @@ int ui_pages_storage_execute(int item)
             ui_toast("正在处理，请稍候");
             return -1;
         }
-        /* 格式化 = 整卡重写；重置全部 = 先清内容（保留 config），再重置档案。 */
+        /* 格式化 = 整卡重写；恢复出厂 = 先清内容（保留 config），再重置档案。 */
         uint8_t op = 14; /* STORAGE_OP_CLEAR_CONTENT */
         if (item == UI_STORAGE_ITEM_FORMAT) {
             op = 13; /* STORAGE_OP_FORMAT_CARD */
@@ -4886,7 +4886,7 @@ int ui_pages_storage_execute(int item)
             ui_toast("操作提交失败");
             return -1;
         }
-        ui_toast(item == UI_STORAGE_ITEM_FORMAT ? "正在格式化，请等待" : "正在重置全部");
+        ui_toast(item == UI_STORAGE_ITEM_FORMAT ? "正在格式化，请勿拔卡" : "正在恢复出厂");
         return 0;
     }
     default:
@@ -4905,7 +4905,7 @@ bool ui_pages_storage_long_press(void)
     switch (item) {
     case UI_STORAGE_ITEM_CLEAR:  ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容"); break;
     case UI_STORAGE_ITEM_FORMAT: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化 TF 卡"); break;
-    case UI_STORAGE_ITEM_FACTORY: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "重置全部"); break;
+    case UI_STORAGE_ITEM_FACTORY: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "恢复出厂"); break;
     default: break;
     }
     ui_pages_storage_execute(item);
