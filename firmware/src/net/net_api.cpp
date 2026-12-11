@@ -424,6 +424,10 @@ static void net_gateway(char *host, size_t host_cap, char *mount, size_t mount_c
 
 /* 扫描缓存：最多记 16 个热点 */
 #define WIFI_SCAN_CACHE_MAX 16
+/* 全量暂存：驱动扫到的热点可能超过缓存上限 —— 先全量拉下来去重排序，再裁到上限。
+ * （旧做法是「读满 16 条就截断，再排序」—— 环境下热点一多，最强 / 可连的热点
+ *   反而可能被提前切掉。） */
+#define WIFI_SCAN_RAW_MAX 24
 /* 连接超时（doc/03 §三：连接热点 12 秒） */
 #define WIFI_CONNECT_TIMEOUT_MS 12000
 /* 扫描最短时长（毫秒）：WiFi.scanComplete() 在核心刚启动扫描时可能先回 0，
@@ -433,6 +437,7 @@ static void net_gateway(char *host, size_t host_cap, char *mount, size_t mount_c
 static volatile bool g_scan_requested = false;  /* UI 请求扫描 */
 static bool g_scan_running = false;             /* 网络任务：正在扫 */
 static struct WifiApInfo g_scan_stage[WIFI_SCAN_CACHE_MAX];  /* 暂存（静态，不占栈） */
+static struct WifiApInfo g_scan_raw[WIFI_SCAN_RAW_MAX];    /* 全量暂存（去重排序前） */
 static struct WifiApInfo g_scan_slots[2][WIFI_SCAN_CACHE_MAX];
 static int g_scan_count_slots[2] = { 0, 0 };
 static bool g_scan_valid_slots[2] = { false, false };
@@ -494,16 +499,24 @@ int net_wifi_get_scan_results(WifiApInfo *out_list, int max_count)
     if ((uint32_t)(millis() - g_scan_started_ms) < WIFI_SCAN_MIN_MS) {
         return -1;  /* 核心刚启动扫描时会先回 0，还没真扫完 */
     }
-    int count = (n < max_count) ? n : max_count;
-    for (int i = 0; i < count; i++) {
+    int raw = (n < WIFI_SCAN_RAW_MAX) ? n : WIFI_SCAN_RAW_MAX;
+    for (int i = 0; i < raw; i++) {
         uint8_t idx = (uint8_t)i;
-        net_str_copy(out_list[i].ssid, sizeof out_list[i].ssid, WiFi.SSID(idx).c_str());
-        out_list[i].rssi = WiFi.RSSI(idx);
+        net_str_copy(g_scan_raw[i].ssid, sizeof g_scan_raw[i].ssid, WiFi.SSID(idx).c_str());
+        g_scan_raw[i].rssi = WiFi.RSSI(idx);
         uint8_t enc = (uint8_t)WiFi.encryptionType(idx);
-        out_list[i].is_encrypted = (enc != (uint8_t)WIFI_AUTH_OPEN);
-        out_list[i].is_saved = false;
+        g_scan_raw[i].is_encrypted = (enc != (uint8_t)WIFI_AUTH_OPEN);
+        g_scan_raw[i].is_saved = false;
     }
     WiFi.scanDelete();
+    /* 先全量去重 + 按信号排序，再裁到上限：
+     * 同名 SSID 只留信号最强的一个，整体信号强的在前。
+     * （排序去重在 wifi_model —— 纯逻辑，主机侧有单测守着。） */
+    int kept = wifi_model_sort_aps(g_scan_raw, raw);
+    int count = (kept < max_count) ? kept : max_count;
+    if (count > 0) {
+        memcpy(out_list, g_scan_raw, (size_t)count * sizeof(struct WifiApInfo));
+    }
     if (g_wifi_state == WIFI_STATE_SCANNING) {
         g_wifi_state = (WiFi.status() == WL_CONNECTED) ? WIFI_STATE_CONNECTED : WIFI_STATE_DISCONNECTED;
     }
@@ -624,8 +637,24 @@ int net_wifi_connect_poll(void)
         return 1;
     }
     if ((int32_t)(millis() - g_conn_deadline) >= 0) {
+        /* 超时了，但驱动此刻说「已连上」→ 按连上处理（DHCP 慢 / 弱网边缘）。 */
+        if (WiFi.status() == WL_CONNECTED) {
+            g_conn_active = false;
+            g_wifi_state = WIFI_STATE_CONNECTED;
+            nvs_set_str(NVS_NS_WIFI, "ssid", g_conn_ssid_cur);
+            nvs_set_str(NVS_NS_WIFI, "pass", g_conn_pass_cur);
+            Serial.printf("[%s] wifi connected (late): %s\n", NET_TAG, g_conn_ssid_cur);
+            g_conn_result = 1;
+            g_conn_result_seq++;
+            return 1;
+        }
         g_conn_active = false;
-        g_wifi_state = WIFI_STATE_AUTH_FAILED;
+        /* 只有驱动明确说「认证失败」才标 AUTH_FAILED —— 那是终态，要用户换密码。
+         * 其余（还在连 / 说不清原因）标未连接：这样慢网后来连上了，
+         * wifi_model_link_state 能把它回正，不会永远卡在「认证失败」。 */
+        g_wifi_state = (WiFi.status() == WL_CONNECT_FAILED)
+                           ? WIFI_STATE_AUTH_FAILED
+                           : WIFI_STATE_DISCONNECTED;
         g_conn_result = -1;
         g_conn_result_seq++;
         return -1;

@@ -31,17 +31,17 @@ constexpr size_t kChunkSamples = 1024;
 
 enum State : uint8_t {
     kIdle = 0,
-    kPending,  /* 已受理，等 Core 0 真正开录 */
+    kPending,   /* 已受理，等 Core 0 真正开录 */
     kRecording,
 };
 
 volatile uint8_t s_state = kIdle;
 volatile uint32_t s_elapsed_ms = 0;
-volatile uint8_t s_level = 0; /* 0~5 音量档，供浮层波形 */
+volatile uint8_t s_level = 0;   /* 0~5 音量档，供浮层波形 */
 
 uint32_t s_start_ms = 0;
-int16_t *s_buf = nullptr;    /* PSRAM 暂存缓冲 */
-size_t s_samples = 0;        /* 已采到的采样点数 */
+int16_t *s_buf = nullptr;       /* PSRAM 暂存缓冲 */
+size_t s_samples = 0;           /* 已采到的采样点数 */
 voice_context_t s_ctx = {};
 /* UI 核设置意图标志，Core 0 消费 */
 volatile bool s_req_start = false;
@@ -58,6 +58,14 @@ void toast(const char *text)
     cmd.kind = 1;
     snprintf(cmd.text, sizeof(cmd.text), "%s", text);
     xQueueSend(hal_ui_command_queue(), &cmd, 0);
+}
+
+void free_buf_if_any(void)
+{
+    if (s_buf != nullptr) {
+        heap_caps_free(s_buf);
+        s_buf = nullptr;
+    }
 }
 
 /** 峰值音量 → 0~5 档（浮层波形用）。 */
@@ -89,8 +97,7 @@ void submit_recording(void)
         xQueueSend(hal_net_request_queue(), &req, 0) != pdTRUE) {
         /* 网络队列都满了 —— 这次没送出去。录音不落盘、不入队
          * （2026-11-26 定：不做离线补传），用户重录一次即可。 */
-        heap_caps_free(s_buf);
-        s_buf = nullptr;
+        free_buf_if_any();
         s_samples = 0;
         s_state = kIdle;
         toast("网络忙，这次没送出去，请再说一次。");
@@ -105,7 +112,6 @@ void submit_recording(void)
     s_state = kIdle;
 }
 
-
 /**
  * 提醒打断录音（doc/03 §3.1）：**录音丢弃**。
  *
@@ -114,6 +120,7 @@ void submit_recording(void)
  */
 void abort_recording(const char *tip)
 {
+    free_buf_if_any();
     s_samples = 0;
     s_level = 0;
     s_elapsed_ms = 0;
@@ -123,10 +130,10 @@ void abort_recording(const char *tip)
     }
 }
 
-
-/** 取消：不落盘、不入队。 */
+/** 取消：不落盘、不入队，释放 PSRAM 缓冲。 */
 void discard_recording(void)
 {
+    free_buf_if_any();
     s_samples = 0;
     s_level = 0;
     s_elapsed_ms = 0;
@@ -190,6 +197,7 @@ bool voice_capture_start(const voice_context_t *ctx)
     if (hal_audio_pcm_queue() == NULL ||
         xQueueSend(hal_audio_pcm_queue(), &s_wake_msg, 0) != pdTRUE) {
         s_req_start = false;
+        free_buf_if_any();
         s_state = kIdle;
         toast("麦克风正忙，请稍后再试。");
         return false;
@@ -293,11 +301,11 @@ void voice_capture_audio_poll(void)
         return;
     }
 
-    /* 停止条件：用户要求停 / 采够了 / **墙钟到 10 秒**。
+    /* 停止条件：用户要求停 / 采够了 / **墙钟到 30 秒**。
      *
      * 墙钟这条是兜底：原来只看样本数，麦克风停摆（读不到数据）时样本数不涨，
      * 录音就永远停不下来 —— 浮层倒计时越走越大，最后显示成 4294952 秒那种
-     * 荒谬数字（无符号下溢）。doc/03 §3.1 的「满 10 秒自动停」是**时间**语义，
+     * 荒谬数字（无符号下溢）。doc/03 §3.1 的「满 30 秒自动停」是**时间**语义，
      * 不该只靠样本数兑现。 */
     if (s_req_stop ||
         (s_state == kRecording &&

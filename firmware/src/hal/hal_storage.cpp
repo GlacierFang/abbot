@@ -5,11 +5,11 @@
  *       + doc/04 §2.3（防掉电原子写入四步）
  *
  * 关键约束：
- *   - 引脚顺序 SD_MMC.setPins(CLK, CMD, D0) —— CLK 在前（doc/02 §3.5 强制）
- *   - 1-Bit 模式挂载
- *   - 掉卡不崩溃：返回 HAL_ERR_UNSUPPORTED，上层切「纯在线阅后即焚模式」
- *   - 写入走四步原子替换：.tmp → flush → 校验长度 → .bak → 重命名
- *   - 剩余空间低于 100MB 时回收 /records/ 下最早创建的记录
+ * - 引脚顺序 SD_MMC.setPins(CLK, CMD, D0) —— CLK 在前（doc/02 §3.5 强制）
+ * - 1-Bit 模式挂载
+ * - 掉卡不崩溃：返回 HAL_ERR_UNSUPPORTED，上层切「纯在线阅后即焚模式」
+ * - 写入走四步原子替换：.tmp → flush → 校验长度 → .bak → 重命名
+ * - 剩余空间低于 100MB 时回收 /records/ 下最早创建的记录
  */
 #include <Arduino.h>
 #include <SD_MMC.h>
@@ -54,6 +54,20 @@ static const kDefaultFile kDefaultFiles[] = {
 
 /* ---------- 底层工具 ---------- */
 
+/**
+ * 剥离路径前缀，返回纯文件名。
+ * ESP32 Arduino SD_MMC 在不同版本下 entry.name() 可能返回 "/books/a.txt"
+ * 或 "a.txt"，统一取最后一个 '/' 之后的部分，避免上层拼接出重复路径。
+ */
+static const char *entry_basename(const char *raw)
+{
+    if (raw == NULL) {
+        return "";
+    }
+    const char *slash = strrchr(raw, '/');
+    return (slash != NULL) ? (slash + 1) : raw;
+}
+
 static bool path_exists(const char *path)
 {
     File f = SD_MMC.open(path);
@@ -84,7 +98,7 @@ static bool remove_if_exists(const char *path)
     return SD_MMC.remove(path);
 }
 
-/* 目录内文件总字节数（递归一层，够用于空间判断） */
+/* 目录内文件总字节数（递归，够用于空间判断） */
 static uint64_t dir_usage(const char *dir_path, int depth)
 {
     uint64_t total = 0;
@@ -100,8 +114,9 @@ static uint64_t dir_usage(const char *dir_path, int depth)
         if (!entry) {
             break;
         }
-        String name = entry.name();
-        if (name != "." && name != "..") {
+        String raw = entry.name();
+        const char *name = entry_basename(raw.c_str());
+        if (name[0] != '\0' && strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
             if (entry.isDirectory()) {
                 String sub = String(dir_path) + "/" + name;
                 total += dir_usage(sub.c_str(), depth + 1);
@@ -225,9 +240,10 @@ hal_status_t hal_storage_list_files(const char *dir_path, void (*cb)(const char 
         if (!entry) {
             break;
         }
-        String name = entry.name();
-        if (name != "." && name != "..") {
-            cb(name.c_str(), ctx);
+        String raw = entry.name();
+        const char *name = entry_basename(raw.c_str());
+        if (name[0] != '\0' && strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
+            cb(name, ctx);
         }
         entry.close();
     }
@@ -260,10 +276,11 @@ hal_status_t hal_storage_delete_dir(const char *path)
         if (!entry) {
             break;
         }
-        String name = entry.name();
+        String raw = entry.name();
+        const char *name = entry_basename(raw.c_str());
         bool is_dir = entry.isDirectory();
         entry.close();
-        if (name == "." || name == "..") {
+        if (name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
             continue;
         }
         String sub = String(path) + "/" + name;
@@ -304,10 +321,10 @@ hal_status_t hal_storage_get_file_mtime(const char *path, uint32_t *out_epoch)
 
 /**
  * 四步原子替换：
- *   ① 写 <file>.tmp 并 flush
- *   ② 校验实际写入字节数 == 预期长度；不一致则删 .tmp 并**保留原正式文件**
- *   ③ 正式文件存在则先删旧 .bak，再把正式文件改名为 .bak
- *   ④ .tmp 改名为正式文件
+ * ① 写 <file>.tmp 并 flush
+ * ② 校验实际写入字节数 == 预期长度；不一致则删 .tmp 并**保留原正式文件**
+ * ③ 正式文件存在则先删旧 .bak，再把正式文件改名为 .bak
+ * ④ .tmp 改名为正式文件
  */
 static hal_status_t atomic_write(const char *path, const uint8_t *data, uint32_t len)
 {

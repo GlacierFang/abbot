@@ -538,7 +538,7 @@ def _weather_snapshot(device_id: str = "") -> Dict[str, Any]:
 # （常常正好是开机画面），看起来像「卡死」。
 _SESSION_FILE = Path(__file__).resolve().parents[1] / "data" / "sessions.json"
 SESSION_COOKIE = "sg_session"
-SESSION_IDLE_TTL = 2 * 3600  # 2 小时无操作闲置过期
+SESSION_IDLE_TTL = 7 * 24 * 3600  # 个人自用：与绝对有效期对齐（7 天）
 SESSION_ABS_TTL = 7 * 24 * 3600  # 7 天绝对过期
 
 

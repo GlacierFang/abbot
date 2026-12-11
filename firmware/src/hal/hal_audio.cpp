@@ -2,19 +2,19 @@
  * hal_audio.cpp —— ICS43434 硅麦 + MAX98357 功放 半双工 I2S
  *
  * 契约: abbot/doc/02 §3.3
- *   - 引脚：BCLK/SCK=41，LRCLK/WS=42，DIN(功放)=14，SD(硅麦)=1，统一挂 I2S_NUM_0
- *   - 严格半双工状态机，杜绝总线冲突与回声：
- *       IDLE     —— 卸载 I2S DMA，功放静音，降低功耗
- *       RECORDING—— I2S_MODE_MASTER|I2S_MODE_RX，16000Hz，
- *                    I2S_COMM_FORMAT_STAND_I2S（标准 Philips），
- *                    通道槽宽 32-bit（右移 16 位取高 16-bit 有效 PCM），单声道
- *       PLAYING  —— **必须先 i2s_driver_uninstall(I2S_NUM_0) 释放 RX**，
- *                    再以 I2S_MODE_MASTER|I2S_MODE_TX 重装（16000Hz/16-bit/Mono）
- *   - ICS43434 专属时序：每次切入 RECORDING 启动 DMA 后，
- *                    **强制丢弃前 30ms（480 个采样点）的唤醒瞬态**，
- *                    消除上电"噗"声爆音与直流偏置漂移
- *   - 录音缓冲在 PSRAM 预分配 320KB（硬上限 10 秒）
- *   - 硅麦声道用宏 MIC_I2S_CHANNEL 适配，默认左声道
+ * - 引脚：BCLK/SCK=41，LRCLK/WS=42，DIN(功放)=14，SD(硅麦)=1，统一挂 I2S_NUM_0
+ * - 严格半双工状态机，杜绝总线冲突与回声：
+ *   IDLE     —— 卸载 I2S DMA，功放静音，降低功耗
+ *   RECORDING—— I2S_MODE_MASTER|I2S_MODE_RX，16000Hz，
+ *               I2S_COMM_FORMAT_STAND_I2S（标准 Philips），
+ *               通道槽宽 32-bit（右移 16 位取高 16-bit 有效 PCM），单声道
+ *   PLAYING  —— **必须先 i2s_driver_uninstall(I2S_NUM_0) 释放 RX**，
+ *               再以 I2S_MODE_MASTER|I2S_MODE_TX 重装（16000Hz/16-bit/Mono）
+ * - ICS43434 专属时序：每次切入 RECORDING 启动 DMA 后，
+ *   **强制丢弃前 30ms（480 个采样点）的唤醒瞬态**，
+ *   消除上电"噗"声爆音与直流偏置漂移
+ * - 录音缓冲在 PSRAM 预分配 320KB（硬上限 10 秒，主录音模块走 960KB 缓冲）
+ * - 硅麦声道用宏 MIC_I2S_CHANNEL 适配，默认左声道
  *
  * 音量：MAX98357 是 D 类功放，**没有 I2C 音量寄存器**，
  * 板级引脚矩阵里也没有增益/静音脚，因此 1~5 档以软件增益实现
@@ -41,6 +41,7 @@ static const char *TAG = "hal_audio";
 
 /* 软件音量档位 1~5 → 增益 20% ~ 100% */
 static const int kVolumeGain[6] = {0, 1, 2, 3, 4, 5};
+
 typedef enum {
     AUDIO_IDLE = 0,
     AUDIO_RECORDING,
@@ -55,19 +56,7 @@ static bool s_muted = false;
 static volatile bool s_stop_playback = false;
 
 /* ---------- 播放让位守卫（F4-5：半双工，录音优先） ---------- */
-/*
- * 「语音代次守卫」—— 播放期间如果用户抢占了语音（开始录音 / 发起新提问），
- * 这一段播报就该**立刻让位**：ICS43434 与 MAX98357 共用一条 I2S，
- * 录音与播报不能同时进行（半双工铁律，doc/02 §3.3）。
- *
- * 为什么用「代次」而不是「当前有没有人在录音」：
- *   用户长按录音 → 说话 → 松手，录音状态很快就结束了；
- *   但那次语音还没播完 —— 靠瞬时状态判断不出来，靠「代次变了」判断得出来。
- *
- * s_play_gen != 0 表示「本次播放受守卫约束」。
- */
 static volatile uint32_t s_play_gen = 0;
-/* 上一次播放是不是被用户抢占掉的（= 让位，而不是自然播完）。 */
 static volatile bool s_play_aborted = false;
 
 void hal_audio_set_voice_gen_guard(uint32_t voice_gen)
@@ -131,6 +120,8 @@ hal_status_t hal_audio_init(void)
     s_state = AUDIO_IDLE;
     s_volume = 3;
     s_muted = false;
+    s_stop_playback = false;
+    s_play_aborted = false;
     Serial.printf("[%s] init ok (%dHz/%dbit/mono)\n", TAG, AUDIO_SAMPLE_RATE, AUDIO_BITS);
     return HAL_OK;
 }
@@ -194,7 +185,7 @@ hal_status_t hal_audio_start_record(void)
 /**
  * 从驱动取一段 PCM。
  * 同时写入 PSRAM 环形缓冲（保留最近 10 秒），并拷贝给调用方。
- * 返回实际取到的采样点数；0 表示驱动已无数据。
+ * 返回实际取到的采样点数；负值为错误码。
  */
 int hal_audio_read_chunk(int16_t *dst, size_t samples)
 {
@@ -250,6 +241,7 @@ hal_status_t hal_audio_play_wav_file(const char *path)
         return HAL_ERR_INVALID;
     }
     s_play_aborted = false;
+    s_stop_playback = false;
 
     File f = SD_MMC.open(path);
     if (!f) {
@@ -292,7 +284,8 @@ hal_status_t hal_audio_play_wav_file(const char *path)
     int16_t pcm[AUDIO_CHUNK_MAX];
     for (;;) {
         if (s_stop_playback) {
-            break;   /* 关机流程要求立刻停 */
+            s_stop_playback = false;
+            break; /* 关机流程要求立刻停 */
         }
         /* F4-5：用户抢占了语音（长按录音 / 新提问）→ 这次播报让位。
          * 让位不是失败：上层据此只清状态行，不报错、不重试。 */
@@ -343,7 +336,7 @@ hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples)
         return HAL_ERR_INVALID;
     }
     if (s_stop_playback) {
-        return HAL_OK;   /* 关机中：不往功放送任何 PCM */
+        return HAL_OK; /* 关机中：不往功放送任何 PCM */
     }
     if (s_state != AUDIO_PLAYING) {
         /* 半双工纪律：释放可能存在的 RX，再装 TX */
@@ -397,16 +390,11 @@ hal_status_t hal_audio_stop_playback(void)
     return HAL_OK;
 }
 
-/* ===================== 设备端合成提示音 =====================
- *
- * 为什么合成而不是放文件：仓库里没有 LittleFS 分区，也没有 ding.wav 资产
- * （doc/04 §二 的存储铁律与实现曾经矛盾，本轮已按实现修正）。
- * 提示音直接在设备上算出来推到 MAX98357，不依赖任何文件。
- */
+/* ===================== 设备端合成提示音 ===================== */
 
 /** 四分之一周期正弦表（64 段，幅度 0~32767），共 256 点一圈。 */
 static const int16_t kToneQuarter[65] = {
-    0, 804, 1608, 2410, 3212, 4011, 4808, 5602, 6393, 7179, 7962, 8739, 9512, 10278,
+    0,     804,   1608,  2410,  3212,  4011,  4808,  5602,  6393,  7179,  7962,  8739,  9512,  10278,
     11039, 11793, 12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530, 18204, 18868,
     19519, 20159, 20787, 21403, 22005, 22594, 23170, 23731, 24279, 24811, 25329, 25832,
     26319, 26790, 27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956, 30273, 30571,
@@ -417,8 +405,8 @@ static const int16_t kToneQuarter[65] = {
 /** 取一圈正弦的一个样点（phase 为 0~255 的整数相位）。 */
 static inline int16_t tone_sine(uint16_t phase)
 {
-    uint8_t quad = (uint8_t)(phase >> 6);   /* 0~3 */
-    uint8_t idx = (uint8_t)(phase & 0x3F);  /* 0~63 */
+    uint8_t quad = (uint8_t)(phase >> 6); /* 0~3 */
+    uint8_t idx = (uint8_t)(phase & 0x3F); /* 0~63 */
     switch (quad) {
     case 0:
         return kToneQuarter[idx];
@@ -459,7 +447,6 @@ hal_status_t hal_audio_play_tone(uint16_t freq_hz, uint16_t duration_ms)
     s_state = AUDIO_PLAYING;
 
     const int gain = kVolumeGain[s_volume];
-    /* 每采样点的相位步进 = 频率 / 采样率 * 256 */
     uint32_t phase_step = ((uint32_t)freq_hz * 256u) / AUDIO_SAMPLE_RATE;
     uint16_t phase = 0;
     uint32_t total = (uint32_t)AUDIO_SAMPLE_RATE * duration_ms / 1000u;

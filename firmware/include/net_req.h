@@ -3,11 +3,11 @@
  *
  * 与 `include/net_client.h` 同层：同一份实现可在 ESP32 固件与主机侧 native 测试中编译。
  * `net_client.h` 管密码学原语（签名/加密/解密），本文件管**协议形状**：
- *   - 组装业务明文 JSON（study/solve、study/voice）；
- *   - 按 doc/05 §5.1 自动注入 `edu_stage` / `enrollment_year` / `device_remaining_quota`；
- *   - 拼 URL（区分「签名用的纯路径」与「实际请求用的挂载前缀路径」）；
- *   - 解析 HTTP 响应（Content-Length 与 chunked 两种收包方式），取出
- *     `X-Resp-Signature` 与响应体原始字节（验签必须用**原始字节**）。
+ * - 组装业务明文 JSON（study/solve、study/voice）；
+ * - 按 doc/05 §5.1 自动注入 `edu_stage` / `enrollment_year` / `device_remaining_quota`；
+ * - 拼 URL（区分「签名用的纯路径」与「实际请求用的挂载前缀路径」）；
+ * - 解析 HTTP 响应（Content-Length 与 chunked 两种收包方式），取出
+ *   `X-Resp-Signature` 与响应体原始字节（验签必须用**原始字节**）。
  *
  * 铁律（doc/05 §3.2）：签名 PATH 恒为**纯 API 路径**，不含域名、不含 query、
  * 不含 `/abbot` 挂载前缀；实际请求 URL 才带挂载前缀。
@@ -38,9 +38,9 @@ extern "C" {
 
 /* ---------- 档案注入上下文（doc/05 §5.1） ---------- */
 typedef struct {
-    char edu_stage[16];         /* 例："JUNIOR" */
-    int enrollment_year;        /* 例：2026 */
-    int device_remaining_quota; /* 仅供对账，不参与放行判定 */
+    char edu_stage[16];          /* 例："JUNIOR" */
+    int enrollment_year;         /* 例：2026 */
+    int device_remaining_quota;  /* 仅供对账，不参与放行判定 */
 } nr_profile_t;
 
 /**
@@ -48,10 +48,10 @@ typedef struct {
  * 协议字段名只存在于 net_req.c 这一层，UI 只认这个结构 —— UI 不解析协议。
  */
 typedef struct {
-    char status[24];                /* SOLVED / NEED_DRAFT 等 */
-    char display_markdown[1024];     /* 逐步解析正文 */
-    char feynman_question[256];      /* 费曼反问 */
-    char speech_text[256];           /* 语音转写（边说边拍时） */
+    char status[24];             /* SOLVED / NEED_DRAFT 等 */
+    char display_markdown[2048]; /* 逐步解析正文（扩容至 2KB，避免长推导被截断） */
+    char feynman_question[256];  /* 费曼反问 */
+    char speech_text[256];       /* 语音转写（边说边拍时） */
     /*
      * 学生这一轮**说的话**（ASR 转写）—— 只有 /api/v1/study/voice 的应答里才有。
      * 语音问答页是**对话式**的：要把「你问了什么」显示成一条消息，
@@ -60,13 +60,13 @@ typedef struct {
     char transcript[160];
     /*
      * 这次应答来自**哪个上下文**（服务端回显）：
-     *   "voice"  = 语音问答页（答案留在本页，像聊天）
-     *   "card"   = 卡片追问（跳解题步骤页）
-     *   "result" = 口述思路（跳解题步骤页）
+     * "voice" = 语音问答页（答案留在本页，像聊天）
+     * "card"  = 卡片追问（跳解题步骤页）
+     * "result"= 口述思路（跳解题步骤页）
      * 拍题应答没有这个字段 → 这里是空串（按拍题处理）。
      */
     char context_page[16];
-    bool has_audio;                  /* 是否附带语音 */
+    bool has_audio;              /* 是否附带语音 */
     /* F6-2：卡片追问时 —— 学生的回答**对不对**（true=答对）。
      * 服务端由 AI 判定（它手里有卡片的准答案）；
      * 老服务端没这个字段时按 false（不算答对，不记已学）。 */
@@ -81,7 +81,7 @@ typedef struct {
      * 设备端**不抽 token、不重拼 URL** —— 原样拿去下载。
      */
     char audio_url[256];
-    int effective_remaining_quota;   /* 网关判定的剩余配额 */
+    int effective_remaining_quota; /* 网关判定的剩余配额 */
 } nr_solve_result_t;
 
 /** `/config/profile.json` 解析结果（设备本地档案，doc/04 §3.1）。 */
@@ -99,18 +99,18 @@ typedef struct {
  * 都归到这一种（同一个空态），UI 不得显示 0℃ 或破折号。
  */
 typedef struct {
-    bool valid;                       /* 有没有可用读数 */
-    int temp;                         /* 摄氏度（整数） */
-    char text[32];                    /* 中文天气描述，如「晴间多云」 */
+    bool valid;      /* 有没有可用读数 */
+    int temp;        /* 摄氏度（整数） */
+    char text[32];   /* 中文天气描述，如「晴间多云」 */
 } nr_weather_t;
 
 /* ---------- HTTP 响应解析结果 ---------- */
 typedef struct {
-    int status_code;             /* HTTP 状态码，未解析出时为 0 */
-    char resp_signature[65];     /* `X-Resp-Signature`（小写十六进制），缺失时为空串 */
-    const char *body;            /* 响应体原始字节起点（指向调用方给的 raw 缓冲） */
-    size_t body_len;             /* 响应体长度（chunked 时为解码后的长度） */
-    bool chunked;                /* 是否走了 chunked 收包 */
+    int status_code;        /* HTTP 状态码，未解析出时为 0 */
+    char resp_signature[65];/* `X-Resp-Signature`（小写十六进制），缺失时为空串 */
+    const char *body;       /* 响应体原始字节起点（指向调用方给的 raw 缓冲） */
+    size_t body_len;        /* 响应体长度（chunked 时为解码后的长度） */
+    bool chunked;           /* 是否走了 chunked 收包 */
 } nr_http_response_t;
 
 /**
@@ -130,10 +130,10 @@ int nr_build_ota_url(const char *host, const char *mount,
 
 /** `POST /api/v1/study/solve` 明文（doc/05 §5.1）。
  *
- *  pack_id / card_id = 当前卡片上下文，键名与语音链路一致
- *  （`context.pack_id` / `context.card_id`，doc/05 §4.3 / §5.1）。
- *  没有卡片上下文时传 NULL 或空串 —— 明文里仍然带这两个键、值为空，
- *  服务端据此退化为「纯画面 + 语音」讲解。
+ * pack_id / card_id = 当前卡片上下文，键名与语音链路一致
+ * （`context.pack_id` / `context.card_id`，doc/05 §4.3 / §5.1）。
+ * 没有卡片上下文时传 NULL 或空串 —— 明文里仍然带这两个键、值为空，
+ * 服务端据此退化为「纯画面 + 语音」讲解。
  */
 int nr_build_solve_plain(const nr_profile_t *prof, const char *session_id,
                          const char *pack_id, const char *card_id,
@@ -195,9 +195,9 @@ int nr_build_bootstrap_plain_ex(const char *device_id, const char *fw_version,
 /**
  * `POST /api/v1/device/clock` 明文（校时上报，doc/05 §5.3）。
  *
- *  - `epoch`：Unix 秒（**UTC 时刻**）
- *  - `local_time`：`"YYYY-MM-DDTHH:MM:SS"`（**UTC+8 墙钟**）
- *  - `source`：`"ntp"`（在线校时；设备端已无手动校时入口，F9-1）
+ * - `epoch`：Unix 秒（**UTC 时刻**）
+ * - `local_time`：`"YYYY-MM-DDTHH:MM:SS"`（**UTC+8 墙钟**）
+ * - `source`：`"ntp"`（在线校时；设备端已无手动校时入口，F9-1）
  *
  * 服务端只把这份墙钟存成**副本**（设备自己的 RTC + NVS 才是权威，doc/04 §1.3）；
  * 上报失败不影响设备本地校时结果。
@@ -246,11 +246,6 @@ typedef struct {
 } nr_pending_t;
 
 /**
- * 解析待同步资产数组。`array_key` 取 `pending_packs` / `pending_books`，
- * `id_key` 取 `pack_id` / `book_id`。
- * 返回 0 成功（`*out_count` 为解析到的条数）；-1 参数非法。
- */
-/**
  * 取「字符串数组」（bootstrap 的 books_manifest 用）：
  *
  * `out` 是二维数组：第 i 项写在 `out + i*item_cap`，每项 item_cap 字节（含结尾 NUL）。
@@ -265,12 +260,12 @@ int nr_parse_pending(const char *json, size_t len, const char *array_key, const 
 
 typedef struct {
     int has_update;
-    int force_update;      /* 网关要求必须升级 */
+    int force_update;     /* 网关要求必须升级 */
     char latest_ver[24];
     char sha256[65];
     uint32_t size;
     char bin_url[224];
-    char changelog[256];   /* 更新说明（超长截断） */
+    char changelog[256];  /* 更新说明（超长截断） */
 } nr_ota_t;
 
 /** 解析 OTA 检查应答。返回 0 成功；-1 参数非法。 */
@@ -288,9 +283,9 @@ int nr_build_download_url(const char *base, const char *token, char *out, size_t
 
 /**
  * 把服务端 `storage/` 下的相对路径映射成设备 TF 卡路径：
- *   packs/<id>/xxx   -> /subjects/<id>/xxx
- *   books/<name>.xxx -> /books/<name>.xxx
- *   schedules/xxx    -> /config/xxx
+ *   packs/<id>/xxx     -> /subjects/<id>/xxx
+ *   books/<name>.xxx   -> /books/<name>.xxx
+ *   schedules/xxx      -> /config/xxx
  * 返回 0 成功；-1 无法识别的前缀。
  */
 int nr_map_rel_path(const char *rel_path, char *out, size_t out_cap);
@@ -305,7 +300,7 @@ int nr_json_get_string(const char *json, size_t len, const char *key,
  * 解题步骤正文可能很长，截断比整条丢弃可用；返回值是写入的字节数（不含结尾 NUL）。
  */
 int nr_json_get_string_trunc(const char *json, size_t len, const char *key,
-                              char *out, size_t out_cap);
+                             char *out, size_t out_cap);
 
 /**
  * 解析拍题应答明文 -> `nr_solve_result_t`。
@@ -317,9 +312,9 @@ int nr_parse_solve_result(const char *json, size_t len, nr_solve_result_t *out);
  * 从 bootstrap 应答明文里取天气 -> `nr_weather_t`。
  *
  * 返回值：
- *   0  取到可用读数（temp 与 text 都有）；
- *   1  应答里没有可用天气（缺 `weather`、空对象、缺 temp、缺 text —— 全是同一个空态）；
- *  -1  入参非法。
+ *   0 取到可用读数（temp 与 text 都有）；
+ *   1 应答里没有可用天气（缺 `weather`、空对象、缺 temp、缺 text —— 全是同一个空态）；
+ *  -1 入参非法。
  */
 int nr_parse_weather(const char *json, size_t len, nr_weather_t *out);
 

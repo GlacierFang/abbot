@@ -107,12 +107,14 @@
     <h1>学伴终端 · 管理台</h1>
     <p class="sub">请输入管理员密码</p>
     <div class="card">
-      <label for="pwd">密码</label>
-      <input id="pwd" type="password" placeholder="请输入管理员密码" autocomplete="current-password">
-      <div class="msg" id="loginMsg"></div>
-      <div class="row" style="margin-top:12px">
-        <button onclick="doLogin()">登录</button>
-      </div>
+      <form id="loginForm" onsubmit="event.preventDefault(); doLogin();">
+        <label for="pwd">密码</label>
+        <input id="pwd" name="password" type="password" placeholder="请输入管理员密码" autocomplete="current-password">
+        <div class="msg" id="loginMsg"></div>
+        <div class="row" style="margin-top:12px">
+          <button type="submit">登录</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -589,7 +591,6 @@ async function saveOtaPolicy(){
   show($('otaMsg'), r.j.msg||'已保存', r.j.ok?'ok':'err');
 }
 
-$('pwd').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
 </script>
 
 

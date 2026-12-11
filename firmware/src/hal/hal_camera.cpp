@@ -2,15 +2,15 @@
  * hal_camera.cpp —— OV5640 拍题与自动对焦
  *
  * 契约: abbot/doc/02 §3.2
- *   - XCLK = 12MHz（降频提升长排线抗干扰，消除画面绿条/花屏）
- *   - PIXFORMAT_JPEG，jpeg_quality = 10（高质量压缩）
- *   - fb_count = 1，fb_location = CAMERA_FB_IN_PSRAM
- *   - 两级分辨率：预览 FRAMESIZE_HVGA；抓拍切 FRAMESIZE_UXGA，
- *     丢弃切换后的前 2 帧缓冲（等自动曝光/白平衡稳定），抓第 3 帧
- *   - VCM 自动对焦固件（约 4KB 寄存器序列）以 const uint8_t 数组编译进固件 Flash，
- *     开机经 SCCB 写入摄像头寄存器；**严禁从 TF 卡动态读取加载补丁**
- *   - 触发单次对焦（0x3022 = 0x03），轮询状态寄存器 0x3029，
- *     **1500ms 强制超时熔断** —— 超时立即终止等待并直接抓拍，绝不卡死
+ * - XCLK = 12MHz（降频提升 21mm 长排线抗干扰，消除画面绿条/花屏）
+ * - PIXFORMAT_JPEG，jpeg_quality = 10（高质量压缩）
+ * - fb_count = 1，fb_location = CAMERA_FB_IN_PSRAM
+ * - 两级分辨率：预览 FRAMESIZE_HVGA；抓拍切 FRAMESIZE_UXGA，
+ *   丢弃切换后的前 2 帧缓冲（等自动曝光/白平衡稳定），抓第 3 帧
+ * - VCM 自动对焦固件（约 4KB 寄存器序列）以 const uint8_t 数组编译进固件 Flash，
+ *   开机经 SCCB 写入摄像头寄存器；**严禁从 TF 卡动态读取加载补丁**
+ * - 触发单次对焦（0x3022 = 0x03），轮询状态寄存器 0x3029，
+ *   **1500ms 强制超时熔断** —— 超时立即终止等待并直接抓拍，绝不卡死
  *
  * 总线设计：OV5640 的 SCCB 与 MAX17043 物理共享 I2C_NUM_0（GPIO 4/5）。
  * 这里让摄像头**复用已配置好的共享总线**（pin_sccb_sda = -1 + sccb_i2c_port），
@@ -30,29 +30,29 @@
 #include "hal_shared.h"
 #include "ov5640_af_firmware.h"
 #include "af_state.h"
+#include "preview_pool.h"
 
 static const char *TAG = "hal_camera";
 
 /* LEDC 通道分配：背光占 channel 0（见 hal_display.cpp 的 BL_PWM_CHANNEL），
  * 摄像头 XCLK 另取 channel 2 / timer 1，两者互不干扰。 */
 #define CAM_LEDC_CHANNEL LEDC_CHANNEL_2
-#define CAM_LEDC_TIMER LEDC_TIMER_1
+#define CAM_LEDC_TIMER   LEDC_TIMER_1
 
 /* OV5640 AF 相关寄存器（对齐上游 ov5640_af.c 与 doc/02 §3.2） */
-#define OV5640_CMD_MAIN 0x3022  /* AF 命令 */
-#define OV5640_CMD_ACK 0x3023
-#define OV5640_CMD_PARA0 0x3024
-#define OV5640_CMD_PARA4 0x3028
+#define OV5640_CMD_MAIN      0x3022 /* AF 命令 */
+#define OV5640_CMD_ACK       0x3023
+#define OV5640_CMD_PARA0     0x3024
+#define OV5640_CMD_PARA4     0x3028
 #define OV5640_CMD_FW_STATUS 0x3029 /* AF 固件状态 */
-#define OV5640_MCU_CTRL 0x3000 /* AF MCU 控制 */
+#define OV5640_MCU_CTRL      0x3000 /* AF MCU 控制 */
 
-#define OV5640_AF_TRIG_SINGLE 0x03
+#define OV5640_AF_TRIG_SINGLE    0x03
 #define OV5640_FW_STATUS_FOCUSED 0x10
 
 /* AF 固件装载区起始地址 */
 #define OV5640_AF_FW_BASE 0x8000
 
-/* 对焦轮询上限（doc/02 §3.2 强制） */
 /* 熔断时限（1500ms）—— 与状态机里的 AF_TIMEOUT_MS 同一个值，避免两处漂移。 */
 #define AF_POLL_TIMEOUT_MS AF_TIMEOUT_MS
 
@@ -169,9 +169,6 @@ af_state_t hal_camera_af_state(void)
 
 /* ---------- 取景预览（F4-1） ---------- */
 
-/* 相机字节序开关：true = 逐像素交换两个字节。
-   真机若花屏/颜色反相，就是相机字节序与面板相反 —— 打开这个开关即可
-   （doc §五 B0 ⑤ 的遗留项：上游没声明字节序，只能真机确认）。 */
 static bool s_preview_swap = false;
 static bool s_preview_active = false;
 
@@ -185,9 +182,11 @@ static void cam_set_format(pixformat_t fmt, framesize_t size);
 
 static void cam_restore_after_capture(void)
 {
-    if (s_preview_active) {
+    /* 联合检查实时预览开关：若抓拍期间用户已退出拍题页，直接切回 JPEG 待机 */
+    if (s_preview_active && preview_pool_is_active()) {
         cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_HVGA);
     } else {
+        s_preview_active = false;
         cam_set_format(PIXFORMAT_JPEG, FRAMESIZE_HVGA);
     }
 }
@@ -242,7 +241,7 @@ hal_status_t hal_camera_preview_grab(uint8_t *dst, uint32_t dst_len)
     }
     uint32_t n = (fb->len < dst_len) ? fb->len : dst_len;
     memcpy(dst, fb->buf, n);
-    esp_camera_fb_return(fb);   /* 驱动缓冲立刻归还（fb_count=1，不能占着） */
+    esp_camera_fb_return(fb); /* 驱动缓冲立刻归还（fb_count=1，不能占着） */
     if (s_preview_swap) {
         uint32_t i;
         for (i = 0; i + 1 < n; i += 2) {
@@ -304,7 +303,7 @@ hal_status_t hal_camera_init(void)
     }
     s_sensor_addr = s->slv_addr;
 
-    /* AF 固件装载（编译进 Flash，不读 TF 卡） */
+    /* OV5640 VCM AF 固件装载（编译进 Flash，不读 TF 卡） */
     if (!hal_i2c_acquire()) {
         Serial.printf("[%s] i2c busy, skip AF firmware load\n", TAG);
         return HAL_ERR_TIMEOUT;
@@ -313,7 +312,7 @@ hal_status_t hal_camera_init(void)
     hal_i2c_release();
 
     s_initialized = true;
-    Serial.printf("[%s] ready, sensor addr=0x%02X, xclk=%dHz\n", TAG, s_sensor_addr,
+    Serial.printf("[%s] OV5640 AF ready, sensor addr=0x%02X, xclk=%dHz\n", TAG, s_sensor_addr,
                   (int)CAM_XCLK_HZ);
     return HAL_OK;
 }

@@ -2,29 +2,23 @@
  * ota_client_esp.c —— OTA 升级客户端的**设备侧**实现
  *
  * 完整流程（doc/04 固件升级章节，顺序不可换）：
- *   1. 前置采样：静置状态连续采样 3 次（间隔 50ms）电池电压取均值，
- *      avg_mv >= 3600mV 且 RSSI >= -75dBm 才允许启动 OTA；
- *   2. 查更新：GET /api/v1/ota/check（走标准设备签名 Header）；
- *   3. 下载：边下边写，**每 4KB 喂一次看门狗**；
- *   4. 三重校验：首字节 0xE9 / 字节数与声明一致且不超分区容量 / 流式 SHA-256；
- *   5. 写备用分区：esp_ota_get_next_update_partition() -> begin -> write -> end；
- *   6. 标记启动：esp_ota_set_boot_partition() + NVS 写「待验证升级」标记；
- *   7. 重启后自检：外设初始化成功 + 稳定 20 秒 + task_ui_fsm 心跳 >= 50
- *      -> 才 esp_ota_mark_app_valid_cancel_rollback()；
- *      不通过 -> 把启动分区指回旧分区并重启（自己实现回滚，不依赖引导器）。
+ * 1. 前置采样：静置状态连续采样 3 次（间隔 50ms）电池电压取均值，
+ *    avg_mv >= 3600mV 且 RSSI >= -75dBm 才允许启动 OTA；
+ * 2. 查更新：GET /api/v1/ota/check（走标准设备签名 Header）；
+ * 3. 下载：边下边写，**每 4KB 喂一次看门狗**；
+ * 4. 三重校验：首字节 0xE9 / 字节数与声明一致且不超分区容量 / 流式 SHA-256；
+ * 5. 写备用分区：esp_ota_get_next_update_partition() -> begin -> write -> end；
+ * 6. 标记启动：esp_ota_set_boot_partition() + NVS 写「待验证升级」标记；
+ * 7. 重启后自检：外设初始化成功 + 稳定 20 秒 + task_ui_fsm 心跳 >= 50
+ *    -> 才 esp_ota_mark_app_valid_cancel_rollback()；
+ *    不通过 -> 把启动分区指回旧分区并重启（自己实现回滚，不依赖引导器）。
  *
  * ⚠️ **OTA 失败绝不能变砖**（本文件的最高约束）：
- *   - 校验不过 -> esp_ota_abort()，启动分区一个字都没动，设备照常跑旧版本；
- *   - 写分区失败 -> esp_ota_abort()，同上；
- *   - 新固件自检不过 -> 启动分区指回旧分区 + 重启；
- *   - 新固件连续启动都过不了自检（崩溃循环）-> 第 N 次启动直接退回旧分区，
- *     绝不会无限刷成砖。
- *
- * 关于「Arduino 核心会不会自动 mark valid」：
- *   本实现**不依赖**核心的行为 —— 自检与显式 mark 全部由本文件自己做，
- *   且自检放在 setup() 里**阻塞执行**（setup() 不返回，核心就没有机会插手）；
- *   万一核心在 setup() 之前就标了 VALID，回滚也由本文件的 NVS 标记 +
- *   「指回旧分区 + 重启」兜住，不依赖引导器的自动回滚。
+ * - 校验不过 -> esp_ota_abort()，启动分区一个字都没动，设备照常跑旧版本；
+ * - 写分区失败 -> esp_ota_abort()，同上；
+ * - 新固件自检不过 -> 启动分区指回旧分区 + 重启；
+ * - 新固件连续启动都过不了自检（崩溃循环）-> 第 N 次启动直接退回旧分区，
+ *   绝不会无限刷成砖。
  */
 
 #include <Arduino.h>
@@ -48,15 +42,16 @@
 static const char *TAG = "ota";
 
 /* ---------- NVS：待验证升级标记 ---------- */
-#define NVS_NS_OTA "ota"
+#define NVS_NS_OTA      "ota"
 #define NVS_KEY_PENDING "pending" /* 待验证升级：目标版本号（非空 = 有待验证的升级） */
-#define NVS_KEY_TARGET "target"   /* 待验证升级：目标分区标签（ota_0 / ota_1） */
-#define NVS_KEY_TRIES "tries"     /* 待验证升级：本次固件的启动尝试次数 */
+#define NVS_KEY_TARGET  "target"  /* 待验证升级：目标分区标签（ota_0 / ota_1） */
+#define NVS_KEY_TRIES   "tries"   /* 待验证升级：本次固件的启动尝试次数 */
 
-/* ---------- 自检参数（doc/04） ---------- */
-#define OTA_SELFCHECK_STABLE_MS 20000u /* 稳定运行满 20 秒 */
-#define OTA_SELFCHECK_MIN_BEATS 50u    /* task_ui_fsm 主循环心跳计数下限 */
-#define OTA_SELFCHECK_MAX_TRIES 2u     /* 连续启动几次过不了自检就退回旧分区 */
+/* ---------- 自检与下载超时参数（doc/04） ---------- */
+#define OTA_SELFCHECK_STABLE_MS    20000u /* 稳定运行满 20 秒 */
+#define OTA_SELFCHECK_MIN_BEATS    50u    /* task_ui_fsm 主循环心跳计数下限 */
+#define OTA_SELFCHECK_MAX_TRIES    2u     /* 连续启动几次过不了自检就退回旧分区 */
+#define OTA_STREAM_IDLE_TIMEOUT_MS 30000u /* 下载流式无数据超时熔断（30 秒） */
 
 /* ===================== 全局状态 ===================== */
 
@@ -276,7 +271,7 @@ static bool ota_sample_battery(int *out_avg_mv)
 
 /** 解析绝对地址：scheme://host[:port]/path?query */
 static bool ota_parse_url(const char *url, char *host, size_t host_cap,
-                           uint16_t *port, char *path, size_t path_cap)
+                          uint16_t *port, char *path, size_t path_cap)
 {
     if (url == NULL || host == NULL || path == NULL) {
         return false;
@@ -375,20 +370,27 @@ static ota_result_t ota_download_write_and_activate(const char *bin_url,
     client.print("\r\n");
     client.print("Connection: close\r\n\r\n");
 
-    /* ---- 读响应头 ---- */
+    /* ---- 读响应头（带无数据超时保护，防止服务端半开连接死锁） ---- */
     char head[512];
     size_t head_len = 0;
     bool head_done = false;
+    uint32_t last_rx_ms = millis();
     while (!head_done) {
         int c = client.read();
         if (c < 0) {
             if (!client.connected()) {
                 break;
             }
+            if ((uint32_t)(millis() - last_rx_ms) >= OTA_STREAM_IDLE_TIMEOUT_MS) {
+                client.stop();
+                Serial.printf("[%s] 读响应头超时\n", TAG);
+                return OTA_ERR_NET;
+            }
             esp_task_wdt_reset();
             delay(2);
             continue;
         }
+        last_rx_ms = millis();
         if (head_len + 1 >= sizeof(head)) {
             client.stop();
             return OTA_ERR_HTTP;
@@ -423,13 +425,11 @@ static ota_result_t ota_download_write_and_activate(const char *bin_url,
     }
 
     /* ---- 目标分区（备用分区，绝不是正在跑的那个） ---- */
-    /* 传 NULL = 从当前运行的分区往后找下一个可写分区（跑 app0 得 app1，反之亦然） */
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL || target->size < OTA_APP_PARTITION_SIZE) {
         client.stop();
         return OTA_ERR_INTERNAL;
     }
-    /* 声明的大小超了分区容量 —— 不用下，直接拒 */
     if (expect_size > target->size) {
         client.stop();
         Serial.printf("[%s] 固件 %u 字节超分区 %u 字节\n", TAG, (unsigned)expect_size,
@@ -454,6 +454,7 @@ static ota_result_t ota_download_write_and_activate(const char *bin_url,
     uint32_t received = 0;
     bool magic_checked = false;
     ota_result_t err = OTA_OK;
+    last_rx_ms = millis();
 
     while (received < expect_size) {
         int avail = client.available();
@@ -464,6 +465,7 @@ static ota_result_t ota_download_write_and_activate(const char *bin_url,
                 err = OTA_ERR_HTTP;
                 break;
             }
+            last_rx_ms = millis();
             /* 校验 1：首字节魔数 —— 不是 0xE9 就不是可用的 ESP32 应用镜像 */
             if (!magic_checked) {
                 if (!ota_check_magic(buf[0])) {
@@ -478,7 +480,6 @@ static ota_result_t ota_download_write_and_activate(const char *bin_url,
                 break;
             }
             if (esp_ota_write(handle, buf, n) != ESP_OK) {
-                /* 真实 API 返回 esp_err_t（不是字节数），成功即 ESP_OK */
                 err = OTA_ERR_FLASH;
                 break;
             }
@@ -492,6 +493,12 @@ static ota_result_t ota_download_write_and_activate(const char *bin_url,
             }
             if (g_cancel) {
                 err = OTA_ERR_INTERNAL;
+                break;
+            }
+            if ((uint32_t)(millis() - last_rx_ms) >= OTA_STREAM_IDLE_TIMEOUT_MS) {
+                Serial.printf("[%s] 下载数据流超时（已收 %u / %u）\n", TAG,
+                              (unsigned)received, (unsigned)expect_size);
+                err = OTA_ERR_NET;
                 break;
             }
             esp_task_wdt_reset();
@@ -524,22 +531,14 @@ static ota_result_t ota_download_write_and_activate(const char *bin_url,
         return OTA_ERR_SHA256;
     }
 
-    /* ---- 6. NVS 标记「待验证升级」 ----
-     * 写在 esp_ota_end() **之前**：esp_ota_end() 只做「校验镜像 + 结束写入」，
-     * **不切启动分区**；真正切分区的是下面的 esp_ota_set_boot_partition()。
-     * 标记先写，是为了「已写入备用分区但还没切换」时掉电也能在下次启动识别出来；
-     * 若反过来先切换后写标记，设备会带着新固件启动却没有待验证标记 —— 自检形同虚设。
-     * 先写标记再切换启动分区，掉电最坏也只是白标记一次
-     * （旧固件启动时发现标记的目标分区不是自己，会自己清掉）。
-     */
+    /* ---- 6. NVS 标记「待验证升级」 ---- */
     char tag[12];
     ota_partition_tag(target, tag, sizeof(tag));
     ota_nvs_set(NVS_KEY_PENDING, target_ver);
     ota_nvs_set(NVS_KEY_TARGET, tag);
     ota_nvs_set_int(NVS_KEY_TRIES, 0);
 
-    /* ---- 5. 写完并激活：esp_ota_end() 结束写入（不切分区），
-     *      esp_ota_set_boot_partition() 才把启动分区切到新分区 ---- */
+    /* ---- 5. 写完并激活 ---- */
     if (esp_ota_end(handle) != ESP_OK) {
         Serial.printf("[%s] 固件写入收尾失败\n", TAG);
         return OTA_ERR_FLASH;
@@ -551,10 +550,6 @@ static ota_result_t ota_download_write_and_activate(const char *bin_url,
 
 /* ===================== 主流程 ===================== */
 
-/**
- * 跑一次完整升级。返回 OTA_OK 表示已写好并准备重启；
- * 其余返回码都是失败原因（设备仍可正常启动）。
- */
 static ota_result_t ota_run(void)
 {
     /* ---- 1. 前置采样 ---- */
@@ -594,7 +589,6 @@ static ota_result_t ota_run(void)
         ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
         return OTA_ERR_NO_UPDATE;
     }
-    /* 网关说有新版本，但版本号没往前走 —— 以本地版本为准，不折腾设备 */
     if (!ota_should_update(NET_FW_VERSION, info.latest_ver)) {
         ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
         return OTA_ERR_NO_UPDATE;
@@ -609,7 +603,7 @@ static ota_result_t ota_run(void)
     ota_set_progress(0);
 
     ota_result_t rc = ota_download_write_and_activate(info.bin_url, info.sha256, info.size,
-                                                       info.latest_ver);
+                                                      info.latest_ver);
     if (rc != OTA_OK) {
         ota_set_state(OTA_STATE_FAILED, rc, ota_result_text(rc));
         return rc;
@@ -623,7 +617,7 @@ static ota_result_t ota_run(void)
     ota_unlock();
     delay(300);
     esp_restart();
-    return OTA_OK; /* 不会到这里 */
+    return OTA_OK;
 }
 
 bool ota_start(void)
@@ -656,10 +650,6 @@ bool ota_start(void)
 
 /* ===================== 7. 重启后自检与回滚 ===================== */
 
-/**
- * 把启动分区指回旧分区并重启。
- * 不依赖引导器的自动回滚 —— 就算引导器那侧没开回滚，设备也能自己退回去。
- */
 static void ota_revert_to_previous(void)
 {
     const esp_partition_t *prev = esp_ota_get_next_update_partition(NULL);
@@ -671,17 +661,6 @@ static void ota_revert_to_previous(void)
     esp_restart();
 }
 
-/**
- * 升级后的启动自检（**在 setup() 里阻塞执行**）。
- *
- * 为什么要放在 setup() 里阻塞跑：只有 setup() 没返回，
- * 才轮不到「Arduino 核心在 setup() 之后自动 mark valid」那条路径插手。
- * 自检期间 Arduino 的 loop() 还没起来，但看门狗由本函数持续喂，
- * 界面核（Core 1）照常跑，task_ui_fsm 的心跳计数照常增长。
- *
- * @param peripherals_ok 外设是否全部初始化成功（由 setup() 汇总后传入）。
- * @return true = 本次启动已确认有效（或本来就不是待验证状态）。
- */
 bool ota_boot_selfcheck_run(bool peripherals_ok)
 {
     ota_init();
@@ -689,7 +668,7 @@ bool ota_boot_selfcheck_run(bool peripherals_ok)
     char pending[24];
     ota_nvs_get(NVS_KEY_PENDING, pending, sizeof(pending), "");
     if (pending[0] == '\0') {
-        return true; /* 不是待验证升级 —— 什么都不用做 */
+        return true;
     }
 
     char target_tag[12];
@@ -698,7 +677,6 @@ bool ota_boot_selfcheck_run(bool peripherals_ok)
     ota_partition_tag(esp_ota_get_running_partition(), running_tag, sizeof(running_tag));
 
     if (target_tag[0] != '\0' && strcmp(target_tag, running_tag) != 0) {
-        /* 跑的不是目标分区 -> 说明已经退回旧版本了（回滚完成），清标记收工 */
         Serial.printf("[%s] 当前跑的是旧版本，升级已退回\n", TAG);
         ota_nvs_clear_pending();
         ota_set_state(OTA_STATE_DONE, OTA_ERR_ROLLBACK, "新版本自检未通过，已退回原版本");
@@ -711,10 +689,9 @@ bool ota_boot_selfcheck_run(bool peripherals_ok)
     Serial.printf("[%s] 待验证升级（第 %d 次启动）\n", TAG, tries);
 
     if (tries > (int)OTA_SELFCHECK_MAX_TRIES) {
-        /* 连续启动都过不了自检（多半是起来就崩）-> 直接退回旧分区，绝不刷成砖 */
         Serial.printf("[%s] 连续自检失败，直接退回上一版\n", TAG);
         ota_revert_to_previous();
-        return false; /* 不会到这里 */
+        return false;
     }
 
     /* ---- 健康自检：稳定 20 秒 + UI 心跳 >= 50 + 外设初始化成功 ---- */
@@ -739,10 +716,10 @@ bool ota_boot_selfcheck_run(bool peripherals_ok)
         ota_set_state(OTA_STATE_FAILED, OTA_ERR_ROLLBACK, ota_result_text(OTA_ERR_ROLLBACK));
         Serial.printf("[%s] 自检未通过，退回上一版\n", TAG);
         ota_revert_to_previous();
-        return false; /* 不会到这里 */
+        return false;
     }
 
-    /* ---- 通过：显式标记有效（这一步之前绝不 mark） ---- */
+    /* ---- 通过：显式标记有效 ---- */
     esp_ota_mark_app_valid_cancel_rollback();
     ota_nvs_clear_pending();
     g_selfcheck_passed = true;

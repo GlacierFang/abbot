@@ -2,14 +2,14 @@
  * hal_power.cpp —— MAX17043 电量计与三级低功耗调度
  *
  * 契约: abbot/doc/02 §3.6
- *   - 电量读取持 g_i2c_bus_mutex 读 MAX17043（I2C 地址 0x36）的
- *     VCELL（原始电压）与 SOC（百分比，钳位 0~100%）
- *   - 正常活跃态：屏幕全亮，Wi-Fi 按需连接
- *   - 无操作 60 秒：背光降到最低档
- *   - 无操作 180 秒：背光关闭 + 配置 GPIO 0 唤醒与 RTC 定时唤醒，
- *     进入 esp_light_sleep_start()
- *   - 浅休眠唤醒后外设状态丢失，必须重建 SPI 屏 / I2C / I2S（hal_recover_after_sleep）
- *   - 低电保护：电压持续低于 3.40V（SOC <= 5%）时提示 3 秒后强制深度睡眠
+ * - 电量读取持 g_i2c_bus_mutex 读 MAX17043（I2C 地址 0x36）的
+ *   VCELL（原始电压）与 SOC（百分比，钳位 0~100%）
+ * - 正常活跃态：屏幕全亮，Wi-Fi 按需连接
+ * - 无操作 60 秒：背光降到最低档（用户操作后自动恢复原档位）
+ * - 无操作 180 秒：背光关闭 + 配置 GPIO 0 唤醒与 RTC 定时唤醒，
+ *   进入 esp_light_sleep_start()
+ * - 浅休眠唤醒后外设状态丢失，必须重建 SPI 屏 / I2C / I2S（hal_recover_after_sleep）
+ * - 低电保护：电压持续低于 3.40V（SOC <= 5%）时提示 3 秒后强制深度睡眠
  *
  * MAX17043 与 OV5640 物理共享 I2C_NUM_0（GPIO 4/5，100kHz），
  * 所有访问持同一把总线锁 —— 拍照捕获帧数据期间禁轮询电量计（doc/02 §2.1）。
@@ -21,19 +21,20 @@
 #include "board_config.h"
 #include "hal_interfaces.h"
 #include "hal_shared.h"
+#include "preview_pool.h"
 
 static const char *TAG = "hal_power";
 
 /* MAX17043 寄存器 */
 #define MAX17043_REG_VCELL 0x02 /* 16 位，78.125µV/LSB */
-#define MAX17043_REG_SOC 0x04   /* 16 位，1/256 %/LSB */
+#define MAX17043_REG_SOC   0x04 /* 16 位，1/256 %/LSB */
 
 /* 低电判定阈值（doc/02 §3.6） */
 #define LOW_VOLT_THRESHOLD_MV 3400
-#define LOW_SOC_THRESHOLD 5
+#define LOW_SOC_THRESHOLD     5
 
 /* 无操作降功耗阈值 */
-#define IDLE_TO_DIM_MS 60000
+#define IDLE_TO_DIM_MS   60000
 #define IDLE_TO_SLEEP_MS 180000
 
 /* 浅休眠唤醒：GPIO 0 下压（低有效） */
@@ -41,6 +42,9 @@ static const char *TAG = "hal_power";
 
 static uint32_t s_last_activity_ms = 0;
 static bool s_initialized = false;
+static bool s_dimmed = false;
+static uint8_t s_pre_dim_level = 3;
+static uint8_t s_pre_sleep_level = 3;
 
 /* ---------- 电量读取 ---------- */
 
@@ -95,6 +99,17 @@ hal_status_t hal_power_enter_light_sleep(void)
 {
     Serial.printf("[%s] entering light sleep\n", TAG);
 
+    /* 记录休眠前的正常亮度档位（若已处于 60s 降暗态则取降暗前档位） */
+    if (s_dimmed) {
+        s_pre_sleep_level = (s_pre_dim_level > 0) ? s_pre_dim_level : 3;
+    } else {
+        uint8_t cur = hal_display_get_backlight();
+        s_pre_sleep_level = (cur > 0) ? cur : 3;
+    }
+
+    /* 停止摄像头取景流，避免休眠瞬间中断 DVP/I2C 传输 */
+    preview_pool_set_active(false);
+
     /* 背光先关，进入浅休眠后外设电源域掉电，唤醒需重建 */
     hal_display_set_backlight(0);
 
@@ -113,6 +128,7 @@ hal_status_t hal_power_enter_light_sleep(void)
 hal_status_t hal_power_enter_deep_sleep(void)
 {
     Serial.printf("[%s] entering deep sleep\n", TAG);
+    preview_pool_set_active(false);
     hal_display_set_backlight(0);
     esp_sleep_enable_ext0_wakeup((gpio_num_t)WAKE_GPIO, 0);
     esp_deep_sleep_start();
@@ -125,6 +141,7 @@ hal_status_t hal_power_enter_deep_sleep(void)
 hal_status_t hal_power_init(void)
 {
     s_last_activity_ms = millis();
+    s_dimmed = false;
     s_initialized = true;
 
     float v = 0.0f;
@@ -153,9 +170,9 @@ hal_status_t hal_power_init(void)
 
 /**
  * 浅休眠唤醒后重建外设状态：
- *   - SPI 屏：重新初始化（背光 PWM 也要重建）
- *   - I2C 总线：驱动句柄在休眠中失效，重新安装
- *   - I2S 音频：复位状态机，下次用时再装驱动
+ * - SPI 屏：重新初始化（背光 PWM 也要重建）
+ * - I2C 总线：驱动句柄在休眠中失效，重新安装
+ * - I2S 音频：复位状态机，下次用时再装驱动
  */
 hal_status_t hal_recover_after_sleep(void)
 {
@@ -167,10 +184,13 @@ hal_status_t hal_recover_after_sleep(void)
     if (st != HAL_OK) {
         Serial.printf("[%s] display recover failed\n", TAG);
     } else {
-        hal_display_set_backlight(2);
+        uint8_t restore = (s_pre_sleep_level > 0) ? s_pre_sleep_level : 3;
+        hal_display_set_backlight(restore);
     }
 
     hal_audio_init();
+    s_dimmed = false;
+    s_last_activity_ms = millis();
     return HAL_OK;
 }
 
@@ -179,6 +199,11 @@ hal_status_t hal_recover_after_sleep(void)
 void hal_power_note_activity(void)
 {
     s_last_activity_ms = millis();
+    if (s_dimmed) {
+        s_dimmed = false;
+        uint8_t restore = (s_pre_dim_level > 0) ? s_pre_dim_level : 3;
+        hal_display_set_backlight(restore);
+    }
 }
 
 void hal_power_tick_idle(void)
@@ -192,15 +217,16 @@ void hal_power_tick_idle(void)
     }
     if (idle < IDLE_TO_SLEEP_MS) {
         /* 60 秒无操作：背光降到最低档 */
-        static bool dimmed = false;
-        if (!dimmed) {
-            hal_display_set_backlight(1);
-            dimmed = true;
+        if (!s_dimmed) {
+            uint8_t cur = hal_display_get_backlight();
+            if (cur > 1) {
+                s_pre_dim_level = cur;
+                hal_display_set_backlight(1);
+            }
+            s_dimmed = true;
         }
         return;
     }
     /* 180 秒无操作：关背光并进入浅休眠 */
     hal_power_enter_light_sleep();
-    /* 醒来后重置计时，避免立刻再次入睡 */
-    s_last_activity_ms = millis();
 }
