@@ -662,16 +662,11 @@ static void ui_page_action(ui_page_t page)
         /* 音量 / 屏幕亮度：短按进入调档模式（上下调档，短按完成） */
         case 1: ui_pages_settings_adjust_mode(1); break;
         case 2: ui_pages_settings_adjust_mode(2); break;
-        /* 「设备信息」：设备编号 + 固件版本 + 机型（报障要报设备编号，
-           而它原来在界面上根本看不到）。
-           「电池与省电」已删除（2026-12-11）—— 电量与顶栏重复、
-           省电策略是硬编码的调不了。删除后下面几项的序号整体前移一位。 */
-        case 4: ui_router_go(PAGE_DEVICE_INFO); break;
         /* 「所在城市」：进候选城市列表（doc/05 §5.2）
            F8-1：「专注时长」迁走后，城市项从第 8 项变成第 7 项。 */
-        case 5: ui_router_go(PAGE_CITY); break;
+        case 4: ui_router_go(PAGE_CITY); break;
         /* 「关机」：短按进入待确认态；再短按一下 = 取消（doc/02 §3.6） */
-        case 6:
+        case 5:
             if (ui_shutdown_armed()) {
                 ui_shutdown_cancel();
             } else {
@@ -800,10 +795,6 @@ static void ui_page_action(ui_page_t page)
         /* 语音问答页：短按 = 开始说话（长按退出） */
         ui_voice_enter("VOICE", "", "");
         ui_voice_chat_set_status("正在思考...");
-        break;
-    case PAGE_DEVICE_INFO:
-        /* 设备信息页：短按 = 回设置页（长按退出） */
-        ui_router_go(PAGE_SETTINGS);
         break;
     case PAGE_WIFI_SCAN:
         /* 短按：选中热点 →（加密的）进键盘输密码；（开放的）直接连 */

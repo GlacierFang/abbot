@@ -30,7 +30,6 @@
 #include "ui_book_guard.h"
 #include "ui_data.h"
 #include "ui_ota_page.h"
-#include "ota_client.h"   /* ota_status_t / ota_get_status（设备信息页要显示固件版本） */
 #include "ui_weather.h"
 #include "city_db.h"
 #include "ui_wifi_bg.h"
@@ -1774,9 +1773,7 @@ static void ui_build_settings(lv_obj_t *content)
        它右边只显示电量百分比 —— 与顶栏右上角**完全重复**；
        而省电策略（60 秒降亮度 / 180 秒息屏）是**硬编码**的，界面上根本调不了。
        一个调不了、还重复的格子，纯占位置。
-       「关于设备」改成真页面「设备信息」（设备编号 + 固件版本 + 机型）——
-       报障要报设备编号，而它在原来的界面上**根本看不到**。 */
-    ui_pages_grid_add(PAGE_SETTINGS, "设备信息", NULL);
+       「关于设备」既没有值、点进去也只弹「暂未开放」—— 一样拿掉。 */
     ui_pages_grid_add(PAGE_SETTINGS, "所在城市", &val);
     s_city_value_label = val;
     ui_pages_grid_add(PAGE_SETTINGS, "关机", NULL);
@@ -3114,37 +3111,6 @@ static void ui_build_voice(lv_obj_t *content)
     ui_voice_chat_build(content);
 }
 
-/* 设备信息页（2026-12-11）
- *
- * 为什么有这一页：设置页原来那个「关于设备」是**空壳** —— 没有值，
- * 点进去只弹一句「设备信息暂未开放」。而**设备编号**（报障时家长要报的那个）
- * 在整个界面上**根本看不到**。这一页把它和固件版本、机型一起显示出来。
- *
- * 数据都是真的：设备编号来自 net 层（NVS 里那张卡），固件版本来自 OTA 状态
- * （网络任务写、UI 只读），机型是编译期常量。
- */
-static void ui_build_device_info(lv_obj_t *content)
-{
-    lv_obj_t *title = ui_make_title(content, "设 备 信 息");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
-
-    char buf[192];
-    ota_status_t st;
-    memset(&st, 0, sizeof(st));
-    ota_get_status(&st);
-    const char *dev_id = net_device_id();
-    snprintf(buf, sizeof(buf),
-             "设备编号：%s\n\n固件版本：%s\n\n机型：ESP32-S3 墨水屏\n\n"
-             "报障时请把设备编号一并提供",
-             (dev_id != NULL && dev_id[0] != '\0') ? dev_id : "未登记",
-             (st.current_ver[0] != '\0') ? st.current_ver : NET_FW_VERSION);
-
-    lv_obj_t *body = ui_make_label(content, buf, false);
-    lv_obj_set_width(body, 304);
-    lv_obj_align(body, LV_ALIGN_TOP_LEFT, 0, 24);
-    ui_use_reading_font(body);   /* 设备编号是 ASCII，但用阅读字库避免字体缺字 */
-}
-
 static const ui_page_builder_t s_page_builders[PAGE_COUNT] = {
     [PAGE_HOME]         = ui_build_home,
     [PAGE_OOBE]         = ui_build_oobe,
@@ -3159,7 +3125,6 @@ static const ui_page_builder_t s_page_builders[PAGE_COUNT] = {
     [PAGE_POMODORO]     = ui_build_pomodoro,
     [PAGE_CITY]         = ui_build_city,
     [PAGE_VOICE]        = ui_build_voice,
-    [PAGE_DEVICE_INFO]  = ui_build_device_info,
 };
 
 static const ui_page_builder_t s_book_builders[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
@@ -3188,7 +3153,6 @@ static const char *s_page_hints[PAGE_COUNT] = {
     /* 城市页是省市两级：短按进下一层/确定，长按退一层（F9-3） */
     [PAGE_CITY]         = "上下选择 | 短按确定 | 长按返回",
     [PAGE_VOICE]        = "短按说话 | 上下翻对话 | 长按退出",
-    [PAGE_DEVICE_INFO]  = "短按返回",
 };
 
 static const char *s_book_hints[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {

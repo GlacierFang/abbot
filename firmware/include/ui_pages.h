@@ -375,7 +375,7 @@ void ui_pages_set_pair_state(int state);
 
 /* ---------- 关机（doc/02 §3.6 关机契约） ---------- */
 /** 系统设置页「关机」项在 ui_build_settings() 里的注册序号（光标索引）。 */
-#define UI_SETTINGS_SHUTDOWN_ITEM 6   /* 「电池与省电」删除后，关机项从第 7 项变成第 6 项 */
+#define UI_SETTINGS_SHUTDOWN_ITEM 5   /* 「电池与省电」「设备信息」都删掉后，关机项是第 5 项 */
 /** 设置页「关机」项进入待确认态：文案切成「关机（长按确认）」；false 时还原成「关机」。 */
 void ui_pages_settings_shutdown_armed(bool armed);
 /** 设置页「关机」项的状态文案（如「正在关机…」）。 */
