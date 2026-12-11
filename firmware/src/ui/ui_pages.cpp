@@ -2685,6 +2685,9 @@ static const char *s_page_hints[PAGE_COUNT] = {
     [PAGE_POMODORO]     = "上下左右选 | 短按确认 | 长按退出",
     [PAGE_CITY]         = "上下选择 | 短按确定 | 长按返回",
     [PAGE_VOICE]        = "短按说话 | 上下翻对话 | 长按退出",
+    // 音量 / 屏幕亮度二级页：上下调一档，左右不响应（方向混了只会误操作）。
+    // 档位是**实时落盘**的，所以短按和长按都是「带着当前档位回设置页」。
+    [PAGE_LEVELS]       = "上下调节 | 短按完成 | 长按退出",
 };
 
 static const char *s_book_hints[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
