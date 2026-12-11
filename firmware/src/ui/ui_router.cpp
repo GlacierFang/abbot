@@ -533,6 +533,15 @@ static void ui_page_action(ui_page_t page)
         /* 调节页短按 = 完成，返回设置页（档位早已实时落盘） */
         ui_router_go(PAGE_SETTINGS);
         break;
+    case PAGE_STORAGE: {
+        int sitem = ui_pages_storage_item();
+        if (sitem == UI_STORAGE_ITEM_CLEAR || sitem == UI_STORAGE_ITEM_FORMAT ||
+            sitem == UI_STORAGE_ITEM_FACTORY) {
+            /* 破坏性操作：短按只进入待确认态，长按才真执行 */
+            ui_pages_storage_armed(sitem);
+        }
+        break;
+    }
     case PAGE_SETTINGS:
         switch (idx) {
         case 0: ui_router_go(PAGE_WIFI_SCAN); break;
@@ -548,6 +557,10 @@ static void ui_page_action(ui_page_t page)
             break;
         case 4: ui_router_go(PAGE_CITY); break;
         case 5:
+            ui_pages_storage_enter();
+            ui_router_go(PAGE_STORAGE);
+            break;
+        case 6:
             if (ui_shutdown_armed()) {
                 ui_shutdown_cancel();
             } else {
@@ -1050,6 +1063,11 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
         } else if (s_current == PAGE_LEVELS) {
             /* 调节页长按 = 直接保存退出（档位早就实时落盘了，不需要再保存一次） */
             ui_router_go(PAGE_SETTINGS);
+        } else if (s_current == PAGE_STORAGE) {
+            /* 存储卡页长按：待确认项在手上就执行它；否则返回设置页 */
+            if (!ui_pages_storage_long_press()) {
+                ui_router_go(PAGE_SETTINGS);
+            }
         } else if (s_current == PAGE_CITY) {
             if (ui_pages_city_back() == 0) {
                 break;

@@ -46,7 +46,12 @@ typedef enum {
     STORAGE_OP_WRITE_TEXT_IO = 9, /* 原子写文本（text+len）-> io->result */
     STORAGE_OP_DIR_USAGE = 10,    /* 目录占用 -> io->dir_bytes */
     STORAGE_OP_IS_MOUNTED = 11,  /* 是否挂载 -> io->mounted */
-    STORAGE_OP_DELETE_DIR = 12   /* 递归删目录 -> io->result（删学科包目录用） */
+    STORAGE_OP_DELETE_DIR = 12,  /* 递归删目录 -> io->result（删学科包目录用） */
+    /* ---- 存储卡管理（2026-12-11）：设置页「存储卡」二级页用 ---- */
+    STORAGE_OP_FORMAT_CARD = 13, /* 整卡格式化 -> io->result（卸载+带 format 重挂） */
+    STORAGE_OP_CLEAR_CONTENT = 14, /* 清空内容（保留 /config）-> io->result */
+    STORAGE_OP_GET_SPACE = 15    /* 卡空间 -> io->total_bytes / io->used_bytes */
+    , STORAGE_OP_FACTORY_RESET = 16 /* 恢复出厂（清内容 + 重置档案）-> io->result */
 
 } storage_op_t;
 
@@ -79,6 +84,8 @@ typedef struct {
     /* 其它标量结果 */
     uint32_t out_size;  /* 文件大小 */
     uint64_t dir_bytes; /* 目录占用 */
+    uint64_t total_bytes; /* 卡总容量（STORAGE_OP_GET_SPACE） */
+    uint64_t used_bytes;  /* 卡已用容量（STORAGE_OP_GET_SPACE） */
     int32_t result;     /* HAL_OK(0) 或错误码 */
     uint8_t mounted;    /* TF 卡是否挂载 */
 } storage_io_t;
@@ -100,6 +107,19 @@ typedef struct {
  * 队列里只放 `storage_req_t`。
  */
 QueueHandle_t hal_storage_req_queue(void);
+
+/**
+ * **投递一条不等待应答的存储请求**（长耗时操作用）。
+ *
+ * 格式化 / 清空整卡要卡住 TF 卡几十秒到几分钟，而 UI 数据层的请求超时
+ * 只有 1500ms —— 同步等必然超时。所以这类操作用这个口投递：
+ *   - 不建信号量、不等待（req.reply = NULL）
+ *   - 存储任务执行完把结果写进 **ui_storage_state**（跨核 volatile 状态）
+ *   - UI 轮询 ui_storage_state_get() 显示进度与结果
+ *
+ * 返回 true = 已投递；false = 队列满或参数非法。
+ */
+bool hal_storage_post_async(uint8_t op);
 
 #ifdef __cplusplus
 }

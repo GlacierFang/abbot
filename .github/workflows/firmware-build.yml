@@ -380,6 +380,11 @@ jobs:
               test/test_ui_shutdown_state.c src/ui/ui_shutdown_state.c \
               -o /tmp/test_ui_shutdown_state
           /tmp/test_ui_shutdown_state
+          # 存储卡破坏性操作状态机（IDLE -> RUNNING -> DONE/FAILED）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_ui_storage_state.c src/ui/ui_storage_state.c \
+              -o /tmp/test_ui_storage_state
+          /tmp/test_ui_storage_state
           bash test/host_check_arduino.sh
           # C/C++ 静态自检（static 函数先用后声明 / designated initializer 乱序）
           # —— 这两类错在主机侧就能查出来，不必等 Actions 一轮只暴露一个错误

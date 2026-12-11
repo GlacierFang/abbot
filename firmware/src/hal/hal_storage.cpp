@@ -386,3 +386,92 @@ hal_status_t hal_storage_write_binary(const char *path, const uint8_t *data, uin
     }
     return atomic_write(path, data, len);
 }
+
+/* ---------- 整卡格式化 / 内容清空 / 空间查询 ---------- */
+
+hal_status_t hal_storage_format_card(void)
+{
+    /*
+     * 必须先 end() 卸载 —— Arduino 的 SDMMCFS::begin() 开头就是
+     * `if (_card) return true;`：卡已挂着时再调 begin() 只会原样返回成功，
+     * 根本不会重新挂载，更不会触发 IDF 的 format_if_mount_failed 分支。
+     * 「卸载 → 带 format 标志重挂」是唯一能让格式化真正发生的路径。
+     */
+    SD_MMC.end();
+
+    SD_MMC.setPins(TF_PIN_CLK, TF_PIN_CMD, TF_PIN_D0);
+    /* 第三参数 format_if_mount_failed=true：挂载失败且错误是
+     * FR_NO_FILESYSTEM / FR_INT_ERR 时，IDF 会写分区表 + f_mkfs。 */
+    if (!SD_MMC.begin("/sdcard", /* mode1bit = */ true,
+                      /* format_if_mount_failed = */ true)) {
+        Serial.printf("[%s] 格式化失败 —— 卡读不到（物理问题？）\n", TAG);
+        return HAL_ERR_UNSUPPORTED;
+    }
+    Serial.printf("[%s] 格式化完成，card=%uMB\n", TAG,
+                  (unsigned)(SD_MMC.cardSize() / (1024 * 1024)));
+
+    /* 格式化后目录树与默认文件全没了，重新建一遍。 */
+    for (size_t i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); i++) {
+        ensure_dir(kDirs[i]);
+    }
+    for (size_t i = 0; i < sizeof(kDefaultFiles) / sizeof(kDefaultFiles[0]); i++) {
+        hal_storage_atomic_write_text(kDefaultFiles[i].path, kDefaultFiles[i].content,
+                                      (uint32_t)strlen(kDefaultFiles[i].content));
+    }
+    return HAL_OK;
+}
+
+hal_status_t hal_storage_clear_content(void)
+{
+    /* 保留 /config（配网档案）与 /logs，删掉内容类目录。 */
+    static const char *kClearDirs[] = {"/books", "/subjects", "/records", "/cache"};
+    for (size_t i = 0; i < sizeof(kClearDirs) / sizeof(kClearDirs[0]); i++) {
+        hal_storage_delete_dir(kClearDirs[i]);
+    }
+    /* 目录本身要重建（删了就没了）。 */
+    for (size_t i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); i++) {
+        ensure_dir(kDirs[i]);
+    }
+    for (size_t i = 0; i < sizeof(kDefaultFiles) / sizeof(kDefaultFiles[0]); i++) {
+        if (!path_exists(kDefaultFiles[i].path)) {
+            hal_storage_atomic_write_text(kDefaultFiles[i].path, kDefaultFiles[i].content,
+                                          (uint32_t)strlen(kDefaultFiles[i].content));
+        }
+    }
+    Serial.printf("[%s] 内容已清空（保留 /config）\n", TAG);
+    return HAL_OK;
+}
+
+hal_status_t hal_storage_factory_reset(void)
+{
+    /* 先清内容（保留 /config 目录本身） */
+    hal_status_t st = hal_storage_clear_content();
+    if (st != HAL_OK) {
+        return st;
+    }
+    /* 再把 /config 下的档案恢复成默认（登记标志 false 等） */
+    for (size_t i = 0; i < sizeof(kDefaultFiles) / sizeof(kDefaultFiles[0]); i++) {
+        if (strncmp(kDefaultFiles[i].path, "/config/", 8) != 0) {
+            continue;
+        }
+        remove_if_exists(kDefaultFiles[i].path);
+        hal_storage_atomic_write_text(kDefaultFiles[i].path, kDefaultFiles[i].content,
+                                      (uint32_t)strlen(kDefaultFiles[i].content));
+    }
+    Serial.printf("[%s] 恢复出厂完成（档案已重置）
+", TAG);
+    return HAL_OK;
+}
+
+hal_status_t hal_storage_get_space(uint64_t *out_total, uint64_t *out_used)
+{
+    if (out_total == NULL || out_used == NULL) {
+        return HAL_ERR_INVALID;
+    }
+    if (SD_MMC.cardType() == CARD_NONE) {
+        return HAL_ERR_UNSUPPORTED;
+    }
+    *out_total = SD_MMC.totalBytes();
+    *out_used = SD_MMC.usedBytes();
+    return HAL_OK;
+}

@@ -45,6 +45,34 @@ hal_status_t hal_storage_delete_dir(const char *path);
 hal_status_t hal_storage_get_dir_usage(const char *dir_path, uint64_t *out_bytes);
 hal_status_t hal_storage_get_file_mtime(const char *path, uint32_t *out_epoch);
 bool        hal_storage_is_mounted(void);
+/**
+ * **重写整张卡**（真·格式化）：卸载 → 以 format_if_mount_failed=true 重新挂载。
+ *
+ * 挂载失败且错误是 FR_NO_FILESYSTEM / FR_INT_ERR 时，IDF 层会
+ * **写 MBR 分区表 + f_mkfs 建 FAT 文件系统**（vfs_fat_sdmmc.c 的 partition_card()）。
+ * 用途：卡插进去认不出来（exFAT / FAT16 / 分区表损坏）时的**自救通道** ——
+ * 没有读卡器的用户也能把卡救回来。
+ *
+ * ⚠️ 这会**清空整张卡**：卡上的 /config（配网档案）、/records（阅读进度）、
+ *    /books（电子书）、/subjects（学科包）全部消失。
+ *    Wi-Fi 配置在 NVS（flash）里，**不受影响**，不用重新配网。
+ *
+ * 返回 HAL_OK = 格式化成功且已重新挂载；HAL_ERR_UNSUPPORTED = 卡读不到（物理问题）。
+ */
+hal_status_t hal_storage_format_card(void);
+/**
+ * 清空卡上**我们自己的内容**（保留目录结构与 /config）：
+ * 删掉 /books、/subjects、/records、/cache 下的东西，/config 与 /logs 保留。
+ * 不可逆，但比格式化温和（配网档案与目录树都在）。
+ */
+hal_status_t hal_storage_clear_content(void);
+/**
+ * 恢复出厂：清内容 + **重置 /config 档案**（登记标志、宵禁、配额全回默认），
+ * 设备回到「未登记」状态。Wi-Fi 在 NVS（flash）里，仍保留，不用重新配网。
+ */
+hal_status_t hal_storage_factory_reset(void);
+/** 卡已用 / 剩余字节（供存储卡页展示）。卡未挂载时返回 HAL_ERR_UNSUPPORTED。 */
+hal_status_t hal_storage_get_space(uint64_t *out_total, uint64_t *out_used);
 
 /* ---------- hal_display：ST7796S 竖屏 + 背光 PWM ---------- */
 hal_status_t hal_display_init(void);

@@ -1933,3 +1933,34 @@ int ui_data_read_paired(int *out_paired)
     }
     return UI_DATA_OK;
 }
+
+/* ===================== 存储卡管理（2026-12-11） ===================== */
+
+int ui_data_storage_format_card(void)
+{
+    storage_io_t io;
+    memset(&io, 0, sizeof(io));
+    return ui_data_call(13 /* STORAGE_OP_FORMAT_CARD */, NULL, 0, 0, NULL, &io);
+}
+
+int ui_data_storage_clear_content(void)
+{
+    storage_io_t io;
+    memset(&io, 0, sizeof(io));
+    return ui_data_call(14 /* STORAGE_OP_CLEAR_CONTENT */, NULL, 0, 0, NULL, &io);
+}
+
+int ui_data_storage_space(uint64_t *out_total, uint64_t *out_used)
+{
+    if (out_total == NULL || out_used == NULL) {
+        return UI_DATA_ERR_INVALID;
+    }
+    storage_io_t io;
+    memset(&io, 0, sizeof(io));
+    int rc = ui_data_call(15 /* STORAGE_OP_GET_SPACE */, NULL, 0, 0, NULL, &io);
+    if (rc == UI_DATA_OK) {
+        *out_total = io.total_bytes;
+        *out_used = io.used_bytes;
+    }
+    return rc;
+}

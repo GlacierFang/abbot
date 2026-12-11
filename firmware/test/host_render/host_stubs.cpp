@@ -355,6 +355,36 @@ hal_status_t hal_storage_delete_dir(const char *path)
     }
     return (sim_rm_rf(p) == 0) ? HAL_OK : HAL_ERR_IO;
 }
+/* 存储卡管理（2026-12-11）：host 端把「整卡」当成 sim 目录处理。 */
+hal_status_t hal_storage_format_card(void)
+{
+    /* host 没有真卡：清掉 sim 目录下的内容目录，等价于「整卡重写」。 */
+    hal_storage_clear_content();
+    return HAL_OK;
+}
+
+hal_status_t hal_storage_clear_content(void)
+{
+    static const char *kDirs[] = {"/books", "/subjects", "/records", "/cache"};
+    for (size_t i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); i++) {
+        hal_storage_delete_dir(kDirs[i]);
+    }
+    return HAL_OK;
+}
+
+hal_status_t hal_storage_factory_reset(void)
+{
+    hal_storage_clear_content();
+    return HAL_OK;
+}
+
+hal_status_t hal_storage_get_space(uint64_t *out_total, uint64_t *out_used)
+{
+    if (out_total) *out_total = 32ULL * 1024ULL * 1024ULL * 1024ULL;
+    if (out_used) *out_used = 4ULL * 1024ULL * 1024ULL * 1024ULL;
+    return HAL_OK;
+}
+
 hal_status_t hal_storage_get_dir_usage(const char *dir_path, uint64_t *out_bytes)
 {
     (void)dir_path;
@@ -513,6 +543,18 @@ static void sim_storage_service(storage_req_t *req)
         io->mounted = 1;
         rc = HAL_OK;
         break;
+    case STORAGE_OP_FORMAT_CARD:
+        rc = hal_storage_format_card();
+        break;
+    case STORAGE_OP_CLEAR_CONTENT:
+        rc = hal_storage_clear_content();
+        break;
+    case STORAGE_OP_FACTORY_RESET:
+        rc = hal_storage_factory_reset();
+        break;
+    case STORAGE_OP_GET_SPACE:
+        rc = hal_storage_get_space(&io->total_bytes, &io->used_bytes);
+        break;
     default:
         rc = HAL_ERR_UNSUPPORTED;
         break;
@@ -562,6 +604,19 @@ void vSemaphoreDelete(SemaphoreHandle_t s) { free(s); }
 /* ------------------------------------------------------------------ 存储/OTA/录音桩 */
 
 QueueHandle_t hal_storage_req_queue(void) { return s_storage_queue; }
+
+/* 异步投递：host 单线程，就地服务即可（等价于真机的存储任务同步执行完）。 */
+bool hal_storage_post_async(uint8_t op)
+{
+    storage_req_t req;
+    memset(&req, 0, sizeof(req));
+    req.op = op;
+    storage_io_t io;
+    memset(&io, 0, sizeof(io));
+    req.io = &io;
+    sim_storage_service(&req);
+    return true;
+}
 
 void ota_get_status(ota_status_t *out)
 {

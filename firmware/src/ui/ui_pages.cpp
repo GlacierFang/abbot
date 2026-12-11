@@ -30,6 +30,7 @@
 #include "net_api.h"
 #include "ui_book_guard.h"
 #include "ui_data.h"
+#include "ui_storage_state.h"
 #include "ui_ota_page.h"
 #include "ui_weather.h"
 #include "city_db.h"
@@ -488,6 +489,7 @@ static lv_obj_t *s_home_sched_title = NULL;
 static lv_obj_t *s_home_sched_body = NULL;
 static int s_home_sel = 0;
 static lv_obj_t *s_city_value_label = NULL;
+static lv_obj_t *s_storage_value_label = NULL;  /* 设置页「存储卡」那一格的值标签 */
 static lv_obj_t *s_battery_value_label = NULL;
 static int s_battery_pct = -1;
 
@@ -1460,11 +1462,16 @@ static void ui_build_settings(lv_obj_t *content)
     ui_pages_grid_add(PAGE_SETTINGS, "固件升级", NULL);
     ui_pages_grid_add(PAGE_SETTINGS, "所在城市", &val);
     s_city_value_label = val;
+    ui_pages_grid_add(PAGE_SETTINGS, "存储卡", &val);
+    s_storage_value_label = val;
     ui_pages_grid_add(PAGE_SETTINGS, "关机", NULL);
 
     ui_levels_load();
     if (s_city_value_label != NULL) {
         lv_label_set_text(s_city_value_label, "未设置");
+    }
+    if (s_storage_value_label != NULL) {
+        lv_label_set_text(s_storage_value_label, "管理");
     }
 }
 
@@ -2639,6 +2646,7 @@ typedef void (*ui_page_builder_t)(lv_obj_t *content);
 
 /* 音量 / 亮度调节二级页：定义在页面表之后，这里先声明 */
 static void ui_build_levels(lv_obj_t *content);
+static void ui_build_storage(lv_obj_t *content);
 
 static void ui_build_voice(lv_obj_t *content)
 {
@@ -2660,6 +2668,7 @@ static const ui_page_builder_t s_page_builders[PAGE_COUNT] = {
     [PAGE_CITY]         = ui_build_city,
     [PAGE_VOICE]        = ui_build_voice,
     [PAGE_LEVELS]       = ui_build_levels,
+    [PAGE_STORAGE]      = ui_build_storage,
 };
 
 static const ui_page_builder_t s_book_builders[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
@@ -2688,6 +2697,7 @@ static const char *s_page_hints[PAGE_COUNT] = {
     // 音量 / 屏幕亮度二级页：上下调一档，左右不响应（方向混了只会误操作）。
     // 档位是**实时落盘**的，所以短按和长按都是「带着当前档位回设置页」。
     [PAGE_LEVELS]       = "上下调节 | 短按完成 | 长按退出",
+    [PAGE_STORAGE]      = "上下左右选择 | 短按选定 | 长按确认",
 };
 
 static const char *s_book_hints[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
@@ -4680,4 +4690,248 @@ void ui_overlay_set_visible(ui_overlay_t overlay, bool visible)
     } else {
         lv_obj_add_flag(s_overlays[overlay].root, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+/* ===================== 存储卡管理页 (PAGE_STORAGE) ===================== */
+
+/*
+ * 为什么是网格化选择（2026-12-11）：
+ *   这一页只有 4 个格子（状态 + 3 个操作），文字列表 ("> 清空内容" 那种)
+ *   既占地方又看不出每项做什么。改成 2×2 网格：
+ *     格0 存储状态   —— 信息格，显示容量/已用，**不可执行**
+ *     格1 清空内容   —— 温和：删书籍/学科包/记录，保留 /config
+ *     格2 格式化卡   —— 危险：整卡重写文件系统
+ *     格3 重置全部   —— 危险：清内容 + 重置档案
+ *
+ * 危险项必须**长按**才执行（短按只选中），沿用关机那套「长按确认」的手感。
+ *
+ * 格式化 / 清空都是长耗时（格式化 32GB 卡要几分钟），所以走**异步**：
+ *   UI 投递不等待 -> 存储任务执行 -> 写 ui_storage_state -> UI 轮询显示进度。
+ */
+
+#define STORAGE_GRID_COLS 2
+#define STORAGE_GRID_ROWS 2
+#define STORAGE_CELL_W    146
+#define STORAGE_CELL_H    92
+#define STORAGE_GRID_Y    58
+
+static lv_obj_t *s_storage_value_labels[UI_STORAGE_ITEM_COUNT];
+static int s_storage_armed_item = -1;
+static uint32_t s_storage_refresh_ms = 0;
+
+static void ui_storage_format_bytes(char *out, size_t cap, uint64_t bytes)
+{
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    if (bytes >= (1024ULL * 1024ULL * 1024ULL)) {
+        snprintf(out, cap, "%llu.%llu GB",
+                 (unsigned long long)(bytes / (1024ULL * 1024ULL * 1024ULL)),
+                 (unsigned long long)((bytes % (1024ULL * 1024ULL * 1024ULL)) /
+                                      (1024ULL * 1024ULL * 1024ULL) / 10ULL));
+    } else if (bytes >= (1024ULL * 1024ULL)) {
+        snprintf(out, cap, "%llu MB",
+                 (unsigned long long)(bytes / (1024ULL * 1024ULL)));
+    } else {
+        snprintf(out, cap, "%llu KB",
+                 (unsigned long long)(bytes / 1024ULL));
+    }
+}
+
+/*
+ * 刷新状态格。
+ * ⚠️ 读容量要走存储队列（同步等回执），**不能在页面 build 里调** ——
+ *    刚进页面时队列可能正忙着下载，会把 UI 卡住 1.5 秒。
+ *    所以 build 只摆格子，容量由 ui_pages_storage_tick 定期异步刷新。
+ */
+void ui_pages_storage_refresh(void)
+{
+    if (s_storage_value_labels[UI_STORAGE_ITEM_STATUS] == NULL) {
+        return;
+    }
+
+    /* 操作进行中：状态格显示进度，其余项禁用。 */
+    ui_storage_op_state_t st = ui_storage_state_get();
+    if (st == UI_STORAGE_OP_RUNNING) {
+        lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], "处理中，请等待");
+        return;
+    }
+    if (st == UI_STORAGE_OP_DONE) {
+        lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], "操作完成");
+        ui_storage_state_clear();
+        return;
+    }
+    if (st == UI_STORAGE_OP_FAILED) {
+        lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], "操作失败");
+        ui_storage_state_clear();
+        return;
+    }
+
+    uint64_t total = 0;
+    uint64_t used = 0;
+    if (ui_data_storage_space(&total, &used) != UI_DATA_OK || total == 0) {
+        lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], "未检测到存储卡");
+        return;
+    }
+    char total_s[24];
+    char used_s[24];
+    ui_storage_format_bytes(total_s, sizeof(total_s), total);
+    ui_storage_format_bytes(used_s, sizeof(used_s), used);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "已用 %s / %s", used_s, total_s);
+    lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], buf);
+}
+
+static void ui_build_storage(lv_obj_t *content)
+{
+    lv_obj_t *title = ui_make_title(content, "存储卡");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
+
+    ui_pages_grid_begin(PAGE_STORAGE, content, STORAGE_GRID_COLS, STORAGE_GRID_ROWS);
+    ui_pages_grid_set_layout(PAGE_STORAGE, STORAGE_CELL_W, STORAGE_CELL_H, NULL, 0);
+
+    int i;
+    for (i = 0; i < UI_STORAGE_ITEM_COUNT; i++) {
+        lv_obj_t *val = NULL;
+        ui_pages_grid_add(PAGE_STORAGE, "", &val);
+        s_storage_value_labels[i] = val;
+    }
+    ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_STATUS, "存储状态");
+    ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR,  "清空内容");
+    ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化 TF 卡");
+    ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "重置全部");
+
+    ui_pages_grid_set_value(PAGE_STORAGE, UI_STORAGE_ITEM_STATUS, "读取中");
+    ui_pages_grid_set_value(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR,  "保留设置");
+    ui_pages_grid_set_value(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "重写整卡");
+    ui_pages_grid_set_value(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "清空全部数据");
+
+    ui_pages_grid_set_origin(PAGE_STORAGE, 8, STORAGE_GRID_Y);
+    ui_pages_grid_render(PAGE_STORAGE);
+}
+
+void ui_pages_storage_enter(void)
+{
+    s_storage_armed_item = -1;
+    s_storage_refresh_ms = 0;
+    ui_pages_storage_refresh();
+}
+
+int ui_pages_storage_item(void)
+{
+    return ui_pages_cursor_index(PAGE_STORAGE);
+}
+
+void ui_pages_storage_armed(int item)
+{
+    if (item < 0 || item >= UI_STORAGE_ITEM_COUNT) {
+        item = -1;
+    }
+    if (s_storage_armed_item >= 0 && s_storage_armed_item != item) {
+        /* 取消上一个待确认项的文案 */
+        switch (s_storage_armed_item) {
+        case UI_STORAGE_ITEM_CLEAR:  ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容"); break;
+        case UI_STORAGE_ITEM_FORMAT: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化 TF 卡"); break;
+        case UI_STORAGE_ITEM_FACTORY: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "重置全部"); break;
+        default: break;
+        }
+    }
+    s_storage_armed_item = item;
+    if (item == UI_STORAGE_ITEM_FORMAT) {
+        ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化（长按确认）");
+    } else if (item == UI_STORAGE_ITEM_FACTORY) {
+        ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "重置全部（长按确认）");
+    } else if (item == UI_STORAGE_ITEM_CLEAR) {
+        ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容（长按确认）");
+    }
+    ui_pages_grid_render(PAGE_STORAGE);
+}
+
+/*
+ * 执行一个操作。
+ *   - 清空内容：同步执行（删几个目录，几秒内）
+ *   - 格式化 / 重置全部：长耗时，走**异步**（投递不等待 + 状态轮询）
+ * 返回 0 = 已受理（可能在后台跑），负值 = 出错。
+ */
+int ui_pages_storage_execute(int item)
+{
+    switch (item) {
+    case UI_STORAGE_ITEM_CLEAR:
+        if (ui_data_storage_clear_content() == UI_DATA_OK) {
+            ui_toast("内容已清空");
+            ui_pages_storage_refresh();
+            return 0;
+        }
+        ui_toast("清空失败");
+        return -1;
+    case UI_STORAGE_ITEM_FORMAT:
+    case UI_STORAGE_ITEM_FACTORY: {
+        if (ui_storage_state_get() == UI_STORAGE_OP_RUNNING) {
+            ui_toast("正在处理，请稍候");
+            return -1;
+        }
+        if (!ui_storage_state_begin(0)) {
+            ui_toast("正在处理，请稍候");
+            return -1;
+        }
+        /* 格式化 = 整卡重写；重置全部 = 先清内容（保留 config），再重置档案。 */
+        uint8_t op = 14; /* STORAGE_OP_CLEAR_CONTENT */
+        if (item == UI_STORAGE_ITEM_FORMAT) {
+            op = 13; /* STORAGE_OP_FORMAT_CARD */
+        } else if (item == UI_STORAGE_ITEM_FACTORY) {
+            op = 16; /* STORAGE_OP_FACTORY_RESET */
+        }
+        if (!hal_storage_post_async(op)) {
+            ui_storage_state_clear();
+            ui_toast("操作提交失败");
+            return -1;
+        }
+        ui_toast(item == UI_STORAGE_ITEM_FORMAT ? "正在格式化，请等待" : "正在重置全部");
+        return 0;
+    }
+    default:
+        return -1;
+    }
+}
+
+bool ui_pages_storage_long_press(void)
+{
+    if (s_storage_armed_item < 0) {
+        return false;
+    }
+    int item = s_storage_armed_item;
+    s_storage_armed_item = -1;
+    /* 恢复原标题（execute 失败也要还原，不能留着「（长按确认）」） */
+    switch (item) {
+    case UI_STORAGE_ITEM_CLEAR:  ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容"); break;
+    case UI_STORAGE_ITEM_FORMAT: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化 TF 卡"); break;
+    case UI_STORAGE_ITEM_FACTORY: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "重置全部"); break;
+    default: break;
+    }
+    ui_pages_storage_execute(item);
+    ui_pages_grid_render(PAGE_STORAGE);
+    return true;
+}
+
+int ui_pages_storage_confirm(int item)
+{
+    int rc = ui_pages_storage_execute(item);
+    ui_pages_storage_armed(-1);
+    return rc;
+}
+
+/*
+ * 定期刷新状态格（容量会随下载/删除变化）。
+ * 只在存储卡页上跑，2 秒一次。
+ */
+void ui_pages_storage_tick(uint32_t now_ms)
+{
+    if (s_storage_value_labels[UI_STORAGE_ITEM_STATUS] == NULL) {
+        return;
+    }
+    if ((int32_t)(now_ms - s_storage_refresh_ms) < 0) {
+        return;
+    }
+    s_storage_refresh_ms = now_ms + 2000;
+    ui_pages_storage_refresh();
 }

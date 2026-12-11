@@ -85,6 +85,22 @@ QueueHandle_t hal_audio_pcm_queue(void) { return s_q_audio; }
 QueueHandle_t hal_net_request_queue(void) { return s_q_net; }
 QueueHandle_t hal_storage_req_queue(void) { return s_q_storage; }
 
+/*
+ * 投递一条不等待应答的存储请求（长耗时操作用，见 storage_io.h 注释）。
+ * req.reply = NULL -> 存储任务执行完不 give 信号量，UI 靠 ui_storage_state 拿结果。
+ */
+bool hal_storage_post_async(uint8_t op)
+{
+    if (s_q_storage == NULL) {
+        return false;
+    }
+    storage_req_t req;
+    memset(&req, 0, sizeof(req));
+    req.op = op;
+    req.reply = NULL;
+    return xQueueSend(s_q_storage, &req, 0) == pdTRUE;
+}
+
 /**
  * 提交一次抓拍请求（UI 核 → 相机任务）。
  * 队列满不阻塞 UI：直接回 `HAL_ERR_NO_SPACE`，由 UI 层出温和提示。

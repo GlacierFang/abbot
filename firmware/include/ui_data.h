@@ -357,6 +357,19 @@ int ui_data_device_levels_set(int volume, int brightness);
 /** 读 `/config/profile.json` 里的登记标志。读不到时按未登记处理。 */
 int ui_data_read_paired(int *out_paired);
 
+/* ===================== 存储卡管理（设置页「存储卡」二级页） ===================== */
+/*
+ * 整卡格式化：卸载后以 format_if_mount_failed=true 重挂，
+ * 挂不上时 IDF 层会写分区表 + f_mkfs 重建 FAT 文件系统。
+ * 会清空整张卡（/config、/records、/books、/subjects 全没）；
+ * Wi-Fi 配置在 NVS（flash）里，不受影响，不用重新配网。
+ */
+int ui_data_storage_format_card(void);
+/* 清空卡上的内容（书籍/学科包/记录/缓存），保留 /config 配网档案。 */
+int ui_data_storage_clear_content(void);
+/* 读卡的总量与已用量。卡未挂载时返回负的错误码。 */
+int ui_data_storage_space(uint64_t *out_total, uint64_t *out_used);
+
 #ifdef __cplusplus
 }
 #endif

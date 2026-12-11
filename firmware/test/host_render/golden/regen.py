@@ -82,6 +82,18 @@ SCENES = [
       "gesture UP", "gesture UP",                                       # → 3 档
       "tick"]),
     ("settings",     3,  ["device online"]),
+    # 存储卡管理页（2026-12-11）：设置页「存储卡」进入的二级页，2×2 网格。
+    # 走**真实入口**：设置页 → 下一行 → 右移两格到「存储卡」→ 短按。
+    # 设置页是 3 列网格：格0=无线网络 格1=音量 格2=屏幕亮度 / 格3=固件升级
+    # 格4=所在城市 格5=存储卡 / 格6=关机。所以 DOWN 一次到第二行，右移两次到格5。
+    ("storage", 3, ["device online"], [],
+     ["device online",
+      "page 3",
+      "gesture DOWN",       # → 第二行（格3 固件升级）
+      "gesture RIGHT",      # → 格4 所在城市
+      "gesture RIGHT",      # → 格5 存储卡
+      "gesture CLICK",      # 进存储卡页
+      "tick"]),
     ("subject_list", 4,  ["device online"]),
     # 翻卡页：**空状态**（没有学科包时进来）—— 菜单项应隐藏。
     ("card_study",   5,  ["device online"]),

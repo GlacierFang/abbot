@@ -36,6 +36,7 @@
 #include "ui_display_port.h"
 #include "ui_pages.h"
 #include "ui_router.h"
+#include "ui_storage_state.h"
 #include "voice_capture.h"
 
 static const char *TAG = "tasks";
@@ -412,6 +413,51 @@ static void task_storage(void *arg)
         case 12: /* 递归删目录（带应答）：删学科包目录用 */
             if (req.io != NULL) {
                 hal_status_t st = hal_storage_delete_dir(req.path);
+                req.io->result = (int32_t)st;
+            }
+            break;
+        case 13: /* 整卡格式化：卸载 + 带 format 标志重挂（可同步可异步） */
+        {
+            /* 异步投递（req.reply == NULL）时结果写进跨核状态，UI 轮询取。 */
+            uint32_t t0 = (uint32_t)millis();
+            hal_status_t st = hal_storage_format_card();
+            if (req.reply == NULL) {
+                ui_storage_state_finish(st == HAL_OK, (int32_t)st, (uint32_t)millis());
+            } else if (req.io != NULL) {
+                req.io->result = (int32_t)st;
+            }
+            (void)t0;
+            break;
+        }
+        case 14: /* 清空内容（保留 /config） */
+        {
+            uint32_t t0 = (uint32_t)millis();
+            hal_status_t st = hal_storage_clear_content();
+            if (req.reply == NULL) {
+                ui_storage_state_finish(st == HAL_OK, (int32_t)st, (uint32_t)millis());
+            } else if (req.io != NULL) {
+                req.io->result = (int32_t)st;
+            }
+            (void)t0;
+            break;
+        }
+        case 16: /* 恢复出厂：清内容 + 重置 /config 档案 */
+        {
+            hal_status_t st = hal_storage_factory_reset();
+            if (req.reply == NULL) {
+                ui_storage_state_finish(st == HAL_OK, (int32_t)st, (uint32_t)millis());
+            } else if (req.io != NULL) {
+                req.io->result = (int32_t)st;
+            }
+            break;
+        }
+        case 15: /* 卡空间（带应答） */
+            if (req.io != NULL) {
+                uint64_t total = 0;
+                uint64_t used = 0;
+                hal_status_t st = hal_storage_get_space(&total, &used);
+                req.io->total_bytes = total;
+                req.io->used_bytes = used;
                 req.io->result = (int32_t)st;
             }
             break;

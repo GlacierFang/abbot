@@ -80,6 +80,37 @@ void ui_pages_grid_set_count(ui_page_t page, int count);
 lv_obj_t *ui_pages_grid_cell(ui_page_t page, int index);
 /* 格子区原点（默认 0,0）。 */
 void ui_pages_grid_set_origin(ui_page_t page, int x, int y);
+/* ---------- 存储卡管理页（PAGE_STORAGE）：设置页「存储卡」二级页 ---------- */
+/*
+ * 网格化选择（2 列 × 2 行），不是文字列表：
+ *   格0 存储状态（信息格，不可选）   格1 清空内容（保留设置）
+ *   格2 格式化 TF 卡（危险）         格3 恢复出厂（危险）
+ * 危险项必须**长按**才执行，短按只是选中。
+ */
+#define UI_STORAGE_ITEM_STATUS 0  /* 状态格（不可执行） */
+#define UI_STORAGE_ITEM_CLEAR  1  /* 清空内容（保留 /config） */
+#define UI_STORAGE_ITEM_FORMAT 2  /* 整卡格式化（重写文件系统） */
+#define UI_STORAGE_ITEM_FACTORY 3 /* 恢复出厂（清内容 + 重置档案） */
+#define UI_STORAGE_ITEM_COUNT  4
+
+/* 进入存储卡页：建网格、读卡状态刷新。 */
+void ui_pages_storage_enter(void);
+/* 当前光标所在的操作项（UI_STORAGE_ITEM_*）。 */
+int ui_pages_storage_item(void);
+/* 刷新状态格（容量/已用/是否挂载）。 */
+void ui_pages_storage_refresh(void);
+/* 执行当前项。危险项需先长按确认（router 负责调用时机）。 */
+int ui_pages_storage_execute(int item);
+/* 危险项待确认态：把该格标题改成「…（长按确认）」。item<0 取消。 */
+void ui_pages_storage_armed(int item);
+/* 危险项确认后执行（真正动卡）。 */
+int ui_pages_storage_confirm(int item);
+/* 长按：有待确认项则执行它（返回 true）；没有则返回 false（router 据此返回设置页）。 */
+bool ui_pages_storage_long_press(void);
+
+/* 定期刷新状态格（容量会随下载/删除变化），只在存储卡页上跑。 */
+void ui_pages_storage_tick(uint32_t now_ms);
+
 /* 音量 / 屏幕亮度调节页（PAGE_LEVELS）：二级页，页里有仿真图形。 */
 void ui_pages_levels_enter(int mode);   /* mode: 0=音量 1=屏幕亮度 */
 int ui_pages_levels_active(void);
@@ -376,7 +407,7 @@ void ui_pages_set_pair_state(int state);
 
 /* ---------- 关机（doc/02 §3.6 关机契约） ---------- */
 /** 系统设置页「关机」项在 ui_build_settings() 里的注册序号（光标索引）。 */
-#define UI_SETTINGS_SHUTDOWN_ITEM 5   /* 「电池与省电」「设备信息」都删掉后，关机项是第 5 项 */
+#define UI_SETTINGS_SHUTDOWN_ITEM 6   /* 「存储卡」插在关机前面后，关机项是第 6 项 */
 /** 设置页「关机」项进入待确认态：文案切成「关机（长按确认）」；false 时还原成「关机」。 */
 void ui_pages_settings_shutdown_armed(bool armed);
 /** 设置页「关机」项的状态文案（如「正在关机…」）。 */
