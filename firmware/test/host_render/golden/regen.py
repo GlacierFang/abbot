@@ -51,6 +51,36 @@ SCENES = [
     ("home",         0,  ["device online"]),
     ("oobe",         1,  ["device bare"]),
     ("wifi_scan",    2,  ["device online"]),
+    # F9-4（2026-12-11）：音量 / 屏幕亮度改**二级页**调节 —— 基准帧必须走**真实入口**：
+    # 设置页 → 右移到「音量」→ 短按 → 进 PAGE_LEVELS。
+    # 不能用 `page 14` 直接跳页 —— 那会绕过 ui_pages_levels_enter()，
+    # 页面不知道自己当前调的是音量还是亮度（s_levels_mode 没初始化），画面是假的。
+    #
+    # 档位必须**归一**：页面上的「N 档」取自 /config/profile.json 的存档，
+    # 模拟设备里改一次音量，基准帧就废了。所以进页后连按 4 次下（触底 = 1 档，
+    # 亮度最低档锁在 1 不会变 0），再按 2 次上 → 必定落在 3 档，与存档无关。
+    ("levels_volume",  3, ["device online"], [],
+     ["device online",
+      "page 3",
+      "gesture RIGHT",       # 光标：无线网络 → 音量
+      "gesture CLICK",       # 短按音量 → 进二级页
+      "gesture DOWN", "gesture DOWN", "gesture DOWN", "gesture DOWN",   # 触底 → 1 档
+      "gesture UP", "gesture UP",                                       # → 3 档
+      "tick"]),
+    # 亮度二级页：再右移一格到「屏幕亮度」，档位同样归一到 3 档。
+    #
+    # ⚠️ levels 这两张**必须排在 settings 前面**：设置页格子右侧显示当前档位数字，
+    # 档位一变 settings 基准帧就废了。先跑 levels 把档位钉到 3/3，
+    # 后面 settings 录到的才是稳定的「音量 3 / 亮度 3」。
+    ("levels_brightness", 3, ["device online"], [],
+     ["device online",
+      "page 3",
+      "gesture RIGHT",       # → 音量
+      "gesture RIGHT",       # → 屏幕亮度
+      "gesture CLICK",       # 进二级页
+      "gesture DOWN", "gesture DOWN", "gesture DOWN", "gesture DOWN",   # 触底 → 1 档
+      "gesture UP", "gesture UP",                                       # → 3 档
+      "tick"]),
     ("settings",     3,  ["device online"]),
     ("subject_list", 4,  ["device online"]),
     # 翻卡页：**空状态**（没有学科包时进来）—— 菜单项应隐藏。
