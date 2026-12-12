@@ -26,6 +26,10 @@
   button.sec{background:#fff;color:var(--fg);border:1px solid var(--line)}
   button.sec:hover{border-color:var(--pri);color:var(--pri)}
   button:disabled{opacity:.55;cursor:not-allowed}
+  /* 异步按钮三态：进行中 / 成功 / 失败（就地反馈，不飘 toast） */
+  button.busy{background:#5b6472;color:#fff}
+  button.ok{background:var(--ok);color:#fff}
+  button.err{background:var(--err);color:#fff}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .row>*{flex:1 1 180px}
   .row>.n{flex:0 0 auto}
@@ -143,7 +147,7 @@
       <div id="statusBox"><div class="kv"><span>加载中…</span><span></span></div></div>
       <div class="row" style="margin-top:12px">
         <button class="sec" onclick="loadStatus()">刷新</button>
-        <button class="sec" onclick="clearTts()">清理语音缓存</button>
+        <button class="sec" id="clearTtsBtn" onclick="clearTts()">清理语音缓存</button>
         <button class="sec" onclick="doLogout()">退出登录</button>
       </div>
     </div>
@@ -169,7 +173,7 @@
       <label>每日深度导学配额</label>
       <input id="cfgQuota" type="number" min="0" max="999">
       <div class="msg" id="cfgMsg"></div>
-      <div class="row" style="margin-top:12px"><button onclick="saveConfig()">保存并生效</button></div>
+      <div class="row" style="margin-top:12px"><button id="cfgSaveBtn" onclick="saveConfig()">保存并生效</button></div>
     </div>
 
     <!-- 课表 -->
@@ -177,11 +181,11 @@
       <h2>课表</h2>
       <label>原始课表文本（交给 AI 解析）</label>
       <textarea id="schText" placeholder="周一 第一节 语文&#10;周一 第二节 数学&#10;周二 第一节 英语"></textarea>
-      <div class="row"><button onclick="parseSchedule()">解析为表格</button><button class="sec" onclick="loadSchedule()">读取已保存课表</button></div>
+      <div class="row"><button id="schParseBtn" onclick="parseSchedule()">解析为表格</button><button class="sec" onclick="loadSchedule()">读取已保存课表</button></div>
       <div class="msg" id="schMsg"></div>
       <label style="margin-top:14px">结构化 JSON（可手工微调后保存）</label>
       <textarea id="schJson" style="min-height:180px">{"days":{},"period_times":[]}</textarea>
-      <div class="row" style="margin-top:10px"><button onclick="saveSchedule()">确认保存</button></div>
+      <div class="row" style="margin-top:10px"><button id="schSaveBtn" onclick="saveSchedule()">确认保存</button></div>
     </div>
 
     <!-- 学科包 -->
@@ -189,7 +193,7 @@
       <h2>学科包打包</h2>
       <label>讲义原文（AI 拆解为阶梯卡片）</label>
       <textarea id="pkText" placeholder="## 题目：鸡兔同笼&#10;答案：…&#10;提示1：…&#10;提示2：…&#10;解析：…"></textarea>
-      <div class="row"><button onclick="previewPacks()">拆解为卡片</button></div>
+      <div class="row"><button id="pkPreviewBtn" onclick="previewPacks()">拆解为卡片</button></div>
       <div class="msg" id="pkMsg"></div>
       <label style="margin-top:14px">卡片 JSON（可手工微调）</label>
       <textarea id="pkJson" style="min-height:150px"></textarea>
@@ -204,7 +208,7 @@
       </select>
       <label id="pkDevWrap" class="hide">目标设备编号</label>
       <input id="pkDev" class="hide" placeholder="esp32s3_xxx">
-      <div class="row" style="margin-top:12px"><button onclick="buildPack()">加密打包</button></div>
+      <div class="row" style="margin-top:12px"><button id="pkBuildBtn" onclick="buildPack()">加密打包</button></div>
       <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
         <h3 style="margin:0 0 4px;font-size:15px">已打包学科包</h3>
         <p class="sub" style="margin:0 0 8px">设备端按这份清单同步；删掉的包不再下发，设备同步时也会一并清掉。</p>
@@ -218,7 +222,7 @@
       <p class="sub" style="margin:0 0 10px">支持 epub / pdf / docx / txt。纯本地处理，不调用 AI。输出 UTF-8 纯文本 + 章节目录。</p>
       <input type="file" id="bkFile" accept=".epub,.pdf,.docx,.txt,.md">
       <div class="msg" id="bkMsg"></div>
-      <div class="row" style="margin-top:12px"><button onclick="cleanBook()">上传并清洗</button></div>
+      <div class="row" style="margin-top:12px"><button id="bkCleanBtn" onclick="cleanBook()">上传并清洗</button></div>
       <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
         <h3 style="margin:0 0 4px;font-size:15px">已入库书籍</h3>
         <p class="sub" style="margin:0 0 8px">设备端按这份清单同步；删掉的书不再下发。</p>
@@ -243,7 +247,7 @@
       </select>
       <label>灰度设备编号（逗号分隔）</label>
       <input id="otaCanary" placeholder="esp32s3_xxx,esp32s3_yyy">
-      <div class="row" style="margin-top:12px"><button onclick="saveOtaPolicy()">保存策略</button></div>
+      <div class="row" style="margin-top:12px"><button id="otaSaveBtn" onclick="saveOtaPolicy()">保存策略</button></div>
       <label style="margin-top:16px">已发布版本</label>
       <table id="otaTable"><thead><tr><th>版本</th><th>大小</th><th>时间</th></tr></thead><tbody></tbody></table>
     </div>
@@ -311,6 +315,50 @@
 // ---- 基础工具 ----
 const $ = id => document.getElementById(id);
 function show(el, text, kind){ el.className = 'msg on ' + (kind||'ok'); el.textContent = text; }
+
+/*
+ * 异步按钮三态：**就地**告诉用户「点了没 / 在跑吗 / 成了吗」。
+ *
+ * 为什么必须就地而不是飘一条 toast：
+ *   用户的眼睛盯着按钮，等的就是这个按钮告诉他结果。
+ *   toast 会飘走，飘走后页面上跟「没点过」一模一样 ——
+ *   用户根本不知道操作提交了没有，只能去猜。
+ *
+ * 三态：
+ *   pending  按钮禁用 + 转圈 + 「正在xxx…」
+ *   ok       按钮变绿 + 「✓ 结果」
+ *   err      按钮变红 + 「✗ 失败原因」，还能再点（重试）
+ */
+async function withBusyButton(btn, pendingText, work){
+  const original = btn.dataset.label || btn.textContent;
+  btn.dataset.label = original;
+  if(btn.dataset.busy === '1') return;      // 已在跑，不重复提交
+  btn.dataset.busy = '1';
+  btn.disabled = true;
+  // 清掉上一轮的成功/失败底色 —— 否则再点时绿底灰字叠着「正在xxx」，很脏
+  btn.classList.remove('ok','err');
+  btn.classList.add('busy');
+  btn.textContent = pendingText;
+  try{
+    await work();
+  } catch(err){
+    btn.disabled = false;
+    btn.textContent = original;
+    btn.classList.remove('ok','err','busy');
+    throw err;
+  }
+  btn.dataset.busy = '0';
+  btn.disabled = false;
+  btn.classList.remove('busy');
+  return true;
+}
+
+/* 按钮进入成功态：绿底 + 对勾。文案就是结果本身。 */
+function btnOk(btn, text){ btn.textContent = text; btn.classList.remove('err'); btn.classList.add('ok'); }
+/* 按钮进入失败态：红底 + 叉。文案带原因，可再点重试。 */
+function btnErr(btn, text){ btn.textContent = text; btn.classList.remove('ok'); btn.classList.add('err'); }
+/* 按钮回到常态。 */
+function btnIdle(btn){ btn.textContent = btn.dataset.label || btn.textContent; btn.classList.remove('ok','err'); }
 function hide(el){ el.className = 'msg'; }
 async function api(path, opts){
   opts = opts || {};
@@ -416,7 +464,14 @@ function fmtDur(s){ const h=Math.floor(s/3600), m=Math.floor(s%3600/60); return 
 
 async function resetQuota(id){ if(!confirm('重置这台设备的今日配额？')) return; const r=await api('/admin/api/quota/reset',{method:'POST',body:{device_id:id}}); show($('globalMsg'), r.j.msg||'已重置', r.j.ok?'ok':'err'); loadStatus(); }
 async function unbind(id){ if(!confirm('解绑后这台设备需要重新登记，确定？')) return; const r=await api('/admin/api/device/unbind',{method:'POST',body:{device_id:id}}); show($('globalMsg'), r.j.msg||'已解绑', r.j.ok?'ok':'err'); loadStatus(); }
-async function clearTts(){ const r=await api('/admin/api/cache/tts/clear',{method:'POST'}); show($('globalMsg'), r.j.msg||'已清理', r.j.ok?'ok':'err'); }
+async function clearTts(){
+  const btn = $('clearTtsBtn');
+  await withBusyButton(btn, '⟳ 清理中…', async ()=>{
+    const r = await api('/admin/api/cache/tts/clear',{method:'POST'});
+    if(r.j.ok){ btnOk(btn,'✓ 已清理'); show($('globalMsg'), r.j.msg||'已清理','ok'); }
+    else { btnErr(btn,'✗ 清理失败'); show($('globalMsg'), r.j.msg||'清理失败','err'); }
+  }).catch(()=>{});
+}
 
 
 // ---- 配置 ----
@@ -430,10 +485,13 @@ async function loadConfig(){
   $('cfgQuota').value = (c.quota && c.quota.daily_limit) || '';
 }
 async function saveConfig(){
+  const btn = $('cfgSaveBtn');
   const body = {api_base_url:$('cfgBase').value, text_model:$('cfgText').value, vision_model:$('cfgVision').value, daily_quota:parseInt($('cfgQuota').value||'0',10)};
-  const r = await api('/admin/api/config', {method:'POST', body:body});
-  show($('cfgMsg'), r.j.msg||'已保存', r.j.ok?'ok':'err');
-  if(r.j.ok) loadStatus();
+  await withBusyButton(btn, '⟳ 保存中…', async ()=>{
+    const r = await api('/admin/api/config', {method:'POST', body:body});
+    if(r.j.ok){ btnOk(btn,'✓ 已保存并生效'); show($('cfgMsg'), r.j.msg||'已保存','ok'); loadStatus(); }
+    else { btnErr(btn,'✗ 保存失败'); show($('cfgMsg'), r.j.msg||'保存失败','err'); }
+  }).catch(()=>{});
 }
 
 // ---- 课表 ----
@@ -442,21 +500,42 @@ async function loadSchedule(){
   if(r.j.ok && r.j.data && Object.keys(r.j.data).length){ $('schJson').value = JSON.stringify(r.j.data,null,2); show($('schMsg'),'已读取服务端课表','ok'); }
 }
 async function parseSchedule(){
-  const r = await api('/admin/api/schedule/parse', {method:'POST', body:{text:$('schText').value}});
-  if(r.j.ok){ $('schJson').value = JSON.stringify(r.j.data,null,2); show($('schMsg'),'解析完成，请核对后保存','ok'); }
-  else show($('schMsg'), r.j.msg||'解析失败','err');
+  const btn = $('schParseBtn');
+  await withBusyButton(btn, '⟳ 解析中…', async ()=>{
+    const r = await api('/admin/api/schedule/parse', {method:'POST', body:{text:$('schText').value}});
+    if(r.j.ok){ $('schJson').value = JSON.stringify(r.j.data,null,2); btnOk(btn,'✓ 解析完成'); show($('schMsg'),'解析完成，请核对后保存','ok'); }
+    else { btnErr(btn,'✗ 解析失败'); show($('schMsg'), r.j.msg||'解析失败','err'); }
+  }).catch(()=>{});
 }
 async function saveSchedule(){
-  let d; try{ d = JSON.parse($('schJson').value); }catch(e){ show($('schMsg'),'JSON 格式不对','err'); return; }
-  const r = await api('/admin/api/schedule/save', {method:'POST', body:d});
-  show($('schMsg'), r.j.msg||'已保存', r.j.ok?'ok':'err');
+  const btn = $('schSaveBtn');
+  let d; try{ d = JSON.parse($('schJson').value); }catch(e){ btnErr(btn,'✗ JSON 格式不对'); show($('schMsg'),'JSON 格式不对','err'); return; }
+  await withBusyButton(btn, '⟳ 保存中…', async ()=>{
+    const r = await api('/admin/api/schedule/save', {method:'POST', body:d});
+    if(r.j.ok){ btnOk(btn,'✓ 已保存'); show($('schMsg'), r.j.msg||'已保存','ok'); }
+    else { btnErr(btn,'✗ 保存失败'); show($('schMsg'), r.j.msg||'保存失败','err'); }
+  }).catch(()=>{});
 }
 
 // ---- 学科包 ----
 async function previewPacks(){
-  const r = await api('/admin/api/packs/preview', {method:'POST', body:{text:$('pkText').value}});
-  if(r.j.ok){ $('pkJson').value = JSON.stringify(r.j.data,null,2); show($('pkMsg'),'已拆解为 '+(r.j.data||[]).length+' 张卡片','ok'); }
-  else show($('pkMsg'), r.j.msg||'拆解失败','err');
+  const btn = $('pkPreviewBtn');
+  const t = $('pkText').value.trim();
+  if(!t){ btnErr(btn, '✗ 先粘贴讲义原文'); setTimeout(()=>btnIdle(btn), 2200); return; }
+  await withBusyButton(btn, '⟳ 正在拆解…', async ()=>{
+    const r = await api('/admin/api/packs/preview', {method:'POST', body:{text:t}});
+    if(r.j.ok){
+      const n = (r.j.data||[]).length;
+      // 卡片 JSON 框自动填上拆解结果 —— 用户点完直接看到成果与卡片结构
+      $('pkJson').value = JSON.stringify(r.j.data,null,2);
+      // 结果**就地**写在按钮上：眼睛盯着按钮等的就是这个
+      btnOk(btn, n ? ('✓ 已拆解为 '+n+' 张卡片') : '✓ 拆解完成（0 张卡片）');
+      show($('pkMsg'), n ? ('已拆解为 '+n+' 张卡片，下方可手工微调后打包') : '拆解完成，但没有生成卡片 —— 检查原文格式', n ? 'ok' : 'warn');
+    } else {
+      btnErr(btn, '✗ 拆解失败');
+      show($('pkMsg'), r.j.msg||'拆解失败','err');
+    }
+  }).catch(()=>{});
 }
 document.getElementById('pkKeyType').addEventListener('change', e=>{
   const on = e.target.value==='device';
@@ -464,13 +543,28 @@ document.getElementById('pkKeyType').addEventListener('change', e=>{
   $('pkDev').classList.toggle('hide', !on);
 });
 async function buildPack(){
+  const btn = $('pkBuildBtn');
   let cards=null; const t=$('pkJson').value.trim();
-  if(t){ try{ cards=JSON.parse(t); }catch(e){ show($('pkMsg'),'卡片 JSON 格式不对','err'); return; } }
-  const body = {pack_id:$('pkId').value.trim(), name:$('pkName').value.trim(), text:$('pkText').value, cards:cards};
+  if(t){ try{ cards=JSON.parse(t); }catch(e){ btnErr(btn,'✗ 卡片 JSON 格式不对'); show($('pkMsg'),'卡片 JSON 格式不对','err'); return; } }
+  const packId = $('pkId').value.trim();
+  if(!packId){ btnErr(btn,'✗ 缺少学科包编号'); show($('pkMsg'),'学科包编号不能为空','err'); return; }
+  const body = {pack_id:packId, name:$('pkName').value.trim(), text:$('pkText').value, cards:cards};
   if($('pkKeyType').value==='device') body.device_id = $('pkDev').value.trim();
-  const r = await api('/admin/api/packs/build', {method:'POST', body:body});
-  show($('pkMsg'), r.j.ok ? ('打包完成：'+(r.j.data.total_cards||0)+' 张卡片') : (r.j.msg||'打包失败'), r.j.ok?'ok':'err');
-  if(r.j.ok) loadStatus();
+  await withBusyButton(btn, '⟳ 正在打包…', async ()=>{
+    const r = await api('/admin/api/packs/build', {method:'POST', body:body});
+    if(r.j.ok){
+      const n = (r.j.data&&(r.j.data.total_cards||r.j.data.card_count))||0;
+      btnOk(btn, '✓ 打包完成：'+n+' 张卡片');
+      show($('pkMsg'), '打包完成：'+n+' 张卡片', 'ok');
+      // ⭐ 关键：打包结果**自动刷新**「已打包学科包」列表 ——
+      //    以前这里只调 loadStatus()，列表不重拉，用户必须手动刷新页面才看得到。
+      await loadPacks();
+      loadStatus();
+    } else {
+      btnErr(btn, '✗ 打包失败');
+      show($('pkMsg'), r.j.msg||'打包失败','err');
+    }
+  }).catch(()=>{});
 }
 
 async function loadBooks(){
@@ -541,7 +635,7 @@ async function deletePack(packId, packName){
 async function cleanBook(){
   const f = $('bkFile').files[0];
   if(!f){ show($('bkMsg'),'先选一个文件','warn'); return; }
-  const btn = document.querySelector('button[onclick="cleanBook()"]');
+  const btn = $('bkCleanBtn');
   const fd = new FormData(); fd.append('file', f);
   /*
    * 上传 + 清洗是**长活**：厚书要几十秒到几分钟。
@@ -550,7 +644,7 @@ async function cleanBook(){
    */
   const ctl = new AbortController();
   const timer = setTimeout(()=>ctl.abort(), 10*60*1000);
-  if(btn){ btn.disabled = true; btn.textContent = '上传并清洗中…'; }
+  if(btn){ btn.dataset.label = '上传并清洗'; btn.disabled = true; btn.classList.add('busy'); btn.textContent = '⟳ 上传并清洗中…'; }
   show($('bkMsg'),'正在上传并清洗（' + (f.size/1048576).toFixed(1) + ' MB）… 厚书要等一会儿','warn');
   try{
     const r = await fetch('admin/api/books/clean', {
@@ -561,16 +655,26 @@ async function cleanBook(){
       signal: ctl.signal
     });
     const j = await r.json();
-    show($('bkMsg'), j.ok ? ('清洗完成：'+(j.data.sections||0)+' 个章节，'+(j.data.chars||0)+' 字') : (j.msg||('清洗失败（HTTP '+r.status+'）')), j.ok?'ok':'err');
+    if(j.ok){
+      const sec = (j.data&&j.data.sections)||0, ch = (j.data&&j.data.chars)||0;
+      btnOk(btn, '✓ 清洗完成：'+sec+' 章 / '+ch+' 字');
+      show($('bkMsg'), '清洗完成：'+sec+' 个章节，'+ch+' 字', 'ok');
+      // 清洗结果**自动刷新**「已入库书籍」列表（以前要手动刷新页面才看得到）
+      await loadBooks();
+    } else {
+      btnErr(btn, '✗ 清洗失败');
+      show($('bkMsg'), j.msg||('清洗失败（HTTP '+r.status+'）'), 'err');
+    }
   }catch(e){
+    btnErr(btn, '✗ 清洗中断');
     show($('bkMsg'),
       (e && e.name==='AbortError')
         ? '超过 10 分钟还没完成，已中断 —— 请拆小一点再传'
-        : '连接中断或超时，后台可能还在处理 —— 稍等片刻再看「已上传书籍」列表',
+        : '连接中断或超时，后台可能还在处理 —— 稍等片刻再看「已入库书籍」列表',
       'err');
   }finally{
     clearTimeout(timer);
-    if(btn){ btn.disabled = false; btn.textContent = '上传并清洗'; }
+    if(btn){ btn.disabled = false; btn.classList.remove('busy'); }
     loadStatus();
   }
 }
@@ -586,9 +690,13 @@ async function uploadOta(){
   if(j.ok) loadStatus();
 }
 async function saveOtaPolicy(){
+  const btn = $('otaSaveBtn');
   const canary = $('otaCanary').value.split(',').map(s=>s.trim()).filter(Boolean);
-  const r = await api('/admin/api/ota/policy', {method:'POST', body:{strategy:$('otaStrategy').value, canary_devices:canary}});
-  show($('otaMsg'), r.j.msg||'已保存', r.j.ok?'ok':'err');
+  await withBusyButton(btn, '⟳ 保存中…', async ()=>{
+    const r = await api('/admin/api/ota/policy', {method:'POST', body:{strategy:$('otaStrategy').value, canary_devices:canary}});
+    if(r.j.ok){ btnOk(btn,'✓ 已保存'); show($('otaMsg'), r.j.msg||'已保存','ok'); }
+    else { btnErr(btn,'✗ 保存失败'); show($('otaMsg'), r.j.msg||'保存失败','err'); }
+  }).catch(()=>{});
 }
 
 </script>

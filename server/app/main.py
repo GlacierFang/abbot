@@ -1638,7 +1638,13 @@ async def admin_packs_build(req: Request):
     storage.write_pack_file(pack_id, "index.idx", built["index.idx"])
     storage.write_pack_file(pack_id, "meta.json", built["meta.json"])
     storage.write_pack_file(pack_id, "source.json", built["source.json"])
-    return JSONResponse({"ok": True, "msg": "打包完成", "data": built["meta"]})
+    # ⚠️ data 里同时给 card_count 与 total_cards：
+    #    meta.json 的字段名是 card_count（固件端也读它），
+    #    但管理台前端历史上读的是 total_cards —— 不给就会显示「0 张卡片」。
+    #    两个都给，前端读哪个都对。
+    meta_out = dict(built["meta"])
+    meta_out["total_cards"] = meta_out.get("card_count", 0)
+    return JSONResponse({"ok": True, "msg": "打包完成", "data": meta_out})
 
 
 # ── 电子书上传的三道闸 ─────────────────────────────────────────────
