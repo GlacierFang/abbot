@@ -289,6 +289,11 @@ jobs:
               test/test_card_progress.c src/ui/card_progress.c \
               -o /tmp/test_card_progress
           /tmp/test_card_progress
+          # 卡容量跨核异步读取（2026-12-12 自查 M3）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_ui_storage_space.c src/ui/ui_storage_space.c \
+              -o /tmp/test_ui_storage_space
+          /tmp/test_ui_storage_space
           # 定长缓冲安全追加（2026-12-12 自查 H1：语音页越界写）—— 纯 C，主机侧可测
           # 回归用例用哨兵字节断言「不越界写」，并锁住「返回值 = 真正写入长度」这条契约
           gcc -Wall -Wextra -Werror -I include -I src \

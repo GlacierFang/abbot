@@ -163,12 +163,36 @@ bool hal_storage_is_mounted(void)
 
 /* ---------- 读 ---------- */
 
+/*
+ * 打开文件；打不开时尝试 .bak 自愈（doc/04 §2.3）。
+ *
+ * 为什么必须是**统一入口**：原子写是「正式文件改名 .bak → 写 .tmp → .tmp 改名正式文件」
+ * 三步，掉电可能正好落在两步之间 —— 那时正式文件不存在、只剩 .bak。
+ * 以前只有 read_text 带这个自愈，**正文分页（read_range）、目录列举（list_files）、
+ * 取大小（get_file_size）都没有** → 掉电后打开的书是空白页，而且**不会自愈**。
+ */
+static File hal_storage_open_with_bak(const char *path)
+{
+    if (path == NULL) {
+        return File();
+    }
+    File f = SD_MMC.open(path);
+    if (f) {
+        return f;
+    }
+    String bak = String(path) + ".bak";
+    if (path_exists(bak.c_str()) && SD_MMC.rename(bak.c_str(), path)) {
+        f = SD_MMC.open(path);
+    }
+    return f;
+}
+
 hal_status_t hal_storage_get_file_size(const char *path, uint32_t *out_size)
 {
     if (path == NULL || out_size == NULL) {
         return HAL_ERR_INVALID;
     }
-    File f = SD_MMC.open(path);
+    File f = hal_storage_open_with_bak(path);
     if (!f) {
         return HAL_ERR_NOT_FOUND;
     }
@@ -183,7 +207,7 @@ hal_status_t hal_storage_read_range(const char *path, uint32_t offset,
     if (path == NULL || buf == NULL) {
         return HAL_ERR_INVALID;
     }
-    File f = SD_MMC.open(path);
+    File f = hal_storage_open_with_bak(path);
     if (!f) {
         return HAL_ERR_NOT_FOUND;
     }
@@ -204,18 +228,9 @@ hal_status_t hal_storage_read_text(const char *path, char *buf, uint32_t max_len
     if (path == NULL || buf == NULL || max_len == 0) {
         return HAL_ERR_INVALID;
     }
-    File f = SD_MMC.open(path);
+    File f = hal_storage_open_with_bak(path);
     if (!f) {
-        /* 损坏自愈：存在 .bak 则恢复（doc/04 §2.3） */
-        String bak = String(path) + ".bak";
-        if (path_exists(bak.c_str())) {
-            if (SD_MMC.rename(bak.c_str(), path)) {
-                f = SD_MMC.open(path);
-            }
-        }
-        if (!f) {
-            return HAL_ERR_NOT_FOUND;
-        }
+        return HAL_ERR_NOT_FOUND;
     }
     size_t n = f.read((uint8_t *)buf, max_len - 1);
     f.close();

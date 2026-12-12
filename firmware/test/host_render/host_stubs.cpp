@@ -32,6 +32,7 @@
 #include "freertos/semphr.h"
 #include "storage_io.h"
 #include "ui_storage_state.h"
+#include "ui_storage_space.h"
 #include "ota_client.h"
 #include "voice_capture.h"
 #include "net_client.h"
@@ -573,12 +574,28 @@ QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t item_size)
 extern "C" QueueHandle_t host_net_queue(void);
 extern "C" bool host_net_push(const net_request_t *req);
 
+/* 异步读空间：真机上由存储任务发布结果（tasks.cpp 的 case 15），
+ * host 是单线程、就地执行完 —— 这里补上同一件事，
+ * 否则模拟屏上的容量永远停在「读取中」。 */
+static void sim_publish_space(uint8_t op)
+{
+    if (op != STORAGE_OP_GET_SPACE) {
+        return;
+    }
+    uint64_t total = 0;
+    uint64_t used = 0;
+    if (hal_storage_get_space(&total, &used) == HAL_OK) {
+        ui_storage_space_publish(total, used);
+    }
+}
+
 BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t wait)
 {
     (void)wait;
     if (q == s_storage_queue) {
         /* 存储请求：就地服务（host 单线程，等价于真机的存储任务） */
         sim_storage_service((storage_req_t *)item);
+        sim_publish_space(((storage_req_t *)item)->op);
         /* 回执信号量：host 的 xSemaphoreTake 恒成功，这里无需额外 give。 */
         return pdTRUE;
     }
@@ -616,6 +633,7 @@ bool hal_storage_post_async(uint8_t op)
     memset(&io, 0, sizeof(io));
     req.io = &io;
     sim_storage_service(&req);
+    sim_publish_space(op);
     /* 真机上这一步由**存储任务**执行完时写跨核状态，UI 轮询取。
      * host 是单线程，存储任务被就地跑掉了 —— 状态没人写的话，
      * UI 会永远停在「处理中，请勿拔卡」，后续操作全被拒。 */

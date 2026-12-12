@@ -41,6 +41,9 @@
 static volatile uint32_t s_call_gen = 0;
 static volatile bool s_call_writing = false;
 
+/* 回执信号量（静态复用，见 ui_data_call 里的说明） */
+static SemaphoreHandle_t s_done = NULL;
+
 static int ui_data_call(uint8_t op, const char *path, uint32_t offset, uint32_t len,
                         const char *text, storage_io_t *io)
 {
@@ -49,9 +52,29 @@ static int ui_data_call(uint8_t op, const char *path, uint32_t offset, uint32_t 
         return UI_DATA_ERR_UNSUPPORTED;
     }
 
-    SemaphoreHandle_t done = xSemaphoreCreateBinary();
-    if (done == NULL) {
-        return UI_DATA_ERR_NO_SPACE;
+    /* 回执信号量：**静态**一个，全局复用。
+     *
+     * 以前每次调用都 xSemaphoreCreateBinary()，而超时路径又不敢删（删了会让存储任务
+     * 往已释放对象上 give）→ **每超时一次泄漏一个信号量**。卡忙时反复超时
+     * （存储卡页每 2 秒读一次容量）→ 堆被慢慢吃光。
+     *
+     * 改成静态复用：超时只是「这次不等了」，信号量留给下次用；
+     * 下次投递前先把可能残留的 give 排空（见下面）。 */
+    if (s_done == NULL) {
+        s_done = xSemaphoreCreateBinary();
+        if (s_done == NULL) {
+            return UI_DATA_ERR_NO_SPACE;
+        }
+    }
+    SemaphoreHandle_t done = s_done;
+    /* 排空上一次可能残留的 give（上次超时后存储任务迟到地 give 过）——
+     * 不排的话这次会**立刻**拿到一个陈旧回执。
+     * 最多排 4 次：残留的 give 只会是「上一次那一条」留下的，1 次就够；
+     * 这里的循环必须有界 —— 主机侧桩的 xSemaphoreTake 恒返回真，无界循环会挂死。 */
+    for (int drain = 0; drain < 4; drain++) {
+        if (xSemaphoreTake(done, 0) != pdTRUE) {
+            break;
+        }
     }
 
     storage_req_t req;
@@ -80,7 +103,7 @@ static int ui_data_call(uint8_t op, const char *path, uint32_t offset, uint32_t 
     }
 
     if (xQueueSend(q, &req, 0) != pdTRUE) {
-        vSemaphoreDelete(done);
+        /* 队列满：请求没发出去，信号量是静态的 —— **不能删**。 */
         return UI_DATA_ERR_NO_SPACE;
     }
 
@@ -96,13 +119,13 @@ static int ui_data_call(uint8_t op, const char *path, uint32_t offset, uint32_t 
          *   2) 再等一小会儿 —— 若存储任务正好在写那一���，它写完会 give，
          *      那时我们的栈帧还有效（还没返回），写完再走才安全。
          *
-         * 信号量由存储任务负责给，这里不删 —— 删掉会造成存储任务往已释放对象上
-         * give。泄漏一个信号量好过踩内存。 */
+         * 信号量是**静态**的（不用删）：删了会造成存储任务往已释放对象上 give。 */
         s_call_gen = my_gen + 1u;
         (void)xSemaphoreTake(done, pdMS_TO_TICKS(200));
         return UI_DATA_ERR_TIMEOUT;
     }
-    vSemaphoreDelete(done);
+    /* 成功路径**不删**信号量 —— 它是静态的（见上面的说明），删了下一个
+     * 调用就会用到已释放的句柄。 */
 
     return (int)io->result;
 }
@@ -1973,6 +1996,33 @@ int ui_data_storage_clear_content(void)
     storage_io_t io;
     memset(&io, 0, sizeof(io));
     return ui_data_call(14 /* STORAGE_OP_CLEAR_CONTENT */, NULL, 0, 0, NULL, &io);
+}
+
+/*
+ * **异步**读卡空间：投递不等待，结果发布到跨核模块（UI 轮询取）。
+ *
+ * 为什么不能同步读：存储卡页每 2 秒刷一次容量。同步读会把 **UI 线程**卡住
+ * 最多 1.5 秒（UI_DATA_TIMEOUT_MS）—— 卡一忙界面就周期性僵住，
+ * 学生按什么都没反应。
+ */
+int ui_data_storage_space_async(void)
+{
+    /* 自己拼请求投递（不走 HAL 的 hal_storage_post_async）：
+     *   本文件是**纯 C** 的 UI 数据层，不该依赖 HAL ——
+     *   主机侧单测只编 ui_data.c，HAL 那层不在链接范围里。
+     *   异步 = reply 传 NULL（不建信号量、不等待）。 */
+    QueueHandle_t q = hal_storage_req_queue();
+    if (q == NULL) {
+        return UI_DATA_ERR_UNSUPPORTED;
+    }
+    storage_req_t req;
+    memset(&req, 0, sizeof(req));
+    req.op = 15; /* STORAGE_OP_GET_SPACE */
+    req.reply = NULL;
+    if (xQueueSend(q, &req, 0) != pdTRUE) {
+        return UI_DATA_ERR_NO_SPACE;
+    }
+    return UI_DATA_OK;
 }
 
 int ui_data_storage_space(uint64_t *out_total, uint64_t *out_used)

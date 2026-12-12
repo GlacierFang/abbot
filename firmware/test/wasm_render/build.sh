@@ -105,6 +105,7 @@ UI_SRCS=(
     src/ui/pomo_state.c
     src/ui/keypad_editor.c
     src/ui/voice_buf.c
+    src/ui/ui_storage_space.c
     src/ui/ui_book_guard.c
     src/ui/ui_markdown.c
     src/ui/ui_shutdown.cpp

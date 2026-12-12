@@ -368,6 +368,15 @@ int ui_data_storage_format_card(void);
 /* 清空卡上的内容（书籍/学科包/记录/缓存），保留 /config 配网档案。 */
 int ui_data_storage_clear_content(void);
 /* 读卡的总量与已用量。卡未挂载时返回负的错误码。 */
+/*
+ * **异步**读卡空间：投递不等待，结果发布到跨核模块（UI 轮询取）。
+ *
+ * 为什么要有异步版：存储卡页每 2 秒刷一次容量。同步读会把 **UI 线程**卡住
+ * 最多 1.5 秒 —— 卡一忙界面就周期性僵住（按什么都没反应）。
+ * 配合 include/ui_storage_space.h 的发布/读取接口使用。
+ */
+int ui_data_storage_space_async(void);
+
 int ui_data_storage_space(uint64_t *out_total, uint64_t *out_used);
 
 #ifdef __cplusplus

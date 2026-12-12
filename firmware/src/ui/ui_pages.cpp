@@ -31,6 +31,7 @@
 #include "ui_book_guard.h"
 #include "ui_data.h"
 #include "ui_storage_state.h"
+#include "ui_storage_space.h"
 #include "ui_ota_page.h"
 #include "ui_weather.h"
 #include "city_db.h"
@@ -4723,6 +4724,9 @@ void ui_overlay_set_visible(ui_overlay_t overlay, bool visible)
 
 static lv_obj_t *s_storage_value_labels[UI_STORAGE_ITEM_COUNT];
 static uint32_t s_storage_refresh_ms = 0;
+/* 异步容量读的在飞标记：一次只允许一个（见 ui_pages_storage_tick） */
+static bool s_space_pending = false;
+static uint32_t s_space_seq_at_post = 0;
 
 static void ui_storage_format_bytes(char *out, size_t cap, uint64_t bytes)
 {
@@ -4772,9 +4776,17 @@ void ui_pages_storage_refresh(void)
         return;
     }
 
+    /* 容量是**异步**读来的（存储任务读卡 → 发布 → 这里取）。
+     * 同步读会把 UI 线程卡住最多 1.5 秒，而这一页每 2 秒刷一次 ——
+     * 卡一忙界面就周期性僵住（学生按什么都没反应）。 */
     uint64_t total = 0;
     uint64_t used = 0;
-    if (ui_data_storage_space(&total, &used) != UI_DATA_OK || total == 0) {
+    uint32_t seq = 0;
+    if (!ui_storage_space_read(&total, &used, &seq)) {
+        lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], "读取中");
+        return;
+    }
+    if (total == 0) {
         lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], "未检测到存储卡");
         return;
     }
@@ -4817,7 +4829,10 @@ static void ui_build_storage(lv_obj_t *content)
 
 void ui_pages_storage_enter(void)
 {
+    /* 归零 → 第一个 tick 立刻投递一次异步容量读（页面刚进来时显示「读取中」，
+     * 读到后自动刷新）。 */
     s_storage_refresh_ms = 0;
+    s_space_pending = false;
     ui_pages_storage_refresh();
 }
 
@@ -4942,6 +4957,26 @@ void ui_pages_storage_tick(uint32_t now_ms)
         return;
     }
     s_storage_refresh_ms = now_ms + 2000;
+
+    /* 投递一次**异步**容量读（投递不等待，结果由存储任务发布）。
+     * 一次只允许一个在飞：卡被占住时（比如正在格式化）不要把存储队列塞满
+     * —— 队列满了，破坏性操作就投递不上去（H4 那条）。 */
+    uint64_t total = 0;
+    uint64_t used = 0;
+    uint32_t seq = 0;
+    bool have = ui_storage_space_read(&total, &used, &seq);
+    if (s_space_pending) {
+        if (have && seq != s_space_seq_at_post) {
+            s_space_pending = false; /* 上一次读回来了 */
+        }
+    }
+    if (!s_space_pending && ui_storage_state_get() != UI_STORAGE_OP_RUNNING) {
+        if (ui_data_storage_space_async() == UI_DATA_OK) {
+            s_space_pending = true;
+            s_space_seq_at_post = seq;
+        }
+    }
+
     ui_pages_storage_refresh();
 }
 

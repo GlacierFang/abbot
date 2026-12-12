@@ -37,6 +37,7 @@
 #include "ui_pages.h"
 #include "ui_router.h"
 #include "ui_storage_state.h"
+#include "ui_storage_space.h"
 #include "voice_capture.h"
 
 static const char *TAG = "tasks";
@@ -475,7 +476,7 @@ static void task_storage(void *arg)
             }
             break;
         }
-        case 15: /* 卡空间（带应答） */
+        case 15: /* 卡空间（带应答 / 异步发布） */
             if (reply_alive && req.io != NULL) {
                 uint64_t total = 0;
                 uint64_t used = 0;
@@ -483,13 +484,27 @@ static void task_storage(void *arg)
                 req.io->total_bytes = total;
                 req.io->used_bytes = used;
                 req.io->result = (int32_t)st;
+            } else if (reply_alive) {
+                /* **异步**读空间（UI 不等）：结果发布到跨核模块，UI 轮询取。
+                 * 同步读会把 UI 线程卡住最多 1.5 秒 —— 存储卡页每 2 秒刷一次容量，
+                 * 卡一忙界面就周期性僵住（学生按什么都没反应）。 */
+                uint64_t total = 0;
+                uint64_t used = 0;
+                hal_status_t st = hal_storage_get_space(&total, &used);
+                if (st == HAL_OK) {
+                    ui_storage_space_publish(total, used);
+                }
             }
             break;
         default:
             break;
         }
         if (req.reply != NULL) {
-            xSemaphoreGive(req.reply);
+            /* 代号不符 = 调用方已经放弃这次请求（超时返回了）→ **不要 give**：
+             * 那次 give 会让下一次调用立刻拿到一个陈旧回执。 */
+            if (reply_alive) {
+                xSemaphoreGive(req.reply);
+            }
         }
         if (req.writing != NULL) {
             *req.writing = false;

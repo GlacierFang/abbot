@@ -1193,6 +1193,12 @@ void ui_router_tick(void)
         ui_pages_camera_af_tick();
     }
     ui_pages_pomodoro_tick(now);
+    /* 存储卡页的容量刷新（**异步**读，不卡 UI 线程）。
+     * 以前这个 tick **没人调用** —— 容量只在进入页面时同步读一次，
+     * 那一读会把 UI 线程卡住最多 1.5 秒（卡忙时界面直接僵住）。 */
+    if (s_current == PAGE_STORAGE) {
+        ui_pages_storage_tick(now);
+    }
 
     static uint32_t s_status_next_ms = 0;
     if ((int32_t)(now - s_status_next_ms) >= 0) {
