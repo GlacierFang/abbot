@@ -11,4 +11,8 @@
 
 void esp_restart(void);
 
+/* 硬件随机源（IDF 4.4 签名）：引导密钥用它生成 —— 必须不可预测。
+ * 主机侧只做语法检查（-fsyntax-only），不链接、不实现。 */
+uint32_t esp_random(void);
+
 #endif /* ABBOT_STUB_ESP_SYSTEM_H */

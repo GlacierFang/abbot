@@ -29,6 +29,7 @@
 #include "clock_guard.h"
 
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 #include <time.h>
 
 #include <stdlib.h>
@@ -424,10 +425,15 @@ static bool net_bootstrap_key(uint8_t key[NC_SECRET_LEN])
     if (hex[0] != '\0' && hex_decode(hex, key, NC_SECRET_LEN)) {
         return true;
     }
-    /* 第一次开机（或 NVS 被清）→ 生成一把新的并落盘 */
+    /* 第一次开机（或 NVS 被清）→ 生成一把新的并落盘。
+     * 用 IDF 的硬件随机源（esp_random），不用 LCG 的 random() ——
+     * 这把密钥是「持有证明」的根，必须不可预测。 */
     uint8_t raw[NC_SECRET_LEN];
-    if (esp_random(raw, sizeof raw) != ESP_OK) {
-        return false;
+    for (size_t i = 0; i < sizeof raw; i += 4) {
+        uint32_t v = esp_random();
+        for (size_t k = 0; k < 4 && (i + k) < sizeof raw; k++) {
+            raw[i + k] = (uint8_t)((v >> (k * 8)) & 0xFF);
+        }
     }
     /* 本文件只有 hex_decode，这里就地编码一次 */
     static const char kHex[] = "0123456789abcdef";
@@ -437,7 +443,6 @@ static bool net_bootstrap_key(uint8_t key[NC_SECRET_LEN])
     }
     hex[sizeof raw * 2] = '\0';
     nvs_set_str(NVS_NS_AUTH, NVS_KEY_BOOTSTRAP, hex);
-    nvs_commit(NVS_NS_AUTH);
     memcpy(key, raw, sizeof raw);
     return true;
 }
