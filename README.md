@@ -204,6 +204,7 @@ gcc -Wall -Wextra -Werror -I firmware/test/host_stubs -I firmware/include -I fir
 | 端云协议 | 本 README 的「端云协议」+ `server/doc/05-云端接口与AI推理引擎契约.md` |
 | 学科包格式 | 本 README 的「学科包格式」+ `firmware/src/net/cards.c` |
 | 安全边界 | [SECURITY.md](SECURITY.md) |
+| 想知道这轮改了什么、哪些问题判定为「不是问题」 | [docs/2026-12-12-代码自查报告.md](docs/2026-12-12-代码自查报告.md) |
 | 第三方依赖与授权 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
 | 参与方式 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
