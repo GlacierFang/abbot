@@ -388,7 +388,10 @@ static void reclaim_collect(const char *dir_path, int depth)
             continue;
         }
         String full = String(dir_path);
-        if (!full.endsWith("/")) {
+        /* 拼路径：末尾没有 / 才补 —— 不用 endsWith（桩里没有，真机有，
+         * 但没必要赌 —— 直接看末字符更直白）。 */
+        size_t plen = strlen(dir_path);
+        if (plen == 0 || dir_path[plen - 1] != '/') {
             full += "/";
         }
         full += name;
@@ -424,7 +427,7 @@ static void reclaim_collect(const char *dir_path, int depth)
  * ESP32 内部堆只有几百 KB，一次读 64KB+ 会把堆打穿。
  */
 /* 截尾用的分块缓冲：静态，不占栈。 */
-static char s_trim_buf[512];
+static uint8_t s_trim_buf[512];
 
 static uint64_t reclaim_trim_file(const char *path, uint32_t keep_bytes)
 {
@@ -451,7 +454,7 @@ static uint64_t reclaim_trim_file(const char *path, uint32_t keep_bytes)
     bool found = false;
 
     if (ideal > 0 && f.seek(ideal - 1) && f.read(s_trim_buf, 1) == 1 &&
-        s_trim_buf[0] == '\n') {
+        s_trim_buf[0] == (uint8_t)'\n') {
         cut = ideal; /* 正好行首 */
         found = true;
     }
@@ -469,7 +472,7 @@ static uint64_t reclaim_trim_file(const char *path, uint32_t keep_bytes)
             if (got <= 0) {
                 break;
             }
-            uint32_t nl = storage_reclaim_line_start(s_trim_buf, (uint32_t)got);
+            uint32_t nl = storage_reclaim_line_start((const char *)s_trim_buf, (uint32_t)got);
             if (nl < (uint32_t)got) {
                 cut = pos + nl;
                 found = true;
@@ -494,7 +497,7 @@ static uint64_t reclaim_trim_file(const char *path, uint32_t keep_bytes)
                 break;
             }
             for (int i = got - 1; i >= 0; i--) {
-                if (s_trim_buf[i] == '\n') {
+                if (s_trim_buf[i] == (uint8_t)'\n') {
                     cut = start + (uint32_t)i + 1u;
                     found = true;
                     break;
