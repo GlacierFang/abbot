@@ -44,6 +44,9 @@ static volatile bool s_call_writing = false;
 /* 回执信号量（静态复用，见 ui_data_call 里的说明） */
 static SemaphoreHandle_t s_done = NULL;
 
+/* 最近一次写盘失败的错误码（0 = 没有错误）。见 ui_data_write_text 的说明。 */
+static volatile int32_t s_last_write_error = 0;
+
 static int ui_data_call(uint8_t op, const char *path, uint32_t offset, uint32_t len,
                         const char *text, storage_io_t *io)
 {
@@ -394,7 +397,27 @@ int ui_data_write_text(const char *path, const char *text, uint32_t len)
     }
     storage_io_t io;
     memset(&io, 0, sizeof(io));
-    return ui_data_call(9, path, 0, len, text, &io);
+    int rc = ui_data_call(9, path, 0, len, text, &io);
+    /*
+     * 记住这次失败，交给 UI 层弹提示。
+     *
+     * 为什么记：写盘失败（尤其是 UI_DATA_ERR_NO_SPACE = 卡空间不足）以前**完全没人看** ——
+     * 调用方大多直接丢弃返回值 → 学习进度 / 书签 / 设置写不进去时，用户毫无感知，
+     * 只觉得「这机器最近老丢东西」。UI 层轮询取走这个错误码就能出声。
+     *
+     * 只留**最近一次**错误：连续失败时不必逐条弹提示（会刷屏）。
+     */
+    if (rc != UI_DATA_OK) {
+        s_last_write_error = rc;
+    }
+    return rc;
+}
+
+int ui_data_take_write_error(void)
+{
+    int rc = s_last_write_error;
+    s_last_write_error = UI_DATA_OK;
+    return rc;
 }
 
 /* ============================================================

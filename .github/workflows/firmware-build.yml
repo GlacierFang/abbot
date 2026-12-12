@@ -301,6 +301,11 @@ jobs:
               test/test_ui_storage_space.c src/ui/ui_storage_space.c \
               -o /tmp/test_ui_storage_space
           /tmp/test_ui_storage_space
+          # 低空间回收策略（2026-12-12 自查 M4）—— 纯 C，主机侧可测
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_storage_reclaim.c src/hal/storage_reclaim.c \
+              -o /tmp/test_storage_reclaim
+          /tmp/test_storage_reclaim
           # 定长缓冲安全追加（2026-12-12 自查 H1：语音页越界写）—— 纯 C，主机侧可测
           # 回归用例用哨兵字节断言「不越界写」，并锁住「返回值 = 真正写入长度」这条契约
           gcc -Wall -Wextra -Werror -I include -I src \

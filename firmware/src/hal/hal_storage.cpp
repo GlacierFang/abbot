@@ -9,7 +9,12 @@
  * - 1-Bit 模式挂载
  * - 掉卡不崩溃：返回 HAL_ERR_UNSUPPORTED，上层切「纯在线阅后即焚模式」
  * - 写入走四步原子替换：.tmp → flush → 校验长度 → .bak → 重命名
- * - 剩余空间低于 100MB 时回收 /records/ 下最早创建的记录
+ * - 剩余空间低于 100MB 时**回收**（2026-12-12 自查 M4 已实现）：
+ *   策略在 src/hal/storage_reclaim.c（纯 C，主机侧可单测）：
+ *   缓存与 .tmp 残留按 mtime 升序整份删除，错题日志截尾保留最近 64KB；
+ *   学习进度 / 书签 / 配网档案 / 下载内容**一律不动**。
+ * - 回收后仍写不下 → 返回 HAL_ERR_NO_SPACE，由 UI 上报「空间不足」
+ *   （以前是静默失败：学习进度 / 书签悄悄丢，用户毫无感知）
  */
 #include <Arduino.h>
 #include <SD_MMC.h>
@@ -18,11 +23,19 @@
 #include "board_config.h"
 #include "hal_interfaces.h"
 #include "hal_shared.h"
+#include "storage_reclaim.h"
 
 static const char *TAG = "hal_storage";
 
-/* 剩余空间低于此值触发回收（doc/02 §3.5） */
-#define STORAGE_LOW_SPACE_BYTES (100ULL * 1024ULL * 1024ULL)
+/* 卡片维护标志：格式化 / 清空 / 恢复出厂期间为 true。
+ * 音频任务播 TTS 时会自己开卡读 /cache 的 wav（不经存储队列），
+ * 维护期间那把 File 句柄会当场失效 -> 崩溃。详见 hal_interfaces.h 的说明。
+ * （定义提前到这里：低空间回收要在 atomic_write 之前用它做护栏。）
+ */
+static volatile bool g_card_maintenance = false;
+
+/* 前置声明：回收要删 /cache 下的 wav，而音频任务可能正开着它播 -> 先等它播完。 */
+static void hal_storage_wait_audio_idle(void);
 
 /* doc/04 §2.1 标准目录树 */
 static const char *kDirs[] = {
@@ -334,6 +347,293 @@ hal_status_t hal_storage_get_file_mtime(const char *path, uint32_t *out_epoch)
 
 /* ---------- 写（原子四步，doc/04 §2.3） ---------- */
 
+/* ---------- 低空间回收（2026-12-12 自查 M4） ---------- */
+
+/* 回收候选表：静态数组，不占栈（固件主任务栈只有 4KB）。 */
+static storage_reclaim_item_t s_reclaim_items[STORAGE_RECLAIM_MAX_ITEMS];
+
+/** 卡上剩余字节数；没挂卡返回 0。 */
+static uint64_t storage_free_bytes(void)
+{
+    uint64_t total = SD_MMC.totalBytes();
+    if (total == 0) {
+        return 0;
+    }
+    uint64_t used = SD_MMC.usedBytes();
+    return (used < total) ? (total - used) : 0;
+}
+
+/**
+ * 递归收集「可回收」的候选文件（只收 DELETE / TRIM 两类，KEEP 直接跳过）。
+ * depth 0 = 只看这一层。
+ */
+static void reclaim_collect(const char *dir_path, int depth)
+{
+    File dir = SD_MMC.open(dir_path);
+    if (!dir) {
+        return;
+    }
+    for (;;) {
+        File entry = dir.openNextFile();
+        if (!entry) {
+            break;
+        }
+        String raw = entry.name();
+        const char *name = entry_basename(raw.c_str());
+        bool is_dir = entry.isDirectory();
+        uint32_t size = (uint32_t)entry.size();
+        uint32_t mtime = (uint32_t)entry.getLastWrite();
+        entry.close();
+        if (name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+            continue;
+        }
+        String full = String(dir_path);
+        if (!full.endsWith("/")) {
+            full += "/";
+        }
+        full += name;
+        if (is_dir) {
+            if (depth > 0) {
+                reclaim_collect(full.c_str(), depth - 1);
+            }
+            continue;
+        }
+        storage_reclaim_class_t cls = storage_reclaim_classify(full.c_str());
+        if (cls == STORAGE_RECLAIM_KEEP) {
+            continue;
+        }
+        for (int i = 0; i < STORAGE_RECLAIM_MAX_ITEMS; i++) {
+            if (s_reclaim_items[i].path[0] == '\0') {
+                strncpy(s_reclaim_items[i].path, full.c_str(),
+                        sizeof(s_reclaim_items[i].path) - 1);
+                s_reclaim_items[i].size = size;
+                s_reclaim_items[i].mtime = mtime;
+                s_reclaim_items[i].cls = (uint8_t)cls;
+                break;
+            }
+        }
+    }
+    dir.close();
+}
+
+/**
+ * 日志截尾：保留最近 keep_bytes 字节，且**从整行开头开始**
+ * （半行 JSON 留着会让上层解析出错）。返回释放的字节数。
+ *
+ * 全程**分块流式**（块大小 512B）：不把尾巴整块读进内存 ——
+ * ESP32 内部堆只有几百 KB，一次读 64KB+ 会把堆打穿。
+ */
+/* 截尾用的分块缓冲：静态，不占栈。 */
+static char s_trim_buf[512];
+
+static uint64_t reclaim_trim_file(const char *path, uint32_t keep_bytes)
+{
+    File f = SD_MMC.open(path, FILE_READ);
+    if (!f) {
+        return 0;
+    }
+    uint32_t size = (uint32_t)f.size();
+    if (size <= keep_bytes) {
+        f.close();
+        return 0;
+    }
+
+    /*
+     * 找切点 cut：保留区从 cut 开始，且 cut 必须落在**行首**。
+     * 理想切点 = size - keep_bytes（保留最近 keep_bytes 字节）。
+     *   - 理想切点正好在行首（前一字节是 '\n'）→ 就用它；
+     *   - 否则往后找下一个换行（丢掉开头那半行）；
+     *   - 往后找不到 → 说明最后一条记录比 keep_bytes 还大 → 往前找上一个换行，
+     *     宁可多留（留整条记录），也不能把最后一条记录弄成残行。
+     */
+    uint32_t ideal = size - keep_bytes;
+    uint32_t cut = ideal;
+    bool found = false;
+
+    if (ideal > 0 && f.seek(ideal - 1) && f.read(s_trim_buf, 1) == 1 &&
+        s_trim_buf[0] == '\n') {
+        cut = ideal; /* 正好行首 */
+        found = true;
+    }
+    if (!found) {
+        /* 往后找换行 */
+        uint32_t pos = ideal;
+        while (pos < size) {
+            uint32_t want = (size - pos > (uint32_t)sizeof(s_trim_buf))
+                                ? (uint32_t)sizeof(s_trim_buf)
+                                : (size - pos);
+            if (!f.seek(pos)) {
+                break;
+            }
+            int got = f.read(s_trim_buf, want);
+            if (got <= 0) {
+                break;
+            }
+            uint32_t nl = storage_reclaim_line_start(s_trim_buf, (uint32_t)got);
+            if (nl < (uint32_t)got) {
+                cut = pos + nl;
+                found = true;
+                break;
+            }
+            pos += (uint32_t)got;
+        }
+    }
+    if (!found) {
+        /* 往前找上一个换行：保留整条最后记录（可能比 keep_bytes 还大）。 */
+        uint32_t pos = ideal;
+        while (pos > 0) {
+            uint32_t back = (pos > (uint32_t)sizeof(s_trim_buf))
+                                ? (uint32_t)sizeof(s_trim_buf)
+                                : pos;
+            uint32_t start = pos - back;
+            if (!f.seek(start)) {
+                break;
+            }
+            int got = f.read(s_trim_buf, back);
+            if (got <= 0) {
+                break;
+            }
+            for (int i = got - 1; i >= 0; i--) {
+                if (s_trim_buf[i] == '\n') {
+                    cut = start + (uint32_t)i + 1u;
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                break;
+            }
+            pos = start;
+        }
+    }
+    if (!found) {
+        f.close();
+        return 0; /* 整段没有换行 → 无从对齐，不动它 */
+    }
+
+    uint32_t keep_len = size - cut;
+
+    /* 分块把 [cut, size) 拷到临时文件。 */
+    String tmp = String(path) + ".tmp";
+    File w = SD_MMC.open(tmp.c_str(), FILE_WRITE);
+    if (!w) {
+        f.close();
+        return 0;
+    }
+    uint32_t copied = 0;
+    if (f.seek(cut)) {
+        while (copied < keep_len) {
+            uint32_t want = (keep_len - copied > (uint32_t)sizeof(s_trim_buf))
+                                ? (uint32_t)sizeof(s_trim_buf)
+                                : (keep_len - copied);
+            int got = f.read(s_trim_buf, want);
+            if (got <= 0) {
+                break;
+            }
+            size_t wn = w.write(s_trim_buf, (size_t)got);
+            if (wn != (size_t)got) {
+                break;
+            }
+            copied += (uint32_t)got;
+        }
+    }
+    w.flush();
+    w.close();
+    f.close();
+    if (copied != keep_len) {
+        SD_MMC.remove(tmp.c_str());
+        return 0;
+    }
+    if (!SD_MMC.rename(tmp.c_str(), path)) {
+        SD_MMC.remove(tmp.c_str());
+        return 0;
+    }
+    return (uint64_t)cut;
+}
+
+/**
+ * 执行回收。
+ *
+ * 顺序：**先删**（缓存、.tmp 残留 —— 纯垃圾，最安全），**再截尾**（日志）。
+ * 学习进度 / 书签 / 配网档案 / 下载的书与学科包**永远不动**
+ * （策略在 storage_reclaim.c 里定死，这里只是执行者）。
+ *
+ * @param need_bytes 希望至少腾出多少字节
+ * @return 实际释放的字节数
+ */
+static uint64_t hal_storage_reclaim(uint64_t need_bytes)
+{
+    if (g_card_maintenance || SD_MMC.totalBytes() == 0) {
+        return 0;
+    }
+    for (int i = 0; i < STORAGE_RECLAIM_MAX_ITEMS; i++) {
+        s_reclaim_items[i].path[0] = '\0';
+    }
+
+    /*
+     * 音频任务可能正开着 /cache 里的 wav 在播 -> 删了会踩它的 File 句柄。
+     *
+     * 只**短等** 200ms（不等满 2 秒：回收跑在存储任务里，堵太久会让 UI 的
+     * 1500ms 超时全部失败）。还没播完就跳过 .wav（下面删的时候判断），
+     * 其余文件（.tmp / 天气缓存）与播放无关，照删。
+     */
+    {
+        uint32_t t0 = millis();
+        while (hal_audio_is_busy() && (uint32_t)(millis() - t0) < 200u) {
+            delay(20);
+        }
+    }
+
+    reclaim_collect("/cache", 2);
+    reclaim_collect("/records", 1);
+    reclaim_collect("/logs", 1);
+    reclaim_collect("/", 0); /* 根目录下的 .tmp 残留 */
+
+    int count = 0;
+    for (int i = 0; i < STORAGE_RECLAIM_MAX_ITEMS; i++) {
+        if (s_reclaim_items[i].path[0] != '\0') {
+            count++;
+        }
+    }
+    if (count == 0) {
+        return 0;
+    }
+    storage_reclaim_sort_oldest_first(s_reclaim_items, count);
+
+    uint64_t freed = 0;
+    int idx[STORAGE_RECLAIM_MAX_ITEMS];
+    int n = storage_reclaim_plan(s_reclaim_items, count, need_bytes, idx,
+                                 STORAGE_RECLAIM_MAX_ITEMS);
+    for (int i = 0; i < n; i++) {
+        const char *p = s_reclaim_items[idx[i]].path;
+        uint32_t sz = s_reclaim_items[idx[i]].size;
+        /* 正在播的音频：句柄还被音频任务握着，删了会踩它 —— 跳过。 */
+        if (hal_audio_is_busy() && strstr(p, ".wav") != NULL) {
+            continue;
+        }
+        if (SD_MMC.remove(p)) {
+            freed += sz;
+            Serial.printf("[%s] 回收删除 %s (%uB)\n", TAG, p, (unsigned)sz);
+        }
+    }
+    /* 还不够 -> 截尾日志（错题记录保留最近的，丢掉最老的）。 */
+    if (freed < need_bytes) {
+        for (int i = 0; i < count && freed < need_bytes; i++) {
+            if (s_reclaim_items[i].cls != (uint8_t)STORAGE_RECLAIM_TRIM) {
+                continue;
+            }
+            uint64_t got = reclaim_trim_file(s_reclaim_items[i].path,
+                                             STORAGE_RECLAIM_TRIM_BYTES);
+            if (got > 0) {
+                freed += got;
+                Serial.printf("[%s] 回收截尾 %s (-%lluB)\n", TAG,
+                              s_reclaim_items[i].path, (unsigned long long)got);
+            }
+        }
+    }
+    return freed;
+}
+
 /**
  * 四步原子替换：
  * ① 写 <file>.tmp 并 flush
@@ -345,6 +645,27 @@ static hal_status_t atomic_write(const char *path, const uint8_t *data, uint32_t
 {
     String tmp = String(path) + ".tmp";
     String bak = String(path) + ".bak";
+
+    /*
+     * 空间不够 -> 先回收再写。
+     *
+     * 以前这里只有一句 printf（"低空间 —— 回收 /records 旧记录"），回收根本没实现，
+     * 接着硬写 -> 写不满 -> 返回 HAL_ERR_NO_SPACE -> **调用方大多不看返回值**
+     * -> 学习进度 / 书签 / 设置静默丢失，用户毫无感知。
+     *
+     * 现在：回收真的跑一遍；回收后仍写不下就明确返回 HAL_ERR_NO_SPACE，
+     * 由 UI 层出「空间不足」提示。
+     */
+    uint64_t free_bytes = storage_free_bytes();
+    if (free_bytes > 0 && free_bytes < STORAGE_LOW_SPACE_BYTES) {
+        uint64_t need = (STORAGE_LOW_SPACE_BYTES - free_bytes) + len;
+        uint64_t freed = hal_storage_reclaim(need);
+        free_bytes = storage_free_bytes();
+        Serial.printf("[%s] 剩余 %lluMB，回收 %lluKB 后剩余 %lluMB\n", TAG,
+                      (unsigned long long)(free_bytes / (1024u * 1024u)),
+                      (unsigned long long)(freed / 1024u),
+                      (unsigned long long)(free_bytes / (1024u * 1024u)));
+    }
 
     File f = SD_MMC.open(tmp.c_str(), FILE_WRITE);
     if (!f) {
@@ -383,14 +704,6 @@ hal_status_t hal_storage_atomic_write_text(const char *path, const char *text, u
     if (path == NULL || (text == NULL && len > 0)) {
         return HAL_ERR_INVALID;
     }
-    /* 写满不覆盖：空间不足时先回收 */
-    if (SD_MMC.totalBytes() > 0) {
-        uint64_t free_bytes = SD_MMC.totalBytes() - SD_MMC.usedBytes();
-        if (free_bytes < STORAGE_LOW_SPACE_BYTES) {
-            Serial.printf("[%s] low space %lluMB —— 回收 /records 旧记录\n", TAG,
-                          (unsigned long long)(free_bytes / (1024 * 1024)));
-        }
-    }
     return atomic_write(path, (const uint8_t *)text, len);
 }
 
@@ -403,11 +716,6 @@ hal_status_t hal_storage_write_binary(const char *path, const uint8_t *data, uin
 }
 
 /* ---------- 整卡格式化 / 内容清空 / 空间查询 ---------- */
-
-/* 卡片维护标志：格式化 / 清空 / 恢复出厂期间为 true。
- * 音频任务播 TTS 时会自己开卡读 /cache 的 wav（不经存储队列），
- * 维护期间那把 File 句柄会当场失效 → 崩溃。详见 hal_interfaces.h 的说明。 */
-static volatile bool g_card_maintenance = false;
 
 bool hal_storage_card_maintenance(void)
 {

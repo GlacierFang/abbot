@@ -157,6 +157,15 @@ int ui_data_dir_usage(const char *dir, uint64_t *out_bytes);
 /** 原子写文本（.tmp → flush → 校验长度 → .bak → 重命名，doc/04 §2.3）。 */
 int ui_data_write_text(const char *path, const char *text, uint32_t len);
 
+/**
+ * 取走**最近一次**写盘失败的错误码（并清零）。
+ *
+ * 用途：写盘失败（尤其卡空间不足）以前没人看返回值 → 学习进度 / 书签 /
+ * 设置写不进去时用户毫无感知。UI 层轮询这个函数就能弹提示。
+ * @return 0 = 没有待报的写盘错误；负值 = 错误码（见 UI_DATA_ERR_*）
+ */
+int ui_data_take_write_error(void);
+
 /* ===================== 百分比定位与目录解析（doc/07 §3.4 / §2.2） ===================== */
 /**
  * 百分比 → 字节偏移（doc/07 §3.4 跳转算法，纯函数）：

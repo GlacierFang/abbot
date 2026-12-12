@@ -32,6 +32,7 @@
 #include "ui_data.h"
 #include "ui_storage_state.h"
 #include "ui_storage_space.h"
+#include "storage_reclaim.h"
 #include "ui_ota_page.h"
 #include "ui_weather.h"
 #include "city_db.h"
@@ -4795,7 +4796,12 @@ void ui_pages_storage_refresh(void)
     ui_storage_format_bytes(total_s, sizeof(total_s), total);
     ui_storage_format_bytes(used_s, sizeof(used_s), used);
     char buf[64];
-    snprintf(buf, sizeof(buf), "已用 %s / %s", used_s, total_s);
+    /* 空间紧张时明确提示：卡快满时写盘会失败（进度 / 设置存不进去）。 */
+    if (total > used && (total - used) < STORAGE_LOW_SPACE_BYTES) {
+        snprintf(buf, sizeof(buf), "空间紧张 已用 %s / %s", used_s, total_s);
+    } else {
+        snprintf(buf, sizeof(buf), "已用 %s / %s", used_s, total_s);
+    }
     lv_label_set_text(s_storage_value_labels[UI_STORAGE_ITEM_STATUS], buf);
 }
 

@@ -1200,6 +1200,28 @@ void ui_router_tick(void)
         ui_pages_storage_tick(now);
     }
 
+    /*
+     * 写盘失败要**出声**（2026-12-12 自查 M4）。
+     *
+     * 以前写盘失败（卡空间不足 → 学不进进度 / 存不下设置）**完全静默**：
+     * 调用方不看返回值，用户只感觉「这机器最近老丢东西」。这里轮询取走错误码，
+     * 有错就弹一条提示。
+     *
+     * 只在「有错时」弹，且只取最近一次 —— 不刷屏。
+     */
+    {
+        int werr = ui_data_take_write_error();
+        if (werr != 0) {
+            if (werr == UI_DATA_ERR_NO_SPACE) {
+                ui_toast("存储卡空间不足，内容未保存");
+            } else if (werr == UI_DATA_ERR_TIMEOUT) {
+                ui_toast("存储卡忙，稍后重试");
+            } else {
+                ui_toast("保存失败，请稍后重试");
+            }
+        }
+    }
+
     static uint32_t s_status_next_ms = 0;
     if ((int32_t)(now - s_status_next_ms) >= 0) {
         s_status_next_ms = now + 1000;
