@@ -4827,28 +4827,32 @@ int ui_pages_storage_item(void)
 }
 
 /*
- * 短按某个操作项。
- *   - 清空内容：温和（保留配网档案），直接执行
- *   - 格式化 / 恢复出厂：**弹确认框**，用户在框里选「确定 / 取消」
+ * 短按某个操作项 —— 三个破坏性项**一律弹确认框**。
  *
  * 为什么不用「长按确认」：长按在这台设备上已经被「逐级返回」占用
  * （各页面长按 = 退出）。同一个手势不能既当确认又当退出 —— 二者互斥，
  * 用户根本不知道按下去会发生什么。确认框把两件事分开：
  * **短按 = 选择（确定/取消）**，长按 = 退出当前页。
  *
+ * 「清空内容」以前是**直接执行**（以为它温和）—— 用户反馈「一点就把数据
+ * 擦掉，连个提示都没有」。它删的是书、学科包、学习记录，一点就是全没了，
+ * 比格式化只差一个「保留 /config」。所以三个项统一走确认框。
+ *
  * 返回 0 = 已受理，负值 = 出错。
  */
 int ui_pages_storage_activate(int item)
 {
+    /* 已有操作在跑（格式化 32GB 卡要几分钟）：不受理新的破坏性操作。 */
+    if (ui_storage_state_get() == UI_STORAGE_OP_RUNNING) {
+        ui_toast("正在处理，请勿拔卡");
+        return -1;
+    }
     switch (item) {
     case UI_STORAGE_ITEM_CLEAR:
-        if (ui_data_storage_clear_content() == UI_DATA_OK) {
-            ui_toast("内容已清空");
-            ui_pages_storage_refresh();
-            return 0;
-        }
-        ui_toast("清空失败");
-        return -1;
+        ui_confirm_open("清空内容？",
+                        "将删除卡上的电子书、学科包与学习记录。配网档案保留，Wi-Fi 不受影响。",
+                        "确定", "取消", UI_STORAGE_ITEM_CLEAR);
+        return 0;
     case UI_STORAGE_ITEM_FORMAT:
         ui_confirm_open("格式化 TF 卡？",
                         "将重写整张卡，所有内容与配网档案都会丢失。Wi-Fi 不受影响。",
@@ -4866,11 +4870,17 @@ int ui_pages_storage_activate(int item)
 
 /*
  * 真正执行一个操作 —— 确认框点了「确定」之后才走到这里。
- * 格式化 / 恢复出厂是长耗时操作，走**异步**（投递不等待 + 状态轮询）。
+ *
+ * 三个操作**一律走异步**（投递不等待 + 状态轮询）：
+ *   - 格式化：整卡重写，32GB 卡要几分钟；
+ *   - 清空：递归删 /books /subjects /records /cache，同步等会**卡死 UI 线程**
+ *     （UI 数据层超时只有 1500ms，超时既报错又泄漏信号量，屏幕会僵住）；
+ *   - 恢复出厂：清内容 + 重置档案，同上。
  */
 static int ui_pages_storage_run(int item)
 {
     switch (item) {
+    case UI_STORAGE_ITEM_CLEAR:
     case UI_STORAGE_ITEM_FORMAT:
     case UI_STORAGE_ITEM_FACTORY: {
         if (ui_storage_state_get() == UI_STORAGE_OP_RUNNING) {
@@ -4881,7 +4891,7 @@ static int ui_pages_storage_run(int item)
             ui_toast("正在处理，请稍候");
             return -1;
         }
-        /* 格式化 = 整卡重写；恢复出厂 = 先清内容（保留 config），再重置档案。 */
+        /* 格式化 = 整卡重写；清空 = 只删内容（保留 config）；恢复出厂 = 清内容 + 重置档案。 */
         uint8_t op = 14; /* STORAGE_OP_CLEAR_CONTENT */
         if (item == UI_STORAGE_ITEM_FORMAT) {
             op = 13; /* STORAGE_OP_FORMAT_CARD */
@@ -4893,7 +4903,13 @@ static int ui_pages_storage_run(int item)
             ui_toast("操作提交失败");
             return -1;
         }
-        ui_toast(item == UI_STORAGE_ITEM_FORMAT ? "正在格式化，请勿拔卡" : "正在恢复出厂");
+        if (item == UI_STORAGE_ITEM_FORMAT) {
+            ui_toast("正在格式化，请勿拔卡");
+        } else if (item == UI_STORAGE_ITEM_FACTORY) {
+            ui_toast("正在恢复出厂");
+        } else {
+            ui_toast("正在清空内容");
+        }
         return 0;
     }
     default:

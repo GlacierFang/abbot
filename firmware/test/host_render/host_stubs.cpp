@@ -31,6 +31,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "storage_io.h"
+#include "ui_storage_state.h"
 #include "ota_client.h"
 #include "voice_capture.h"
 #include "net_client.h"
@@ -615,6 +616,10 @@ bool hal_storage_post_async(uint8_t op)
     memset(&io, 0, sizeof(io));
     req.io = &io;
     sim_storage_service(&req);
+    /* 真机上这一步由**存储任务**执行完时写跨核状态，UI 轮询取。
+     * host 是单线程，存储任务被就地跑掉了 —— 状态没人写的话，
+     * UI 会永远停在「处理中，请勿拔卡」，后续操作全被拒。 */
+    ui_storage_state_finish(io.result == HAL_OK, io.result, (uint32_t)millis());
     return true;
 }
 

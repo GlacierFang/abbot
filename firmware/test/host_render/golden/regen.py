@@ -100,6 +100,18 @@ SCENES = [
       "gesture RIGHT",      # → 格5 存储卡
       "gesture CLICK",      # 进存储卡页
       "tick"]),
+    # 存储卡页的**确认框**（2026-12-12）：三个破坏性项一律先弹确认框。
+    # 以前「清空内容」是直接执行 —— 一点就把数据擦掉，用户看不到任何提示。
+    # 这张帧把确认框钉进基准：标题 + 说明 + 取消/确定，光标默认落在「取消」。
+    ("storage_confirm", 3, ["device online"], [],
+     ["device online",
+      "page 3",
+      "gesture DOWN",       # → 第二行
+      "gesture RIGHT",      # → 格4 所在城市
+      "gesture RIGHT",      # → 格5 存储卡
+      "gesture CLICK",      # 进存储卡页
+      "gesture RIGHT",      # 光标 → 格1 清空内容
+      "gesture CLICK"]),   # 短按 → 弹确认框（模态浮层，底下还看得见格子）
     ("subject_list", 4,  ["device online"]),
     # 翻卡页：**空状态**（没有学科包时进来）—— 菜单项应隐藏。
     ("card_study",   5,  ["device online"]),
