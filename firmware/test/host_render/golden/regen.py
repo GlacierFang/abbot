@@ -31,6 +31,12 @@ import zlib
 from pathlib import Path
 
 W, H = 320, 480
+
+# 基准帧必须**与日期无关**：
+#   首页显示「今天 周五 / 第1节 数学」，课表是按**星期几**查的。
+#   不钉时钟的话，每到周末重录基准就会多出几行课 —— 画面变了但代码没变。
+#   钉在 2026-12-11 10:00（周五，周一至周五有课）。
+FIXED_EPOCH = 1796954400
 FRAME_BYTES = W * H * 2
 
 ROOT = Path(__file__).resolve().parents[3]   # firmware/
@@ -288,6 +294,9 @@ def main() -> int:
     outdir.mkdir(parents=True, exist_ok=True)
 
     rend = Renderer(binary)
+    # 钉死时钟（见 FIXED_EPOCH 注释）—— 必须**第一个命令**，
+    # 否则启动帧已经按真实日期渲染过了。
+    rend.command("clock %d" % FIXED_EPOCH)
     frames = {}
     try:
         for scene in SCENES:

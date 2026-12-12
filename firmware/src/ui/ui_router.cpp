@@ -537,8 +537,8 @@ static void ui_page_action(ui_page_t page)
         int sitem = ui_pages_storage_item();
         if (sitem == UI_STORAGE_ITEM_CLEAR || sitem == UI_STORAGE_ITEM_FORMAT ||
             sitem == UI_STORAGE_ITEM_FACTORY) {
-            /* 破坏性操作：短按只进入待确认态，长按才真执行 */
-            ui_pages_storage_armed(sitem);
+            /* 温和项直接做；危险项弹**确认框**（确定/取消用短按选） */
+            ui_pages_storage_activate(sitem);
         }
         break;
     }
@@ -980,6 +980,31 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
     }
 
     ui_overlay_t top = ui_overlay_top();
+    if (top == OVERLAY_CONFIRM) {
+        /* 确认框：上下/左右 = 选「确定」「取消」，短按 = 选中，长按 = 取消关闭 */
+        switch (gesture) {
+        case GESTURE_UP:
+        case GESTURE_DOWN:
+        case GESTURE_LEFT:
+        case GESTURE_RIGHT:
+            ui_confirm_move(1);
+            break;
+        case GESTURE_CLICK: {
+            int choice = ui_confirm_select();
+            if (choice == UI_CONFIRM_CHOICE_OK) {
+                /* 确定：执行待办操作（存储卡页的格式化 / 恢复出厂） */
+                ui_pages_storage_commit(ui_confirm_pending_action());
+            }
+            break;
+        }
+        case GESTURE_LONG:
+            ui_confirm_close();
+            break;
+        default:
+            break;
+        }
+        return;
+    }
     if (top == OVERLAY_REMINDER) {
         if (gesture == GESTURE_CLICK) {
             ui_overlay_pop(OVERLAY_REMINDER);
@@ -1064,10 +1089,8 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
             /* 调节页长按 = 直接保存退出（档位早就实时落盘了，不需要再保存一次） */
             ui_router_go(PAGE_SETTINGS);
         } else if (s_current == PAGE_STORAGE) {
-            /* 存储卡页长按：待确认项在手上就执行它；否则返回设置页 */
-            if (!ui_pages_storage_long_press()) {
-                ui_router_go(PAGE_SETTINGS);
-            }
+            /* 存储卡页长按 = 返回设置页（危险操作的确认在浮层里做） */
+            ui_router_go(PAGE_SETTINGS);
         } else if (s_current == PAGE_CITY) {
             if (ui_pages_city_back() == 0) {
                 break;

@@ -101,12 +101,15 @@ int ui_pages_storage_item(void);
 void ui_pages_storage_refresh(void);
 /* 执行当前项。危险项需先长按确认（router 负责调用时机）。 */
 int ui_pages_storage_execute(int item);
-/* 危险项待确认态：把该格标题改成「…（长按确认）」。item<0 取消。 */
-void ui_pages_storage_armed(int item);
-/* 危险项确认后执行（真正动卡）。 */
-int ui_pages_storage_confirm(int item);
-/* 长按：有待确认项则执行它（返回 true）；没有则返回 false（router 据此返回设置页）。 */
-bool ui_pages_storage_long_press(void);
+/*
+ * 短按某个操作项：
+ *   温和项（清空内容）直接执行；
+ *   危险项（格式化 / 恢复出厂）**弹确认框**，等用户在框里选「确定/取消」。
+ * 返回 0 = 已受理，负值 = 出错。
+ */
+int ui_pages_storage_activate(int item);
+/** 确认框点了「确定」后执行待办操作（router 调用）。 */
+void ui_pages_storage_commit(int pending_action);
 
 /* 定期刷新状态格（容量会随下载/删除变化），只在存储卡页上跑。 */
 void ui_pages_storage_tick(uint32_t now_ms);
@@ -418,6 +421,44 @@ void ui_pages_save_session_state(void);
 lv_obj_t *ui_overlay_root(ui_overlay_t overlay);
 void ui_overlay_set_text(ui_overlay_t overlay, const char *text);
 void ui_overlay_set_visible(ui_overlay_t overlay, bool visible);
+
+/* ---------- 确认框（OVERLAY_CONFIRM） ----------
+ *
+ * 危险操作（格式化 TF 卡 / 恢复出厂）的**二次确认**。
+ * 为什么用确认框而不是「长按确认」：
+ *   长按在这台设备上已经被「逐级返回」占用了（各页面长按 = 退出）——
+ *   同一个手势不能既当确认又当退出，二者互斥，用户根本不知道按了会怎样。
+ *   确认框把两件事分开：**短按 = 选择（确定/取消）**，长按 = 退出当前页。
+ *
+ * 交互：
+ *   上下 / 左右 = 在「确定」「取消」之间移动光标
+ *   短按      = 选中当前项（确定则执行，取消则关闭）
+ *   长按      = 关闭确认框（等同取消）
+ */
+#define UI_CONFIRM_CHOICE_CANCEL 0
+#define UI_CONFIRM_CHOICE_OK     1
+
+/**
+ * 打开确认框。title 是标题，detail 是说明文字，ok_text/cancel_text 是两个按钮文案。
+ *
+ * pending_action：点「确定」后要执行的动作编号（由 ui_confirm_commit 的回调解释）。
+ * 传 -1 表示没有待执行动作（纯提示框）。
+ */
+void ui_confirm_open(const char *title, const char *detail,
+                     const char *ok_text, const char *cancel_text,
+                     int pending_action);
+/** 关闭确认框。 */
+void ui_confirm_close(void);
+/** 确认框是否开着。 */
+bool ui_confirm_is_open(void);
+/** 当前光标选的是哪一项（UI_CONFIRM_CHOICE_*）。 */
+int ui_confirm_choice(void);
+/** 移动光标（delta = ±1）。 */
+void ui_confirm_move(int delta);
+/** 短按选中：返回被选中的一项，并关闭确认框。 */
+int ui_confirm_select(void);
+/** 确认框点「确定」后要执行的动作编号（-1 = 无）。 */
+int ui_confirm_pending_action(void);
 
 #ifdef __cplusplus
 }

@@ -2697,7 +2697,7 @@ static const char *s_page_hints[PAGE_COUNT] = {
     // 音量 / 屏幕亮度二级页：上下调一档，左右不响应（方向混了只会误操作）。
     // 档位是**实时落盘**的，所以短按和长按都是「带着当前档位回设置页」。
     [PAGE_LEVELS]       = "上下调节 | 短按完成 | 长按退出",
-    [PAGE_STORAGE]      = "上下左右选择 | 短按选定 | 长按确认",
+    [PAGE_STORAGE]      = "上下左右选择 | 短按执行 | 长按退出",
 };
 
 static const char *s_book_hints[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
@@ -2711,8 +2711,14 @@ static const char *s_book_hints[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
 
 /* ===================== 浮层 ===================== */
 
+/* 确认框（实现见文件末尾） */
+static void ui_confirm_build(lv_obj_t *parent);
+
 static void ui_build_overlays(lv_obj_t *parent)
 {
+    /* 确认框最先建（浮层优先级最高） */
+    ui_confirm_build(parent);
+
     {
         lv_obj_t *root = lv_obj_create(parent);
         lv_obj_set_size(root, 320, 480);
@@ -4716,7 +4722,6 @@ void ui_overlay_set_visible(ui_overlay_t overlay, bool visible)
 #define STORAGE_GRID_Y    58
 
 static lv_obj_t *s_storage_value_labels[UI_STORAGE_ITEM_COUNT];
-static int s_storage_armed_item = -1;
 static uint32_t s_storage_refresh_ms = 0;
 
 static void ui_storage_format_bytes(char *out, size_t cap, uint64_t bytes)
@@ -4812,7 +4817,6 @@ static void ui_build_storage(lv_obj_t *content)
 
 void ui_pages_storage_enter(void)
 {
-    s_storage_armed_item = -1;
     s_storage_refresh_ms = 0;
     ui_pages_storage_refresh();
 }
@@ -4822,38 +4826,19 @@ int ui_pages_storage_item(void)
     return ui_pages_cursor_index(PAGE_STORAGE);
 }
 
-void ui_pages_storage_armed(int item)
-{
-    if (item < 0 || item >= UI_STORAGE_ITEM_COUNT) {
-        item = -1;
-    }
-    if (s_storage_armed_item >= 0 && s_storage_armed_item != item) {
-        /* 取消上一个待确认项的文案 */
-        switch (s_storage_armed_item) {
-        case UI_STORAGE_ITEM_CLEAR:  ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容"); break;
-        case UI_STORAGE_ITEM_FORMAT: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化 TF 卡"); break;
-        case UI_STORAGE_ITEM_FACTORY: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "恢复出厂"); break;
-        default: break;
-        }
-    }
-    s_storage_armed_item = item;
-    if (item == UI_STORAGE_ITEM_FORMAT) {
-        ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化（长按确认）");
-    } else if (item == UI_STORAGE_ITEM_FACTORY) {
-        ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "恢复出厂（长按确认）");
-    } else if (item == UI_STORAGE_ITEM_CLEAR) {
-        ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容（长按确认）");
-    }
-    ui_pages_grid_render(PAGE_STORAGE);
-}
-
 /*
- * 执行一个操作。
- *   - 清空内容：同步执行（删几个目录，几秒内）
- *   - 格式化 / 恢复出厂：长耗时，走**异步**（投递不等待 + 状态轮询）
- * 返回 0 = 已受理（可能在后台跑），负值 = 出错。
+ * 短按某个操作项。
+ *   - 清空内容：温和（保留配网档案），直接执行
+ *   - 格式化 / 恢复出厂：**弹确认框**，用户在框里选「确定 / 取消」
+ *
+ * 为什么不用「长按确认」：长按在这台设备上已经被「逐级返回」占用
+ * （各页面长按 = 退出）。同一个手势不能既当确认又当退出 —— 二者互斥，
+ * 用户根本不知道按下去会发生什么。确认框把两件事分开：
+ * **短按 = 选择（确定/取消）**，长按 = 退出当前页。
+ *
+ * 返回 0 = 已受理，负值 = 出错。
  */
-int ui_pages_storage_execute(int item)
+int ui_pages_storage_activate(int item)
 {
     switch (item) {
     case UI_STORAGE_ITEM_CLEAR:
@@ -4864,6 +4849,28 @@ int ui_pages_storage_execute(int item)
         }
         ui_toast("清空失败");
         return -1;
+    case UI_STORAGE_ITEM_FORMAT:
+        ui_confirm_open("格式化 TF 卡？",
+                        "将重写整张卡，所有内容与配网档案都会丢失。Wi-Fi 不受影响。",
+                        "确定", "取消", UI_STORAGE_ITEM_FORMAT);
+        return 0;
+    case UI_STORAGE_ITEM_FACTORY:
+        ui_confirm_open("恢复出厂？",
+                        "将清空卡上内容并重置档案，设备回到未登记状态。Wi-Fi 不受影响。",
+                        "确定", "取消", UI_STORAGE_ITEM_FACTORY);
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+/*
+ * 真正执行一个操作 —— 确认框点了「确定」之后才走到这里。
+ * 格式化 / 恢复出厂是长耗时操作，走**异步**（投递不等待 + 状态轮询）。
+ */
+static int ui_pages_storage_run(int item)
+{
+    switch (item) {
     case UI_STORAGE_ITEM_FORMAT:
     case UI_STORAGE_ITEM_FACTORY: {
         if (ui_storage_state_get() == UI_STORAGE_OP_RUNNING) {
@@ -4894,30 +4901,13 @@ int ui_pages_storage_execute(int item)
     }
 }
 
-bool ui_pages_storage_long_press(void)
+/* 确认框点了「确定」后由 router 调用：执行待办操作。 */
+void ui_pages_storage_commit(int pending_action)
 {
-    if (s_storage_armed_item < 0) {
-        return false;
+    if (pending_action < 0) {
+        return;
     }
-    int item = s_storage_armed_item;
-    s_storage_armed_item = -1;
-    /* 恢复原标题（execute 失败也要还原，不能留着「（长按确认）」） */
-    switch (item) {
-    case UI_STORAGE_ITEM_CLEAR:  ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_CLEAR, "清空内容"); break;
-    case UI_STORAGE_ITEM_FORMAT: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FORMAT, "格式化 TF 卡"); break;
-    case UI_STORAGE_ITEM_FACTORY: ui_pages_grid_set_text(PAGE_STORAGE, UI_STORAGE_ITEM_FACTORY, "恢复出厂"); break;
-    default: break;
-    }
-    ui_pages_storage_execute(item);
-    ui_pages_grid_render(PAGE_STORAGE);
-    return true;
-}
-
-int ui_pages_storage_confirm(int item)
-{
-    int rc = ui_pages_storage_execute(item);
-    ui_pages_storage_armed(-1);
-    return rc;
+    ui_pages_storage_run(pending_action);
 }
 
 /*
@@ -4934,4 +4924,191 @@ void ui_pages_storage_tick(uint32_t now_ms)
     }
     s_storage_refresh_ms = now_ms + 2000;
     ui_pages_storage_refresh();
+}
+
+/* ===================== 确认框 (OVERLAY_CONFIRM) ===================== */
+
+/*
+ * 为什么是浮层而不是独立页面：
+ *   确认框是**盖在当前页上**的模态 —— 底下还看得见「存储卡」那页的格子，
+ *   用户知道自己在确认什么操作。做成独立页面会丢掉上下文，还得再跳回来。
+ *
+ * 结构：
+ *   半透明遮罩（全屏）
+ *     └ 卡片（居中）
+ *         ├ 标题（做什么）
+ *         ├ 说明（会丢什么）
+ *         └ 两个按钮格：「取消」「确定」（光标默认落在取消）
+ *
+ * 光标**默认落在「取消」**：危险操作要多点一下才生效，误触不会直接擦卡。
+ */
+
+static lv_obj_t *s_confirm_ok = NULL;
+static lv_obj_t *s_confirm_cancel = NULL;
+static lv_obj_t *s_confirm_title = NULL;
+static lv_obj_t *s_confirm_detail = NULL;
+static int s_confirm_choice = UI_CONFIRM_CHOICE_CANCEL;
+static int s_confirm_pending = -1;
+
+static void ui_confirm_render(void)
+{
+    if (s_confirm_ok != NULL) {
+        lv_obj_set_style_bg_color(s_confirm_ok,
+                                  (s_confirm_choice == UI_CONFIRM_CHOICE_OK) ? UI_C_SELECT : UI_C_CARD, 0);
+        lv_obj_t *l = lv_obj_get_child(s_confirm_ok, 0);
+        if (l != NULL) {
+            lv_obj_set_style_text_color(l,
+                                        (s_confirm_choice == UI_CONFIRM_CHOICE_OK) ? UI_C_ACCENT : UI_C_TEXT, 0);
+        }
+    }
+    if (s_confirm_cancel != NULL) {
+        lv_obj_set_style_bg_color(s_confirm_cancel,
+                                  (s_confirm_choice == UI_CONFIRM_CHOICE_CANCEL) ? UI_C_SELECT : UI_C_CARD, 0);
+        lv_obj_t *l = lv_obj_get_child(s_confirm_cancel, 0);
+        if (l != NULL) {
+            lv_obj_set_style_text_color(l,
+                                        (s_confirm_choice == UI_CONFIRM_CHOICE_CANCEL) ? UI_C_ACCENT : UI_C_TEXT, 0);
+        }
+    }
+}
+
+static void ui_confirm_build(lv_obj_t *parent)
+{
+    lv_obj_t *root = lv_obj_create(parent);
+    lv_obj_set_size(root, 320, 480);
+    lv_obj_set_pos(root, 0, 0);
+    lv_obj_set_style_bg_color(root, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_50, 0);
+    lv_obj_set_style_border_width(root, 0, 0);
+    lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
+
+    /*
+     * ⚠️ 顺序很重要：**先 remove_style_all 再 set_size**。
+     *    remove_style_all 会把 lv_obj_set_size 设的宽高一起清掉 ——
+     *    反过来写，卡片会塌成内容大小（标题被裁、按钮没位置）。
+     */
+    lv_obj_t *card = lv_obj_create(root);
+    lv_obj_remove_style_all(card);
+    lv_obj_add_style(card, &s_style_card, LV_PART_MAIN);
+    lv_obj_set_size(card, 288, 224);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, -16);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_all(card, 0, 0);
+
+    s_confirm_title = lv_label_create(card);
+    lv_label_set_text(s_confirm_title, "确认操作");
+    lv_obj_add_style(s_confirm_title, &s_style_title, 0);
+    lv_obj_set_width(s_confirm_title, 256);
+    lv_obj_set_style_text_align(s_confirm_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_confirm_title, LV_ALIGN_TOP_MID, 0, 14);
+
+    s_confirm_detail = lv_label_create(card);
+    lv_label_set_text(s_confirm_detail, "");
+    lv_obj_add_style(s_confirm_detail, &s_style_body, 0);
+    lv_obj_set_width(s_confirm_detail, 256);
+    lv_label_set_long_mode(s_confirm_detail, LV_LABEL_LONG_WRAP);
+    lv_obj_align(s_confirm_detail, LV_ALIGN_TOP_MID, 0, 52);
+
+    /* 两个按钮格：取消（左）确定（右）。 */
+    s_confirm_cancel = lv_obj_create(card);
+    lv_obj_remove_style_all(s_confirm_cancel);
+    lv_obj_set_size(s_confirm_cancel, 124, 44);
+    lv_obj_set_style_bg_color(s_confirm_cancel, UI_C_CARD, 0);
+    lv_obj_set_style_bg_opa(s_confirm_cancel, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_confirm_cancel, 10, 0);
+    lv_obj_set_style_pad_all(s_confirm_cancel, 4, 0);
+    lv_obj_clear_flag(s_confirm_cancel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_align(s_confirm_cancel, LV_ALIGN_BOTTOM_LEFT, 12, -12);
+    lv_obj_t *cl = lv_label_create(s_confirm_cancel);
+    lv_label_set_text(cl, "取消");
+    lv_obj_add_style(cl, &s_style_body, 0);
+    lv_obj_set_width(cl, 116);
+    lv_obj_set_style_text_align(cl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(cl, LV_ALIGN_LEFT_MID, 0, 0);
+
+    s_confirm_ok = lv_obj_create(card);
+    lv_obj_remove_style_all(s_confirm_ok);
+    lv_obj_set_size(s_confirm_ok, 124, 44);
+    lv_obj_set_style_bg_color(s_confirm_ok, UI_C_CARD, 0);
+    lv_obj_set_style_bg_opa(s_confirm_ok, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_confirm_ok, 10, 0);
+    lv_obj_set_style_pad_all(s_confirm_ok, 4, 0);
+    lv_obj_clear_flag(s_confirm_ok, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_align(s_confirm_ok, LV_ALIGN_BOTTOM_RIGHT, -12, -12);
+    lv_obj_t *ol = lv_label_create(s_confirm_ok);
+    lv_label_set_text(ol, "确定");
+    lv_obj_add_style(ol, &s_style_body, 0);
+    lv_obj_set_width(ol, 116);
+    lv_obj_set_style_text_align(ol, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(ol, LV_ALIGN_LEFT_MID, 0, 0);
+
+    s_overlays[OVERLAY_CONFIRM].root = root;
+    s_overlays[OVERLAY_CONFIRM].label = s_confirm_title;
+}
+
+void ui_confirm_open(const char *title, const char *detail,
+                     const char *ok_text, const char *cancel_text,
+                     int pending_action)
+{
+    s_confirm_pending = pending_action;
+    if (s_confirm_title != NULL) {
+        lv_label_set_text(s_confirm_title, (title != NULL) ? title : "确认操作");
+    }
+    if (s_confirm_detail != NULL) {
+        lv_label_set_text(s_confirm_detail, (detail != NULL) ? detail : "");
+    }
+    if (s_confirm_ok != NULL) {
+        lv_obj_t *l = lv_obj_get_child(s_confirm_ok, 0);
+        if (l != NULL) {
+            lv_label_set_text(l, (ok_text != NULL) ? ok_text : "确定");
+        }
+    }
+    if (s_confirm_cancel != NULL) {
+        lv_obj_t *l = lv_obj_get_child(s_confirm_cancel, 0);
+        if (l != NULL) {
+            lv_label_set_text(l, (cancel_text != NULL) ? cancel_text : "取消");
+        }
+    }
+    /* 危险操作：光标默认落在「取消」，多按一下才生效。 */
+    s_confirm_choice = UI_CONFIRM_CHOICE_CANCEL;
+    ui_confirm_render();
+    ui_overlay_push(OVERLAY_CONFIRM);
+}
+
+void ui_confirm_close(void)
+{
+    ui_overlay_pop(OVERLAY_CONFIRM);
+}
+
+bool ui_confirm_is_open(void)
+{
+    return ui_overlay_top() == OVERLAY_CONFIRM;
+}
+
+int ui_confirm_choice(void)
+{
+    return s_confirm_choice;
+}
+
+void ui_confirm_move(int delta)
+{
+    if (delta == 0) {
+        return;
+    }
+    s_confirm_choice = (s_confirm_choice == UI_CONFIRM_CHOICE_OK) ?
+                       UI_CONFIRM_CHOICE_CANCEL : UI_CONFIRM_CHOICE_OK;
+    ui_confirm_render();
+}
+
+int ui_confirm_select(void)
+{
+    int choice = s_confirm_choice;
+    ui_overlay_pop(OVERLAY_CONFIRM);
+    return choice;
+}
+
+int ui_confirm_pending_action(void)
+{
+    return s_confirm_pending;
 }
