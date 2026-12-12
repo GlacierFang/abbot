@@ -4795,10 +4795,17 @@ void ui_pages_storage_refresh(void)
     char used_s[24];
     ui_storage_format_bytes(total_s, sizeof(total_s), total);
     ui_storage_format_bytes(used_s, sizeof(used_s), used);
-    char buf[64];
-    /* 空间紧张时明确提示：卡快满时写盘会失败（进度 / 设置存不进去）。 */
+    /* 缓冲留够：已用/总量两个字符串最长各 23 字节，加上前缀与分隔符仍要放得下。 */
+    char buf[80];
+    /*
+     * 空间紧张时提示。
+     *
+     * 文案要**短**：这一格的值标签只有 cell 宽减 92（约 54px）宽，
+     * 且是 LV_LABEL_LONG_WRAP —— "空间紧张 已用 12.3 GB / 64.0 GB" 会折成三行，
+     * 把格子撑破。所以紧张时只说结论，不重复容量数字。
+     */
     if (total > used && (total - used) < STORAGE_LOW_SPACE_BYTES) {
-        snprintf(buf, sizeof(buf), "空间紧张 已用 %s / %s", used_s, total_s);
+        snprintf(buf, sizeof(buf), "空间紧张！");
     } else {
         snprintf(buf, sizeof(buf), "已用 %s / %s", used_s, total_s);
     }
