@@ -57,6 +57,9 @@ class HostRenderError(RuntimeError):
     """host 渲染器不可用或失联。"""
 
 
+LOG_MAX_BYTES = 4 * 1024 * 1024   # 诊断日志上限（4MB），超过就清空
+
+
 class HostRenderBridge:
     """管理 `host_render --serve` 子进程，串行化「发命令 → 收帧」。"""
 
@@ -65,6 +68,11 @@ class HostRenderBridge:
         self._log_path = Path(log_path) if log_path else Path("/tmp/abbot_host_render.log")
         self._proc: Optional[subprocess.Popen] = None
         self._frame_fd = -1
+        # 子进程的 stderr 落在这个句柄里。
+        # **必须自己关**：以前每次 _spawn() 都 open 一个却从不 close（成功分支没关，
+        # _kill() 也不管）→ 渲染器每重启一次泄漏一个 fd；几十次之后
+        # open() 抛 Too many open files，管理台的固件回显接口全挂。
+        self._log_fh = None
         self._lock = threading.Lock()
         # 进程起来时先出的那一帧（真机 = **开机画面**）。
         # 它不是废帧，是设备通电后用户看到的第一屏 —— 所以留着，
@@ -89,6 +97,18 @@ class HostRenderBridge:
 
     # ---------------------------------------------------------------- 子进程
 
+    def _rotate_log(self) -> None:
+        """诊断日志超过上限就清空（只保留一份，不留历史）。
+
+        为什么要管：日志是**只追加**的 —— 固件每重启一次就往里追加一批
+        [stage] 日志，长期跑下去会涨到几百 MB。
+        """
+        try:
+            if self._log_path.exists() and self._log_path.stat().st_size > LOG_MAX_BYTES:
+                self._log_path.write_bytes(b"")
+        except OSError:
+            pass
+
     def _spawn(self) -> None:
         if not self.available():
             raise HostRenderError(
@@ -96,7 +116,9 @@ class HostRenderBridge:
             )
         read_fd, write_fd = os.pipe()
         env = dict(os.environ, ABBOT_FRAME_FD=str(write_fd))
+        self._rotate_log()
         log = open(self._log_path, "ab")
+        self._log_fh = log
         try:
             self._proc = subprocess.Popen(
                 [str(self._binary), "--serve"],
@@ -110,6 +132,7 @@ class HostRenderBridge:
             os.close(read_fd)
             os.close(write_fd)
             log.close()
+            self._log_fh = None
             raise HostRenderError(f"无法启动 host 渲染器：{exc}") from exc
         os.close(write_fd)
         self._frame_fd = read_fd
@@ -117,6 +140,14 @@ class HostRenderBridge:
         self._pending_frame = self._read_exact(FRAME_BYTES)
 
     def _kill(self) -> None:
+        # 先关日志句柄（子进程已经被 kill，它不再需要这个 fd）——
+        # 不关的话每次重启都漏一个。
+        if self._log_fh is not None:
+            try:
+                self._log_fh.close()
+            except OSError:
+                pass
+            self._log_fh = None
         if self._proc is not None:
             try:
                 self._proc.kill()

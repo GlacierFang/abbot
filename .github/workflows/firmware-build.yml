@@ -134,6 +134,13 @@ jobs:
               -o /tmp/test_read_font_glyphs -lm
           /tmp/test_read_font_glyphs
 
+      - name: host 渲染器桥接的 fd / 日志轮转自检（2026-12-12 自查 M13）
+        run: |
+          set -e
+          # 这个 job 刚编出 host_render —— 正好拿来验证：
+          #   渲染器反复重启时，服务端**不泄漏文件描述符**，诊断日志也**不会无限长**。
+          python3 ../server/tests/test_bridge_fd.py
+
       - name: 画面基准比对（仅报告，不判 pass/fail）
         if: always()
         run: |
