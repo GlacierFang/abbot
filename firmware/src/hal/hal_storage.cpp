@@ -389,6 +389,26 @@ hal_status_t hal_storage_write_binary(const char *path, const uint8_t *data, uin
 
 /* ---------- 整卡格式化 / 内容清空 / 空间查询 ---------- */
 
+/* 卡片维护标志：格式化 / 清空 / 恢复出厂期间为 true。
+ * 音频任务播 TTS 时会自己开卡读 /cache 的 wav（不经存储队列），
+ * 维护期间那把 File 句柄会当场失效 → 崩溃。详见 hal_interfaces.h 的说明。 */
+static volatile bool g_card_maintenance = false;
+
+bool hal_storage_card_maintenance(void)
+{
+    return g_card_maintenance;
+}
+
+/* 进入维护前，等正在播的音频做完（最多 2 秒）——
+ * 否则格式化会在播放中途卸载卡，把音频任务的 File 句柄作废。 */
+static void hal_storage_wait_audio_idle(void)
+{
+    uint32_t t0 = millis();
+    while (hal_audio_is_busy() && (uint32_t)(millis() - t0) < 2000u) {
+        delay(20);
+    }
+}
+
 hal_status_t hal_storage_format_card(void)
 {
     /*
@@ -397,6 +417,8 @@ hal_status_t hal_storage_format_card(void)
      * 根本不会重新挂载，更不会触发 IDF 的 format_if_mount_failed 分支。
      * 「卸载 → 带 format 标志重挂」是唯一能让格式化真正发生的路径。
      */
+    g_card_maintenance = true;
+    hal_storage_wait_audio_idle();
     SD_MMC.end();
 
     SD_MMC.setPins(TF_PIN_CLK, TF_PIN_CMD, TF_PIN_D0);
@@ -405,6 +427,7 @@ hal_status_t hal_storage_format_card(void)
     if (!SD_MMC.begin("/sdcard", /* mode1bit = */ true,
                       /* format_if_mount_failed = */ true)) {
         Serial.printf("[%s] 格式化失败 —— 卡读不到（物理问题？）\n", TAG);
+        g_card_maintenance = false;
         return HAL_ERR_UNSUPPORTED;
     }
     Serial.printf("[%s] 格式化完成，card=%uMB\n", TAG,
@@ -418,11 +441,14 @@ hal_status_t hal_storage_format_card(void)
         hal_storage_atomic_write_text(kDefaultFiles[i].path, kDefaultFiles[i].content,
                                       (uint32_t)strlen(kDefaultFiles[i].content));
     }
+    g_card_maintenance = false;
     return HAL_OK;
 }
 
 hal_status_t hal_storage_clear_content(void)
 {
+    g_card_maintenance = true;
+    hal_storage_wait_audio_idle();
     /* 保留 /config（配网档案）与 /logs，删掉内容类目录。 */
     static const char *kClearDirs[] = {"/books", "/subjects", "/records", "/cache"};
     for (size_t i = 0; i < sizeof(kClearDirs) / sizeof(kClearDirs[0]); i++) {
@@ -439,6 +465,7 @@ hal_status_t hal_storage_clear_content(void)
         }
     }
     Serial.printf("[%s] 内容已清空（保留 /config）\n", TAG);
+    g_card_maintenance = false;
     return HAL_OK;
 }
 

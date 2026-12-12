@@ -36,6 +36,11 @@
  * 投递一条存储请求并等回执。
  * 返回 UI_DATA_OK 或负的错误码（错误码与 hal_status_t 语义一致）。
  */
+/* 请求代号与「正在回写」标志 —— 只服务 UI 核（本文件的调用方都在 UI 任务里，
+ * 同一时刻只有一个请求在飞）。契约见 include/storage_io.h 的说明。 */
+static volatile uint32_t s_call_gen = 0;
+static volatile bool s_call_writing = false;
+
 static int ui_data_call(uint8_t op, const char *path, uint32_t offset, uint32_t len,
                         const char *text, storage_io_t *io)
 {
@@ -56,6 +61,13 @@ static int ui_data_call(uint8_t op, const char *path, uint32_t offset, uint32_t 
     req.len = len;
     req.io = io;
     req.reply = done;
+    /* 应答缓冲的生命周期护栏（见 storage_io.h）：
+     *   代号 —— 超时放弃时递增，存储任务比对后**不回写**这次请求的应答；
+     *   writing —— 存储任务正在往 req.io 写时置位，调用方超时后会等它清零。 */
+    uint32_t my_gen = ++s_call_gen;
+    req.gen = my_gen;
+    req.gen_ptr = &s_call_gen;
+    req.writing = &s_call_writing;
     if (path != NULL) {
         strncpy(req.path, path, sizeof(req.path) - 1);
     }
@@ -73,8 +85,21 @@ static int ui_data_call(uint8_t op, const char *path, uint32_t offset, uint32_t 
     }
 
     if (xSemaphoreTake(done, pdMS_TO_TICKS(UI_DATA_TIMEOUT_MS)) != pdTRUE) {
-        /* 超时：存储任务可能还在忙。信号量由存储任务负责给，这里不删 —— 删掉会
-         * 造成存储任务往已释放对象上 give。泄漏一个信号量好过踩内存。 */
+        /* 超时：存储任务可能还在忙（格式化整卡要几分钟）。
+         *
+         * 但**不能就这么返回** —— 请求还在队列里，存储任务稍后照样会处理它并
+         * 往 req.io 写结果，而 io 是调用方的**栈上**对象：函数一返回它就没了，
+         * 那次回写就踩在已失效的栈帧上（UI 核栈破坏 → 随机崩溃）。
+         *
+         * 所以：
+         *   1) 递增代号 —— 作废这次请求，存储任务比对后**不回写**；
+         *   2) 再等一小会儿 —— 若存储任务正好在写那一���，它写完会 give，
+         *      那时我们的栈帧还有效（还没返回），写完再走才安全。
+         *
+         * 信号量由存储任务负责给，这里不删 —— 删掉会造成存储任务往已释放对象上
+         * give。泄漏一个信号量好过踩内存。 */
+        s_call_gen = my_gen + 1u;
+        (void)xSemaphoreTake(done, pdMS_TO_TICKS(200));
         return UI_DATA_ERR_TIMEOUT;
     }
     vSemaphoreDelete(done);

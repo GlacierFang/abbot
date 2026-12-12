@@ -30,7 +30,7 @@ import zlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -193,6 +193,36 @@ def _decrypt_body(raw_body: bytes, secret_hex: str) -> Dict[str, Any]:
 
 
 # ================================================================ 设备端 API
+_REGISTER_WINDOW_S = 60.0        # 登记限流窗口
+_REGISTER_MAX_PER_WINDOW = 20   # 同一 IP 每窗口最多登记次数
+_REGISTER_MAX_DEVICES = 64      # 设备总数上限（伪造设备会撑爆 devices.json）
+_register_hits: Dict[str, List[float]] = {}
+_register_lock = threading.Lock()
+
+
+def _register_rate_limited(req: Request) -> bool:
+    """登记接口限流（同一 IP 每分钟 20 次）。
+
+    登记接口**无鉴权**（设备开机自报身份）——不限流的话，外部可以无限注册
+    伪造设备：每登记一个就要整份重写 devices.json（O(N²) 写放大），
+    鉴权路径每次全量读+解析也会越来越慢。
+    """
+    ip = req.client.host if req.client else "-"
+    now = time.time()
+    with _register_lock:
+        hits = [t for t in _register_hits.get(ip, []) if now - t < _REGISTER_WINDOW_S]
+        if len(hits) >= _REGISTER_MAX_PER_WINDOW:
+            _register_hits[ip] = hits
+            return True
+        hits.append(now)
+        _register_hits[ip] = hits
+        # 顺手清掉过期的 IP 条目，别让这个字典无限长
+        for key in list(_register_hits.keys()):
+            if not any(now - t < _REGISTER_WINDOW_S for t in _register_hits[key]):
+                _register_hits.pop(key, None)
+    return False
+
+
 @app.get("/api/v1/ping")
 async def api_ping():
     """标准响应信封自检。"""
@@ -225,7 +255,18 @@ async def api_register(req: Request):
     ):
         return err(CODE_SIGN, "设备标识格式不对")
 
-    secret_hex, created = get_storage().register_device(device_id)
+    if _register_rate_limited(req):
+        return err(CODE_SIGN, "登记太频繁，稍后再试")
+
+    # **持有证明**：设备侧引导密钥对 device_id 的 HMAC。
+    # 登记接口无鉴权（设备开机自报身份），以前「已登记就回吐密钥」等于
+    # 任何知道 device_id 的人都能拿到设备密钥 → 可完整冒充该设备签名调用云端接口。
+    proof = str(data.get("proof") or "").strip()
+    secret_hex, created, refused = get_storage().register_device(device_id, proof)
+    if refused:
+        # 拒绝时不回吐任何密钥。设备若真的丢了密钥 → 管理台解绑后重新登记。
+        print(f"[api] 设备登记被拒（已登记且持有证明不匹配）：{device_id}")
+        return err(CODE_SIGN, "设备已登记且持有证明不匹配，请联系管理员解绑后重试")
     # 设备可在上报档案时一并带城市（明文请求同性质，不影响登记主流程）
     reported_city = str(data.get("city", "") or "").strip()
     reported_code = str(data.get("city_code", "") or "").strip()
@@ -454,7 +495,10 @@ async def api_solve(req: Request):
         return err(4290, "同设备并发请求被拒", secret, ts)
     async with lock:
         try:
-            data = router.solve(device_id, payload)
+            # **线程池**：router.solve 内部是同步 httpx/requests（上游可能慢到 60s）。
+            # 直接在 async def 里调它 → **整个事件循环被卡住** → 其它设备的心跳、
+            # 管理台取帧、后台天气任务全停摆（同仓库的电子书清洗早就用线程池避过这个坑）。
+            data = await run_in_threadpool(router.solve, device_id, payload)
         except RouterError as exc:
             return err(exc.code, str(exc), secret, ts, exc.user_msg)
         except SpeechError as exc:
@@ -483,7 +527,7 @@ async def api_voice(req: Request):
         return err(4290, "同设备并发请求被拒", secret, ts)
     async with lock:
         try:
-            data = router.voice(device_id, payload)
+            data = await run_in_threadpool(router.voice, device_id, payload)
         except RouterError as exc:
             return err(exc.code, str(exc), secret, ts, exc.user_msg)
         except SpeechError as exc:
@@ -700,10 +744,11 @@ async def admin_unbind(req: Request):
         return fail
     data = await _admin_json(req)
     device_id = data.get("device_id", "")
-    devices = get_storage().read_devices()
-    if device_id in devices:
-        devices.pop(device_id)
-        get_storage().write_devices(devices)
+    # 原子读-改-写：设备心跳可能同时在写 devices.json（各写各的会互相覆盖）
+    def _drop(devices):
+        devices.pop(device_id, None)
+
+    get_storage().update_devices(_drop)
     return JSONResponse({"ok": True, "msg": "已解绑"})
 
 
@@ -716,12 +761,13 @@ async def admin_rotate_secret(req: Request):
         return fail
     data = await _admin_json(req)
     device_id = data.get("device_id", "")
-    devices = get_storage().read_devices()
-    if device_id not in devices:
+    if get_storage().get_device(device_id) is None:
         return JSONResponse({"ok": False, "msg": "这台设备还没登记"}, status_code=404)
     # 吊销旧密钥 —— 设备需重新登记
-    devices.pop(device_id)
-    get_storage().write_devices(devices)
+    def _drop(devices):
+        devices.pop(device_id, None)
+
+    get_storage().update_devices(_drop)
     return JSONResponse({"ok": True, "msg": "旧密钥已吊销，请重新登记"})
 
 
@@ -1285,7 +1331,8 @@ async def admin_device_sim_activate(req: Request):
     device_id = str(data.get("device_id") or "").strip()
     if not device_id:
         return JSONResponse({"ok": False, "msg": "缺少设备标识"}, status_code=400)
-    secret_hex, created = get_storage().register_device(device_id)
+    # 管理台通道（管理员已登录）→ force：可以无条件取密钥。
+    secret_hex, created, refused = get_storage().register_device(device_id, force=True)
     if not secret_hex:
         return JSONResponse({"ok": False, "msg": "登记失败"}, status_code=400)
     return JSONResponse(
@@ -1392,13 +1439,16 @@ async def admin_quota_reset(req: Request):
     data = await _admin_json(req)
     device_id = data.get("device_id", "")
     storage = get_storage()
-    ledger = storage.read_quota() or {}
-    entry = ledger.get(device_id) or {}
-    entry["date"] = time.strftime("%Y-%m-%d", time.localtime())
-    entry["used_count"] = 0
-    entry["charged_sessions"] = []
-    ledger[device_id] = entry
-    storage.write_quota(ledger)
+
+    # 原子读-改-写：别把刚扣的次数抹掉
+    def _reset(ledger):
+        entry = ledger.get(device_id) or {}
+        entry["date"] = time.strftime("%Y-%m-%d", time.localtime())
+        entry["used_count"] = 0
+        entry["charged_sessions"] = []
+        ledger[device_id] = entry
+
+    storage.update_quota(_reset)
     return JSONResponse({"ok": True, "msg": "配额已重置"})
 
 

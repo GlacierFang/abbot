@@ -332,12 +332,36 @@ static void task_storage(void *arg)
             continue;
         }
         hal_power_note_activity();
+        /* 应答缓冲的生命周期护栏（storage_io.h）：
+         *   调用方可能已经超时放弃（gen 变了）→ 这次回写会踩它已失效的内存
+         *   （io 可能是调用方的栈帧）→ 比对不符就**不回写**。 */
+        bool reply_alive = true;
+        if (req.gen_ptr != NULL && req.gen != *req.gen_ptr) {
+            reply_alive = false;
+        }
+        if (reply_alive && req.writing != NULL) {
+            *req.writing = true;
+        }
         switch (req.op) {
         case 1: /* 写文本文件（原子四步） */
             hal_storage_atomic_write_text(req.path, req.text, req.len);
             break;
         case 4: /* 写资产文件（net 任务下载好、交给本任务落盘） */
             if (req.asset != NULL) {
+                /* 调用方超时放弃（它已经等不到回执）→ **不要再碰这份作业**：
+                 * 它的 data/result/done 可能已经被释放（往已删除的信号量 give
+                 * = FreeRTOS 断言；用已释放的 data 写盘 = 把垃圾写进 TF 卡）。
+                 * 这份作业由**存储任务**在这里负责回收。 */
+                if (req.asset->abandoned) {
+                    if (req.asset->data != NULL) {
+                        heap_caps_free(req.asset->data);
+                    }
+                    if (req.asset->done != NULL) {
+                        vSemaphoreDelete(req.asset->done);
+                    }
+                    free(req.asset);
+                    break;
+                }
                 hal_status_t st = hal_storage_write_binary(req.path, req.asset->data,
                                                            req.asset->len);
                 req.asset->result = (int32_t)st;
@@ -353,7 +377,7 @@ static void task_storage(void *arg)
             hal_storage_read_text(req.path, req.text, (uint32_t)sizeof(req.text), &req.len);
             break;
         case 5: /* 读文本（带应答）：UI 数据读取层用 */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 uint32_t n = 0;
                 hal_status_t st = HAL_ERR_INVALID;
                 if (req.io->buf != NULL && req.io->buf_cap >= 2) {
@@ -365,7 +389,7 @@ static void task_storage(void *arg)
             }
             break;
         case 6: /* 读区间（带应答）：分页用 */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 uint32_t got = 0;
                 hal_status_t st = HAL_ERR_INVALID;
                 if (req.io->buf != NULL && req.io->buf_cap > 0) {
@@ -377,13 +401,13 @@ static void task_storage(void *arg)
             }
             break;
         case 7: /* 列目录（带应答）：文件名以 '\n' 分隔 */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 hal_status_t st = hal_storage_list_files(req.path, storage_list_cb, req.io);
                 req.io->result = (int32_t)st;
             }
             break;
         case 8: /* 取文件大小（带应答） */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 uint32_t size = 0;
                 hal_status_t st = hal_storage_get_file_size(req.path, &size);
                 req.io->out_size = size;
@@ -391,13 +415,13 @@ static void task_storage(void *arg)
             }
             break;
         case 9: /* 原子写文本（带应答） */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 hal_status_t st = hal_storage_atomic_write_text(req.path, req.text, req.len);
                 req.io->result = (int32_t)st;
             }
             break;
         case 10: /* 目录占用（带应答） */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 uint64_t bytes = 0;
                 hal_status_t st = hal_storage_get_dir_usage(req.path, &bytes);
                 req.io->dir_bytes = bytes;
@@ -405,13 +429,13 @@ static void task_storage(void *arg)
             }
             break;
         case 11: /* 是否挂载（带应答） */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 req.io->mounted = hal_storage_is_mounted() ? 1u : 0u;
                 req.io->result = HAL_OK;
             }
             break;
         case 12: /* 递归删目录（带应答）：删学科包目录用 */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 hal_status_t st = hal_storage_delete_dir(req.path);
                 req.io->result = (int32_t)st;
             }
@@ -423,7 +447,7 @@ static void task_storage(void *arg)
             hal_status_t st = hal_storage_format_card();
             if (req.reply == NULL) {
                 ui_storage_state_finish(st == HAL_OK, (int32_t)st, (uint32_t)millis());
-            } else if (req.io != NULL) {
+            } else if (reply_alive && req.io != NULL) {
                 req.io->result = (int32_t)st;
             }
             (void)t0;
@@ -435,7 +459,7 @@ static void task_storage(void *arg)
             hal_status_t st = hal_storage_clear_content();
             if (req.reply == NULL) {
                 ui_storage_state_finish(st == HAL_OK, (int32_t)st, (uint32_t)millis());
-            } else if (req.io != NULL) {
+            } else if (reply_alive && req.io != NULL) {
                 req.io->result = (int32_t)st;
             }
             (void)t0;
@@ -446,13 +470,13 @@ static void task_storage(void *arg)
             hal_status_t st = hal_storage_factory_reset();
             if (req.reply == NULL) {
                 ui_storage_state_finish(st == HAL_OK, (int32_t)st, (uint32_t)millis());
-            } else if (req.io != NULL) {
+            } else if (reply_alive && req.io != NULL) {
                 req.io->result = (int32_t)st;
             }
             break;
         }
         case 15: /* 卡空间（带应答） */
-            if (req.io != NULL) {
+            if (reply_alive && req.io != NULL) {
                 uint64_t total = 0;
                 uint64_t used = 0;
                 hal_status_t st = hal_storage_get_space(&total, &used);
@@ -466,6 +490,9 @@ static void task_storage(void *arg)
         }
         if (req.reply != NULL) {
             xSemaphoreGive(req.reply);
+        }
+        if (req.writing != NULL) {
+            *req.writing = false;
         }
     }
 }

@@ -292,6 +292,12 @@ int nr_build_voice_plain(const nr_profile_t *prof, const char *context_page,
 int nr_build_register_plain(const char *device_id, const char *fw_version,
                             char *out, size_t out_cap)
 {
+    return nr_build_register_plain_ex(device_id, fw_version, NULL, out, out_cap);
+}
+
+int nr_build_register_plain_ex(const char *device_id, const char *fw_version,
+                               const char *proof, char *out, size_t out_cap)
+{
     if (device_id == NULL || device_id[0] == '\0') {
         return -1;
     }
@@ -302,6 +308,10 @@ int nr_build_register_plain(const char *device_id, const char *fw_version,
     if (fw_version != NULL && fw_version[0] != '\0') {
         sb_puts(&probe, ",\"fw_version\":");
         sb_json_str(&probe, fw_version);
+    }
+    if (proof != NULL && proof[0] != '\0') {
+        sb_puts(&probe, ",\"proof\":");
+        sb_json_str(&probe, proof);
     }
     sb_puts(&probe, "}");
 
@@ -318,6 +328,10 @@ int nr_build_register_plain(const char *device_id, const char *fw_version,
     if (fw_version != NULL && fw_version[0] != '\0') {
         sb_puts(&sb, ",\"fw_version\":");
         sb_json_str(&sb, fw_version);
+    }
+    if (proof != NULL && proof[0] != '\0') {
+        sb_puts(&sb, ",\"proof\":");
+        sb_json_str(&sb, proof);
     }
     sb_puts(&sb, "}");
     if (sb.overflow) {

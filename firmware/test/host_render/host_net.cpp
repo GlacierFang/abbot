@@ -92,6 +92,71 @@ static bool hex_to_bytes(const char *hex, uint8_t *out, size_t n)
     return i == n;
 }
 
+/*
+ * 引导密钥与持有证明（模拟设备版的固件逻辑）。
+ *
+ * 服务端的登记接口现在要求 **proof**（= HMAC-SHA256(引导密钥, device_id)）
+ * 才把密钥回吐给「已登记」的设备 —— 否则任何知道 device_id 的人都能冒领密钥。
+ * 模拟设备也得走同一条路：引导密钥放在本地状态目录，明文永不上网。
+ */
+static void bootstrap_path(char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/device_bootstrap.txt", s_state_dir);
+}
+
+static bool sim_bootstrap_proof(char out[NC_SIGNATURE_HEX_LEN + 1])
+{
+    char path[256];
+    bootstrap_path(path, sizeof(path));
+    char hex[NC_SECRET_LEN * 2 + 1] = { 0 };
+    FILE *f = fopen(path, "rb");
+    if (f != NULL) {
+        char raw[256];
+        size_t n = fread(raw, 1, sizeof(raw) - 1, f);
+        fclose(f);
+        raw[n] = '\0';
+        /* 只留十六进制字符（文件里可能有换行） */
+        size_t k = 0;
+        for (size_t i = 0; i < n && k < sizeof(hex) - 1; i++) {
+            char c = raw[i];
+            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                (c >= 'A' && c <= 'F')) {
+                hex[k++] = (char)((c >= 'A' && c <= 'F') ? (c - 'A' + 'a') : c);
+            }
+        }
+        hex[k] = '\0';
+    }
+    uint8_t key[NC_SECRET_LEN];
+    if (hex[0] == '\0' || !hex_to_bytes(hex, key, NC_SECRET_LEN)) {
+        /* 第一次 → 生成一把新的并落盘 */
+        uint8_t raw[NC_SECRET_LEN];
+        FILE *ur = fopen("/dev/urandom", "rb");
+        if (ur == NULL) {
+            return false;
+        }
+        size_t n = fread(raw, 1, sizeof(raw), ur);
+        fclose(ur);
+        if (n != sizeof(raw)) {
+            return false;
+        }
+        static const char kHex[] = "0123456789abcdef";
+        for (size_t i = 0; i < sizeof(raw); i++) {
+            hex[i * 2] = kHex[(raw[i] >> 4) & 0x0F];
+            hex[i * 2 + 1] = kHex[raw[i] & 0x0F];
+        }
+        hex[sizeof(raw) * 2] = '\0';
+        mkdir(s_state_dir, 0755);
+        f = fopen(path, "wb");
+        if (f != NULL) {
+            fwrite(hex, 1, strlen(hex), f);
+            fclose(f);
+        }
+        memcpy(key, raw, sizeof(raw));
+    }
+    return nc_hmac_sha256_hex(key, NC_SECRET_LEN, (const uint8_t *)s_device_id,
+                              strlen(s_device_id), out) == NC_OK;
+}
+
 /* 从登记应答里抠出 device_secret（应答的 payload 是明文 JSON 串）。 */
 static bool extract_secret_hex(const char *body, size_t len, char *out, size_t cap)
 {
@@ -251,7 +316,13 @@ static bool ensure_secret(void)
 
     /* 真登记：明文请求（此时还没有密钥，与真机同一条链路） */
     char plain[512];
-    int n = nr_build_register_plain(s_device_id, NET_FW_VERSION, plain, sizeof(plain));
+    char proof[NC_SIGNATURE_HEX_LEN + 1] = { 0 };
+    if (!sim_bootstrap_proof(proof)) {
+        fprintf(stderr, "[net] 生成持有证明失败\n");
+        return false;
+    }
+    int n = nr_build_register_plain_ex(s_device_id, NET_FW_VERSION, proof,
+                                      plain, sizeof(plain));
     if (n <= 0) { return false; }
     char raw[8192];
     size_t raw_len = 0;

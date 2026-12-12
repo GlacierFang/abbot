@@ -4899,7 +4899,10 @@ static int ui_pages_storage_run(int item)
             op = 16; /* STORAGE_OP_FACTORY_RESET */
         }
         if (!hal_storage_post_async(op)) {
-            ui_storage_state_clear();
+            /* 投递失败 → 回滚状态。必须用 abort（**强制**回 IDLE）：
+             * clear() 在 RUNNING 时直接返回 —— 状态会永远卡在 RUNNING，
+             * 存储页从此拒绝格式化/清空/恢复出厂，只能重启设备。 */
+            ui_storage_state_abort();
             ui_toast("操作提交失败");
             return -1;
         }

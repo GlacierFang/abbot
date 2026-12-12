@@ -50,6 +50,17 @@ bool ui_storage_state_begin(uint32_t now_ms);
 void ui_storage_state_finish(bool ok, int32_t result, uint32_t now_ms);
 /** 清除 DONE/FAILED 状态，回到 IDLE。RUNNING 时不清。 */
 void ui_storage_state_clear(void);
+
+/**
+ * 强制回到 IDLE（**提交失败**的回滚用）。
+ *
+ * 为什么不能直接用 clear()：clear() 在 RUNNING 时**什么都不做**（那是给
+ * 「操作进行中，别乱动状态」用的）。而提交失败时状态已经被 begin() 置成
+ * RUNNING 了 —— 用 clear() 回滚不了 → 状态永远卡在 RUNNING →
+ * 存储页一直显示「处理中，请勿拔卡」，且**所有**破坏性操作被永久拒绝
+ * （只能重启设备）。
+ */
+void ui_storage_state_abort(void);
 /** 复位到 IDLE（掉电恢复 / 测试用）。 */
 void ui_storage_state_reset(void);
 

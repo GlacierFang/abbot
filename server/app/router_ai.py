@@ -191,21 +191,30 @@ class Router:
         - 已扣过同一会话 → 不重复扣，返回 True；
         - 配额用尽 → 返回 False（不写盘）。
         """
-        ledger = get_storage().read_quota() or {}
-        entry = self._entry(device_id, ledger)
-        sessions = list(entry.get("charged_sessions") or [])
-        if session_id and session_id in sessions:
-            return True
-        used = int(entry.get("used_count") or 0)
-        if used >= settings.daily_quota:
-            return False
-        entry["used_count"] = used + 1
-        if session_id:
-            sessions.append(session_id)
-            entry["charged_sessions"] = sessions[-200:]
-        ledger[device_id] = entry
-        get_storage().write_quota(ledger)
-        return True
+        # 原子读-改-写：两台设备同时扣配额时，各读一份各改一份 → 后写的覆盖先写的
+        # → **配额少扣**（学生能超额用深度导学）。必须在同一把锁里做完。
+        charged = False
+
+        def _mutate(ledger):
+            nonlocal charged
+            entry = self._entry(device_id, ledger)
+            sessions = list(entry.get("charged_sessions") or [])
+            if session_id and session_id in sessions:
+                charged = True
+                return
+            used = int(entry.get("used_count") or 0)
+            if used >= settings.daily_quota:
+                charged = False
+                return
+            entry["used_count"] = used + 1
+            if session_id:
+                sessions.append(session_id)
+                entry["charged_sessions"] = sessions[-200:]
+            ledger[device_id] = entry
+            charged = True
+
+        get_storage().update_quota(_mutate)
+        return charged
 
     # ------------------------------------------------------------ 上游调用
     def _api_key(self) -> str:
@@ -565,8 +574,12 @@ class Router:
             # 正文按 id 反查（设备端只带 id）—— 查不到就不给上下文，
             # 但**仍然按卡片追问处理**（走判对错那条路）。
             question, answer = self._card_context(device_id, context)
+            # 注释说的和代码做的必须一致：查不到正文也要走判对错分支 —���
+            # 以前 is_card_ask 写在 if question 里面 → 查不到就没有 correct 标记
+            # → 设备端不记「已学」，判对错整条链路断掉（
+            #     server/tests/test_voice_card_context.py 自写下那天起一直是红的）。
+            is_card_ask = True
             if question:
-                is_card_ask = True
                 context_hint = (
                     f"\n学生正在追问这张卡片：{question}"
                     + (f"（标准答案：{answer}）" if answer else "")

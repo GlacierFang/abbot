@@ -65,3 +65,14 @@ void ui_storage_state_reset(void)
     s_start_ms = 0;
     s_state = UI_STORAGE_OP_IDLE;
 }
+
+void ui_storage_state_abort(void)
+{
+    /* 提交失败回滚：**无条件**回到 IDLE（不管当前是不是 RUNNING）。
+     * clear() 在 RUNNING 时会直接返回 —— 用它回滚不了「投递失败」这条路，
+     * 状态会永远卡在 RUNNING，存储页从此拒绝一切破坏性操作（只能重启设备）。 */
+    s_result = 0;
+    s_elapsed_ms = 0;
+    s_start_ms = 0;
+    s_state = UI_STORAGE_OP_IDLE;
+}

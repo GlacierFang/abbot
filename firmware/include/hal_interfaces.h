@@ -11,6 +11,7 @@
  */
 #pragma once
 #include <Arduino.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -73,6 +74,18 @@ hal_status_t hal_storage_clear_content(void);
 hal_status_t hal_storage_factory_reset(void);
 /** 卡已用 / 剩余字节（供存储卡页展示）。卡未挂载时返回 HAL_ERR_UNSUPPORTED。 */
 hal_status_t hal_storage_get_space(uint64_t *out_total, uint64_t *out_used);
+/**
+ * 卡片是否正在被**维护**（格式化 / 清空 / 恢复出厂 进行中）。
+ *
+ * 为什么要这个标志：音频任务播 TTS 时会**自己**去开卡读 /cache 里的 wav
+ * （hal_audio_play_wav_file 直接 SD_MMC.open，不经存储队列）。而格式化会
+ * `SD_MMC.end()` 卸载重挂、清空会删掉 /cache —— 音频任务手里的 File 句柄
+ * 当场失效，后续 f.read() 读的是失效对象 → 崩溃 / 播报乱码；
+ * SD_MMC 驱动本身非线程安全，并发 open 还会破坏 FAT 结构。
+ *
+ * 维护期间音频任务**不许开卡**（改播设备端提示音或干脆不播）。
+ */
+bool hal_storage_card_maintenance(void);
 
 /* ---------- hal_display：ST7796S 竖屏 + 背光 PWM ---------- */
 hal_status_t hal_display_init(void);
@@ -123,6 +136,8 @@ hal_status_t hal_audio_init(void);
 hal_status_t hal_audio_start_record(void);                         // 16kHz/16bit/Mono，丢弃首 30ms
 hal_status_t hal_audio_stop_record(void);
 hal_status_t hal_audio_play_wav_file(const char *path);            // 校验 RIFF 头，跳过 44 字节
+/** 音频任务当前是否在播放/录音（维护卡片前要等它做完）。 */
+bool hal_audio_is_busy(void);
 hal_status_t hal_audio_set_volume(uint8_t level);                  // 1~5 档
 /**
  * 停止当前播放（TTS 流式 / WAV 文件）并让功放静音。

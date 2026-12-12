@@ -69,6 +69,7 @@ extern "C" void configTime(long gmtOffset_sec, int daylightOffset_sec,
 #define NVS_KEY_CLOCK_BASE "clock_base" /* 整点检查点：最近一次可信时钟基线 */
 #define NVS_KEY_LAST_NTP   "last_ntp"   /* 最近一次成功校时（UTC Unix 秒） */
 #define NVS_KEY_SECRET   "device_secret"
+#define NVS_KEY_BOOTSTRAP "bootstrap_key"  /* 引导密钥：只用于登记时证明「是我」 */
 #define NVS_KEY_HOST     "gateway_host"
 #define NVS_KEY_MOUNT    "gateway_mount"
 #define NVS_KEY_DEVICE   "device_id"
@@ -405,6 +406,54 @@ static bool net_load_secret(uint8_t secret[NC_SECRET_LEN])
         return false;
     }
     return hex_decode(hex, secret, NC_SECRET_LEN);
+}
+
+/*
+ * 引导密钥（bootstrap key）：设备自己生成、只存在 NVS 里，**明文永不上网**。
+ *
+ * 用途：登记接口是无鉴权的（设备开机自报身份）。服务端要能区分
+ * 「真设备在重试登记」和「外人拿着 device_id 来冒领密钥」——
+ * 就靠这个密钥算出来的 HMAC（proof）。
+ * 设备丢了密钥（NVS 被清）→ proof 变了 → 服务端拒绝回吐密钥 →
+ * 需要管理台「解绑」后重新登记（这是合理的：清 NVS 等于换了一台设备）。
+ */
+static bool net_bootstrap_key(uint8_t key[NC_SECRET_LEN])
+{
+    char hex[NC_SECRET_LEN * 2 + 1] = { 0 };
+    nvs_get_str(NVS_NS_AUTH, NVS_KEY_BOOTSTRAP, hex, sizeof hex, "");
+    if (hex[0] != '\0' && hex_decode(hex, key, NC_SECRET_LEN)) {
+        return true;
+    }
+    /* 第一次开机（或 NVS 被清）→ 生成一把新的并落盘 */
+    uint8_t raw[NC_SECRET_LEN];
+    if (esp_random(raw, sizeof raw) != ESP_OK) {
+        return false;
+    }
+    /* 本文件只有 hex_decode，这里就地编码一次 */
+    static const char kHex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof raw; i++) {
+        hex[i * 2] = kHex[(raw[i] >> 4) & 0x0F];
+        hex[i * 2 + 1] = kHex[raw[i] & 0x0F];
+    }
+    hex[sizeof raw * 2] = '\0';
+    nvs_set_str(NVS_NS_AUTH, NVS_KEY_BOOTSTRAP, hex);
+    nvs_commit(NVS_NS_AUTH);
+    memcpy(key, raw, sizeof raw);
+    return true;
+}
+
+/* proof = HMAC-SHA256(引导密钥, device_id) 的十六进制 */
+static bool net_register_proof(const char *device_id, char out[NC_SIGNATURE_HEX_LEN + 1])
+{
+    uint8_t key[NC_SECRET_LEN];
+    if (device_id == NULL || device_id[0] == '\0') {
+        return false;
+    }
+    if (!net_bootstrap_key(key)) {
+        return false;
+    }
+    return nc_hmac_sha256_hex(key, NC_SECRET_LEN, (const uint8_t *)device_id,
+                              strlen(device_id), out) == NC_OK;
 }
 
 static void net_gateway(char *host, size_t host_cap, char *mount, size_t mount_cap)
@@ -911,7 +960,15 @@ bool net_auto_register(void)
 {
     /* 自动登记：设备自报身份，网关幂等签发密钥（doc/04 §1.2）。
      * 设备侧零输入 —— 不弹码、不进虚拟键盘。 */
-    int need = nr_build_register_plain(net_device_id(), NET_FW_VERSION, NULL, 0);
+    const char *dev_id = net_device_id();
+    /* 持有证明：引导密钥对 device_id 的 HMAC。
+     * 服务端只有看到对得上的 proof 才会把密钥回吐给它（防止外人冒领）。 */
+    char proof[NC_SIGNATURE_HEX_LEN + 1] = { 0 };
+    if (!net_register_proof(dev_id, proof)) {
+        Serial.printf("[%s] 自动登记失败（生成持有证明失败）\n", NET_TAG);
+        return false;
+    }
+    int need = nr_build_register_plain_ex(dev_id, NET_FW_VERSION, proof, NULL, 0);
     if (need <= 0) {
         return false;
     }
@@ -919,7 +976,7 @@ bool net_auto_register(void)
     if (plain == NULL) {
         return false;
     }
-    if (nr_build_register_plain(net_device_id(), NET_FW_VERSION, plain, (size_t)need) < 0) {
+    if (nr_build_register_plain_ex(dev_id, NET_FW_VERSION, proof, plain, (size_t)need) < 0) {
         free(plain);
         return false;
     }
@@ -1438,6 +1495,14 @@ static bool net_write_asset_to_card(uint8_t *body, uint32_t len, const char *sav
     }
     if (xSemaphoreTake(done, pdMS_TO_TICKS(30000)) == pdTRUE) {
         ok = (job->result == HAL_OK);
+    } else {
+        /* 超时（存储任务被格式化/清空占住，几分钟都可能）：
+         * **不能**在这里释放作业 —— 请求还在队列里，存储任务稍后还会用它写盘
+         * （用已释放的 data = 把垃圾写进 TF 卡）并 give 一个我们已删除的信号量
+         * （= FreeRTOS 断言）。
+         * 正确做法：标记放弃，把回收责任交给存储任务（它看到 abandoned 会自己收）。 */
+        job->abandoned = true;
+        return false;
     }
 cleanup:
     vSemaphoreDelete(done);

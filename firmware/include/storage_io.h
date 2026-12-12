@@ -66,6 +66,10 @@ typedef struct {
     uint32_t len;
     int32_t result;        /* HAL_OK 或错误码 */
     SemaphoreHandle_t done; /* 存储任务写完后 give，net 任务 take */
+    /* 调用方**放弃等待**后置位（超时路径）。存储任务处理到这条作业时若看到
+     * abandoned=true，就**不要**再碰 data/result/done —— 调用方可能已经释放了
+     * 它们（往已删除的信号量 give = FreeRTOS 断言）。 */
+    volatile bool abandoned;
 } storage_asset_job_t;
 
 /**
@@ -100,6 +104,22 @@ typedef struct {
     storage_asset_job_t *asset; /* op=4 的资产作业 */
     storage_io_t *io;         /* op>=5 的应答块（调用方持有） */
     SemaphoreHandle_t reply;  /* 应答信号量（op>=5 时非空） */
+    /* ── 应答缓冲的生命周期护栏（2026-12-12 自查 H2）─────────────────
+     *
+     * 问题：调用方把**栈上**的 storage_io_t 放进队列；等不到回执就超时返回，
+     *       栈帧没了，但**请求还在队列里** —— 存储任务稍后照样往 req.io 写，
+     *       写进已失效的内存（UI 核栈被踩 → 随机崩溃）。
+     *
+     * 契约：
+     *   - 调用方：发请求前把当前代号写进 req.gen，并给出 req.gen_ptr（指向它的
+     *     代号变量）；超时放弃时把代号**递增**（作废这次请求）。
+     *   - 存储任务：回写前比对 req.gen == *req.gen_ptr，不一致 → **不回写**；
+     *     回写期间把 *req.writing 置 true，写完置 false（调用方超时后会等它
+     *     变 false，确保「写」发生在它的栈帧还有效时）。
+     */
+    uint32_t gen;                /* 本次请求的代号 */
+    volatile uint32_t *gen_ptr;  /* 调用方的当前代号（空 = 不做代号校验） */
+    volatile bool *writing;       /* 调用方的「正在回写」标志（空） */
 } storage_req_t;
 
 /**

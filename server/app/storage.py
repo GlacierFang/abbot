@@ -18,6 +18,7 @@ import shutil
 import os
 import secrets
 import threading
+import hmac
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,6 +29,7 @@ DEVICES_FILE = "devices.json"
 QUOTA_FILE = "quota.json"
 SETTINGS_FILE = "settings.json"
 SCHEDULE_REL = "schedules/latest.json"
+MAX_DEVICES = 64   # 设备档案条数上限（登记接口无鉴权，防伪造设备撑爆文件）
 
 
 def _now_iso() -> str:
@@ -48,10 +50,17 @@ def _read_json(path: Path, default: Any) -> Any:
 
 
 def _atomic_write(path: Path, data: bytes) -> bool:
-    """原子写：先写同目录临时文件，再 os.replace 覆盖。"""
+    """原子写：先写同目录临时文件，再 os.replace 覆盖。
+
+    临时文件名**必须唯一**：固定名（<name>.tmp）时，两个线程同时写同一个文件
+    会交错，os.replace 可能把半截 JSON 发布出去 —— read_devices() 读失败返回 {}
+    → 所有设备档案瞬间全丢。
+    """
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
+        tmp = path.with_name(
+            "%s.%d.%d.tmp" % (path.name, os.getpid(), threading.get_ident())
+        )
         tmp.write_bytes(data)
         os.replace(tmp, path)
         return True
@@ -149,37 +158,74 @@ class Storage:
         """覆盖写设备档案。"""
         return _write_json(self.devices_path, devices or {})
 
+    def update_devices(self, mutator) -> bool:
+        """**原子**的读-改-写设备档案（mutator 在锁内拿到整份档案改）。
+
+        为什么要专门一个方法：设备心跳（touch_device）与管理台解绑/轮换密钥
+        可能同时到达 —— 各读一份、各改一份、各写一份，**后写的覆盖先写的**
+        → 刚解绑的设备又被写回来。
+        """
+        with self._lock:
+            devices = self.read_devices()
+            mutator(devices)
+            return self.write_devices(devices)
+
     def get_device(self, device_id: str) -> Optional[Dict[str, Any]]:
         """取单个设备档案（没有则 None）。"""
         device = self.read_devices().get(str(device_id))
         return device if isinstance(device, dict) else None
 
-    def register_device(self, device_id: str) -> Tuple[str, bool]:
-        """登记设备，**幂等**签发密钥。
+    def register_device(
+        self, device_id: str, proof: str = "", force: bool = False
+    ) -> Tuple[str, bool, bool]:
+        """登记设备，签发密钥。
 
-        返回 `(device_secret_hex, created)`：
+        返回 `(device_secret_hex, created, refused)`：
         - 新设备 → 生成 32 字节密钥，`created=True`；
-        - 已登记 → 返回**同一份**密钥，`created=False`。
+        - 已登记且 **proof 对得上** → 返回同一份密钥，`created=False`；
+        - 已登记但 proof 不对 → **拒绝**（`refused=True`，**不回吐密钥**）。
+
+        为什么要 proof：登记接口是**无鉴权**的（设备开机自报身份）。
+        以前「已登记就回吐密钥」等于**任何知道 device_id 的人都能拿到设备密钥**
+        → 可完整冒充该设备签名调用云端接口（读课表/学科包、耗配额、请求推固件）。
+        device_id 形如 esp32s3_<mac8>，可枚举。
+        proof 是设备侧持有的引导密钥对 device_id 的 HMAC —— 只有真设备算得出来，
+        且明文引导密钥**从不离开设备**（只发 HMAC 结果）。
         """
         device_id = str(device_id or "").strip()
         if not device_id:
-            return "", False
+            return "", False, True
+        proof = str(proof or "").strip()
         with self._lock:
             devices = self.read_devices()
             existing = devices.get(device_id)
             if isinstance(existing, dict) and existing.get("device_secret_hex"):
-                return str(existing["device_secret_hex"]), False
+                # force：管理员通道（管理台里的「模拟设备」）可以无条件取密钥。
+                if force:
+                    return str(existing["device_secret_hex"]), False, False
+                stored_proof = str(existing.get("register_proof") or "")
+                # 没有存 proof（老设备档案）或 proof 不匹配 → 一律不回吐密钥。
+                if not stored_proof or not proof:
+                    return "", False, True
+                if not hmac.compare_digest(stored_proof, proof):
+                    return "", False, True
+                return str(existing["device_secret_hex"]), False, False
             now = _now_iso()
             secret_hex = secrets.token_bytes(32).hex()
+            # 设备总数上限：登记接口无鉴权，不限量的话伪造设备能把 devices.json
+            # 撑爆（每登记一个就整份重写一次 → O(N²) 写放大）。
+            if len(devices) >= MAX_DEVICES and not force:
+                return "", False, True
             devices[device_id] = {
                 "device_id": device_id,
                 "device_secret_hex": secret_hex,
+                "register_proof": proof,
                 "registered_at": now,
                 "last_seen": now,
                 "city": (existing or {}).get("city", "") if isinstance(existing, dict) else "",
             }
             self.write_devices(devices)
-            return secret_hex, True
+            return secret_hex, True, False
 
     def touch_device(self, device_id: str) -> bool:
         """更新设备的 `last_seen`（设备不存在则 False）。"""
@@ -223,6 +269,17 @@ class Storage:
     def write_quota(self, ledger: Dict[str, Dict[str, Any]]) -> bool:
         """覆盖写配额账本。"""
         return _write_json(self.quota_path, ledger or {})
+
+    def update_quota(self, mutator) -> bool:
+        """**原子**的读-改-写配额账本（mutator 在锁内拿到整本账改）。
+
+        没有它的话：两台设备同时扣配额时各读一份各改一份 → 后写的覆盖先写的
+        → **配额少扣**（学生能超额用深度导学）。
+        """
+        with self._lock:
+            ledger = self.read_quota() or {}
+            mutator(ledger)
+            return self.write_quota(ledger)
 
     # ------------------------------------------------------------ 课表
     def read_schedule(self) -> Optional[Dict[str, Any]]:

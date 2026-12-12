@@ -49,6 +49,13 @@ typedef enum {
 } audio_state_t;
 
 static audio_state_t s_state = AUDIO_IDLE;
+
+bool hal_audio_is_busy(void)
+{
+    /* 跨核读：s_state 是普通变量，Core 1 读 Core 0 写的值 ——
+     * 单字节读写在 ESP32 上是原子的，够用（只用来判断「要不要等它做完」）。 */
+    return s_state != AUDIO_IDLE;
+}
 static uint8_t s_volume = 3;
 static bool s_muted = false;
 /* 关机流程要求立刻闭嘴：Core 1 置位，Core 0 的播放循环下一轮就退出。
@@ -238,6 +245,13 @@ hal_status_t hal_audio_stop_record(void)
 hal_status_t hal_audio_play_wav_file(const char *path)
 {
     if (path == NULL || s_state != AUDIO_IDLE) {
+        return HAL_ERR_INVALID;
+    }
+    /* 卡片正在被维护（格式化 / 清空）→ **不许开卡**：
+     * 维护会把卡卸载重挂或删掉 /cache，本函数手里这把 File 句柄会当场失效，
+     * 后续 f.read() 读的是失效对象 → 崩溃 / 播报乱码。 */
+    if (hal_storage_card_maintenance()) {
+        Serial.printf("[%s] 卡片维护中，跳过 wav 播放\n", TAG);
         return HAL_ERR_INVALID;
     }
     s_play_aborted = false;

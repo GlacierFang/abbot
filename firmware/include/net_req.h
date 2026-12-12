@@ -162,6 +162,22 @@ int nr_build_register_plain(const char *device_id, const char *fw_version,
                             char *out, size_t out_cap);
 
 /**
+ * 同上，但**带持有证明**（proof）。
+ *
+ * 为什么需要：登记接口是**无鉴权**的（设备开机自报身份）。服务端以前对
+ * 「已登记的 device_id」直接回吐同一份 device_secret —— 等于任何知道
+ * device_id 的人都能拿到设备密钥 → 可完整冒充该设备签名调用云端接口。
+ *
+ * proof = HMAC-SHA256(设备侧引导密钥, device_id)，十六进制。
+ * 引导密钥只存在设备 NVS 里，**明文永不上网**（只发 HMAC 结果）。
+ * 服务端首次登记时记下 proof；之后只有 proof 对得上的登记请求才回吐密钥。
+ *
+ * `proof` 可传 NULL / 空串 = 不带这个字段（老网关也能收）。
+ */
+int nr_build_register_plain_ex(const char *device_id, const char *fw_version,
+                               const char *proof, char *out, size_t out_cap);
+
+/**
  * `POST /api/v1/sync/bootstrap` 明文（心跳同步，doc/05 §5）。
  *
  * `city` 是**上报的城市名**（doc/05 §5.2）：服务端解密后读 `payload["city"]`，
