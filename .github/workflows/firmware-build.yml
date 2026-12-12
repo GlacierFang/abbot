@@ -289,6 +289,12 @@ jobs:
               test/test_card_progress.c src/ui/card_progress.c \
               -o /tmp/test_card_progress
           /tmp/test_card_progress
+          # 定长缓冲安全追加（2026-12-12 自查 H1：语音页越界写）—— 纯 C，主机侧可测
+          # 回归用例用哨兵字节断言「不越界写」，并锁住「返回值 = 真正写入长度」这条契约
+          gcc -Wall -Wextra -Werror -I include -I src \
+              test/test_voice_buf.c src/ui/voice_buf.c \
+              -o /tmp/test_voice_buf
+          /tmp/test_voice_buf
 
       - name: 番茄钟时长规则单测（F8-2）
         run: |

@@ -19,6 +19,7 @@
 
 #include "ui_markdown.h"
 #include "ui_pages.h"
+#include "voice_buf.h"
 
 namespace {
 
@@ -131,20 +132,27 @@ void rebuild_lines()
             continue;
         }
         if (t->q[0] != '\0') {
-            int n = snprintf(g_render_buf + used, kRenderBytes - used,
-                             "\x01你：%s\n", t->q);
-            if (n > 0) {
-                used += (size_t)n;
+            /* 安全追加：返回**真正写入**的字节数（snprintf 的返回值是「本应写入」，
+             * 截断时也返回全量 —— 拿它当已写长度会让 used 越界，下一次
+             * kRenderBytes - used 下溢，直接把 PSRAM 缓冲写穿）。 */
+            size_t wrote = voice_buf_append_line(g_render_buf, kRenderBytes, used,
+                                                 "\x01你：", t->q);
+            used += wrote;
+            if (wrote > 0) {
                 g_lines_total++;
             }
         }
         if (t->a[0] != '\0') {
-            int n = snprintf(g_render_buf + used, kRenderBytes - used,
-                             "\x02小虾：%s\n", t->a);
-            if (n > 0) {
-                used += (size_t)n;
+            size_t wrote = voice_buf_append_line(g_render_buf, kRenderBytes, used,
+                                                 "\x02小虾：", t->a);
+            used += wrote;
+            if (wrote > 0) {
                 g_lines_total++;
             }
+        }
+        /* 缓冲写满了就别再拼了（后面几轮没有空间） */
+        if (used >= kRenderBytes - 1) {
+            break;
         }
     }
     if (used >= kRenderBytes) {
@@ -288,17 +296,18 @@ const char *ui_voice_chat_history(void)
         if (t == nullptr || t->q[0] == '\0') {
             continue;
         }
-        int n = snprintf(hist + used, sizeof(hist) - used, "学生：%s\n", t->q);
-        if (n <= 0) {
+        /* 同上：只认「真正写入」的字节数，否则 hist（静态缓冲）会被写穿 */
+        size_t wrote = voice_buf_append_line(hist, sizeof(hist), used, "学生：", t->q);
+        if (wrote == 0) {
             break;
         }
-        used += (size_t)n;
+        used += wrote;
         if (t->a[0] != '\0') {
-            n = snprintf(hist + used, sizeof(hist) - used, "小虾：%s\n", t->a);
-            if (n <= 0) {
+            wrote = voice_buf_append_line(hist, sizeof(hist), used, "小虾：", t->a);
+            if (wrote == 0) {
                 break;
             }
-            used += (size_t)n;
+            used += wrote;
         }
         if (used >= sizeof(hist) - 1) {
             break;
