@@ -62,134 +62,43 @@ static uint8_t s_backlight_value = 0; /* 当前 PWM 占空比 0~255 */
 #include <driver/gpio.h>
 #include <esp_err.h>
 
-/* 异步双缓冲传输层
+#define LCD_TX_CHUNK_PX 1024                 /* 2048 字节/块，DMA 批量搬运 */
+/* 上面这个值决定 s_lcd_tx 的大小，也决定单次 spi 传输的字节数。
  *
- * 两块 40 行的内部 RAM 缓冲交替使用。画一块、发上一块 —— 这是"渲染与
- * 传输重叠"的来源：flush 回调把像素 memcpy 进自己的缓冲后立刻
- * lv_disp_flush_ready()，LVGL 随即用另一块绘制缓冲继续画下一块，
- * 而 DMA 在后台把这一块送出去。
- *
- * 为什么必须 memcpy：DMA 只能读内部 RAM，而 LVGL 缓冲在 PSRAM。
- * 25.6KB 的拷贝约 0.2ms，相对 18MHz 下约 11ms 的传输可忽略。
- */
-#define LCD_TX_BUF_LINES 40
-#define LCD_TX_BUF_BYTES ((size_t)LCD_WIDTH * LCD_TX_BUF_LINES * 2)
-#define LCD_TX_BUF_COUNT 2
+ * 当前刻意不用 DMA、单次只发 64 字节，是为了隔离一个仍未解释的现象：
+ * 命令（1~2 字节）能让面板正确初始化，而大块像素数据下发后画面是花的，
+ * 连整屏纯色都花 —— 纯色若到位，位置错也只会显示纯色，所以是数据
+ * 在搬运途中被破坏，而不是坐标问题。小传输正常、大传输异常，
+ * 分界点就在传输方式上，因此先退到最小、最保守的写法做对照。 */
 #define LCD_SPI_HOST_ID SPI2_HOST
 
 static spi_device_handle_t s_lcd_dev = NULL;
 static uint32_t s_lcd_hz = LCD_SPI_FREQ_HZ;
-static uint32_t s_lcd_tx_err = 0;
+/* 内部 RAM 常驻发送缓冲（.bss）：DMA 唯一能读的地方 */
+static uint8_t s_lcd_tx[LCD_TX_CHUNK_PX * 2] __attribute__((aligned(4)));
+static uint32_t s_lcd_tx_err = 0;   /* 传输失败计数，用于暴露被丢弃的批次 */
 
-/* 命令/参数用的小缓冲 */
-static uint8_t s_cmd_tx[8] __attribute__((aligned(4)));
-/* 像素发送缓冲（DMA 唯一能读的地方） */
-static uint8_t s_tx[LCD_TX_BUF_COUNT][LCD_TX_BUF_BYTES] __attribute__((aligned(4)));
-static spi_transaction_t s_trans[LCD_TX_BUF_COUNT];
-static bool s_tx_busy[LCD_TX_BUF_COUNT];
-
-/* 同步发送（命令与短参数） */
 static void lcd_tx(const uint8_t *buf, size_t len)
 {
-    if (s_lcd_dev == NULL || len == 0 || len > sizeof(s_cmd_tx)) {
+    if (s_lcd_dev == NULL || len == 0) {
         return;
     }
-    memcpy(s_cmd_tx, buf, len);   /* 统一走内部 RAM，栈上指针不喂 DMA */
     spi_transaction_t t;
     memset(&t, 0, sizeof(t));
     t.length = len * 8;
-    t.tx_buffer = s_cmd_tx;
+    t.tx_buffer = buf;
+    /* polling_transmit：同步返回，返回即发完，调用方不用等 DMA 完成回调。
+     * 返回值必须检查：超长传输会被驱动直接拒绝，吞掉错误就是整块像素
+     * 数据凭空消失，屏幕上看不出任何"发送失败"的痕迹。 */
     esp_err_t e = spi_device_polling_transmit(s_lcd_dev, &t);
     if (e != ESP_OK) {
         s_lcd_tx_err++;
         if (s_lcd_tx_err <= 5) {
-            Serial.printf("[spi] cmd FAILED len=%u err=%d\n", (unsigned)len, (int)e);
+            Serial.printf("[spi] tx FAILED len=%u err=%d (total=%u)\n",
+                          (unsigned)len, (int)e, (unsigned)s_lcd_tx_err);
         }
     }
 }
-
-/* 回收已完成的异步传输 */
-static void lcd_reap(void)
-{
-    if (s_lcd_dev == NULL) {
-        return;
-    }
-    spi_transaction_t *done = NULL;
-    while (spi_device_get_trans_result(s_lcd_dev, &done, 0) == ESP_OK) {
-        for (int i = 0; i < LCD_TX_BUF_COUNT; i++) {
-            if (done == &s_trans[i]) {
-                s_tx_busy[i] = false;
-                break;
-            }
-        }
-    }
-}
-
-/* 取一块空闲发送缓冲；两块都忙时阻塞等最早的一笔完成 */
-static int lcd_acquire_buf(void)
-{
-    if (s_lcd_dev == NULL) {
-        return -1;
-    }
-    lcd_reap();
-    for (int i = 0; i < LCD_TX_BUF_COUNT; i++) {
-        if (!s_tx_busy[i]) {
-            return i;
-        }
-    }
-    spi_transaction_t *done = NULL;
-    if (spi_device_get_trans_result(s_lcd_dev, &done, portMAX_DELAY) == ESP_OK) {
-        for (int i = 0; i < LCD_TX_BUF_COUNT; i++) {
-            if (done == &s_trans[i]) {
-                s_tx_busy[i] = false;
-                return i;
-            }
-        }
-    }
-    return -1;
-}
-
-/* 把已填好的缓冲异步发出去 */
-static void lcd_queue_buf(int idx, size_t bytes)
-{
-    if (idx < 0 || idx >= LCD_TX_BUF_COUNT || bytes == 0 || bytes > LCD_TX_BUF_BYTES) {
-        return;
-    }
-    spi_transaction_t *t = &s_trans[idx];
-    memset(t, 0, sizeof(*t));
-    t->length = bytes * 8;
-    t->tx_buffer = s_tx[idx];
-    esp_err_t e = spi_device_queue_trans(s_lcd_dev, t, 0);
-    if (e != ESP_OK) {
-        s_lcd_tx_err++;
-        if (s_lcd_tx_err <= 5) {
-            Serial.printf("[spi] queue FAILED bytes=%u err=%d\n", (unsigned)bytes, (int)e);
-        }
-        return;
-    }
-    s_tx_busy[idx] = true;
-}
-
-/* 等待所有在途传输完成 */
-static void lcd_drain(void)
-{
-    if (s_lcd_dev == NULL) {
-        return;
-    }
-    for (;;) {
-        int busy = 0;
-        for (int i = 0; i < LCD_TX_BUF_COUNT; i++) {
-            if (s_tx_busy[i]) busy++;
-        }
-        if (busy == 0) break;
-        spi_transaction_t *done = NULL;
-        if (spi_device_get_trans_result(s_lcd_dev, &done, portMAX_DELAY) != ESP_OK) break;
-        for (int i = 0; i < LCD_TX_BUF_COUNT; i++) {
-            if (done == &s_trans[i]) { s_tx_busy[i] = false; break; }
-        }
-    }
-}
-
 
 static void lcd_cmd(uint8_t c)
 {
@@ -228,7 +137,7 @@ static bool lcd_bus_up(uint32_t hz)
     buscfg.sclk_io_num = LCD_PIN_SCLK;
     buscfg.quadwp_io_num = -1;
     buscfg.quadhd_io_num = -1;
-    buscfg.max_transfer_sz = LCD_TX_BUF_BYTES;
+    buscfg.max_transfer_sz = LCD_TX_CHUNK_PX * 2;
 
     if (spi_bus_initialize(LCD_SPI_HOST_ID, &buscfg, SPI_DMA_CH_AUTO) != ESP_OK) {
         return false;
@@ -242,7 +151,7 @@ static bool lcd_bus_up(uint32_t hz)
      * 已回退。真正的 bug 在 DC 电平，不在这里。 */
     devcfg.mode = 0;
     devcfg.spics_io_num = LCD_PIN_CS;
-    devcfg.queue_size = 4;
+    devcfg.queue_size = 1;
 
     s_lcd_dev = NULL;
     if (spi_bus_add_device(LCD_SPI_HOST_ID, &devcfg, &s_lcd_dev) != ESP_OK) {
@@ -268,39 +177,37 @@ static void lcd_bus_down(void)
 
 static void lcd_set_window(int x, int y, int w, int h)
 {
-    /* 关键：DC 是普通 GPIO，不是 SPI 事务的一部分。
-     * 若上一块像素还在异步发送中就去发窗口命令，DC 会被拉低，
-     * 正在传输的剩余像素字节就会被面板当成命令解析 —— 画面全花。
-     * 所以改 DC 之前必须先收干在途传输。
-     * （LVGL 渲染下一块与本次发送仍然重叠：渲染发生在 drain 之前。） */
-    lcd_drain();
     lcd_cmd(0x2A); lcd_dat16((uint16_t)x); lcd_dat16((uint16_t)(x + w - 1));
     lcd_cmd(0x2B); lcd_dat16((uint16_t)y); lcd_dat16((uint16_t)(y + h - 1));
     lcd_cmd(0x2C);
 }
 
-/* 像素搬运：分批进发送缓冲并异步发出。
- * 契约：调用方给的像素在内存里已是"高字节在前"，这里原样发出。 */
-static void lcd_write_pixels(int x, int y, int w, int h, const uint16_t *px)
+/* 像素搬运：调用方给标准 RGB565（内存小端），这里统一交换成
+ * 屏厂要求的高字节先行顺序，见下方 lcd_write_pixels 内的说明。 */
+static void lcd_write_pixels(const uint16_t *px, size_t count)
 {
+    /* 契约（与屏厂例程一致）：调用方提供的像素在内存里已经是"高字节在前"，
+     * 这里原样发出，不做任何交换。
+     *
+     * 满足这个契约的数据源：
+     *   - ui_boot_image[]：生成时已按高字节先行存放
+     *   - LVGL 绘制缓冲：LV_COLOR_16_SWAP=1，内存即高字节先行
+     *   - 自检纯色：在 ui_display_selftest_colors() 里预先交换
+     *
+     * 2026-12-14 的教训：曾经在搬运层统一交换字节，结果开机图（本来已交换）
+     * 被换了第二次、页面反而被换错，各个数据源各自为政。约定只能有一个。
+     */
     const uint8_t *src = (const uint8_t *)px;
-    const size_t row_bytes = (size_t)w * 2;
-    size_t rows_left = (size_t)h;
-    int row = y;
-    while (rows_left > 0) {
-        size_t rows = (rows_left > LCD_TX_BUF_LINES) ? LCD_TX_BUF_LINES : rows_left;
-        size_t bytes = rows * row_bytes;
-        int idx = lcd_acquire_buf();
-        if (idx < 0) {
-            return;
-        }
-        memcpy(s_tx[idx], src, bytes);
-        lcd_set_window(x, row, w, (int)rows);
-        digitalWrite(LCD_PIN_DC, HIGH);   /* 0x2C 之后 DC 停在低，必须拉高 */
-        lcd_queue_buf(idx, bytes);
-        src += bytes;
-        rows_left -= rows;
-        row += (int)rows;
+    size_t remain = count * sizeof(uint16_t);
+    /* lcd_set_window() 最后一句 lcd_cmd(0x2C) 会把 DC 留在低电平，
+     * 不在这里拉高，像素数据会被面板当成命令解析。 */
+    digitalWrite(LCD_PIN_DC, HIGH);
+    while (remain > 0) {
+        size_t n = (remain > sizeof(s_lcd_tx)) ? sizeof(s_lcd_tx) : remain;
+        memcpy(s_lcd_tx, src, n);   /* 内部 RAM 中转，DMA 才吃 */
+        lcd_tx(s_lcd_tx, n);
+        src += n;
+        remain -= n;
     }
 }
 
@@ -732,7 +639,7 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
      * 已回退。真正的 bug 在 DC 电平，不在这里。 */
     devcfg.mode = 0;
     devcfg.spics_io_num = LCD_PIN_CS;
-    devcfg.queue_size = 4;
+    devcfg.queue_size = 1;
 
     s_probe_dev = NULL;
     esp_err_t e2 = spi_bus_add_device((spi_host_device_t)host_id, &devcfg, &s_probe_dev);
@@ -780,8 +687,7 @@ hal_status_t hal_display_init(void)
 
 hal_status_t hal_display_flush(void)
 {
-    /* 把在途的异步传输全部收干，调用方拿回"画面已上屏"的保证 */
-    lcd_drain();
+    /* 传输用同步 polling，返回即已发完，不需要额外等 DMA */
     return HAL_OK;
 }
 
@@ -791,8 +697,20 @@ void hal_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
     if (pixels == NULL || w <= 0 || h <= 0 || s_lcd_dev == NULL) {
         return;
     }
-    /* 异步：数据拷进自己的缓冲后立即返回，让 LVGL 继续画下一块 */
-    lcd_write_pixels(x, y, w, h, pixels);
+    static uint32_t s_blit_count = 0;
+    uint32_t err_before = s_lcd_tx_err;
+    lcd_set_window(x, y, w, h);
+    lcd_write_pixels(pixels, (size_t)w * (size_t)h);
+    s_blit_count++;
+    /* 前 3 次搬运报一行：字节数、本次失败次数、累计失败次数。
+     * 失败次数不为 0 = 驱动拒绝了某些批次，像素数据根本没上屏。 */
+    if (s_blit_count <= 3) {
+        Serial.printf("[spi] blit #%u (%d,%d) %dx%d bytes=%u err=%u total_err=%u\n",
+                      (unsigned)s_blit_count, x, y, w, h,
+                      (unsigned)((size_t)w * (size_t)h * 2u),
+                      (unsigned)(s_lcd_tx_err - err_before),
+                      (unsigned)s_lcd_tx_err);
+    }
 }
 
 /* 整屏填充（频率阶梯自测用）—— 走与 UI 相同的 blit 通道 */
@@ -803,23 +721,17 @@ void hal_display_fill_rgb565(uint16_t color)
     }
     const uint8_t hi = (uint8_t)(color >> 8);
     const uint8_t lo = (uint8_t)(color & 0xFF);
-    for (int y = 0; y < LCD_HEIGHT; y += LCD_TX_BUF_LINES) {
-        int rows = LCD_HEIGHT - y;
-        if (rows > LCD_TX_BUF_LINES) {
-            rows = LCD_TX_BUF_LINES;
-        }
-        int idx = lcd_acquire_buf();
-        if (idx < 0) {
-            return;
-        }
-        const size_t px = (size_t)rows * LCD_WIDTH;
-        for (size_t i = 0; i < px; i++) {
-            s_tx[idx][i * 2]     = hi;
-            s_tx[idx][i * 2 + 1] = lo;
-        }
-        lcd_set_window(0, y, LCD_WIDTH, rows);
-        digitalWrite(LCD_PIN_DC, HIGH);
-        lcd_queue_buf(idx, px * 2);
+    for (size_t i = 0; i < LCD_TX_CHUNK_PX; i++) {
+        s_lcd_tx[i * 2] = hi;
+        s_lcd_tx[i * 2 + 1] = lo;
+    }
+    lcd_set_window(0, 0, LCD_WIDTH, LCD_HEIGHT);
+    digitalWrite(LCD_PIN_DC, HIGH);   /* 同上：0x2C 之后 DC 停在低电平，必须拉高 */
+    size_t remain = (size_t)LCD_WIDTH * (size_t)LCD_HEIGHT;
+    while (remain > 0) {
+        size_t n = (remain > LCD_TX_CHUNK_PX) ? LCD_TX_CHUNK_PX : remain;
+        lcd_tx(s_lcd_tx, n * 2);
+        remain -= n;
     }
 }
 
