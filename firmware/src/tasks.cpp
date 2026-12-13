@@ -17,6 +17,7 @@
  * - Core 0 产出的结果一律经队列投递回 Core 1，严禁 Core 0 直接调 LVGL
  * - 任务栈分配在内部 SRAM，大块缓冲走 PSRAM
  */
+#include <esp_system.h>
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
@@ -138,12 +139,13 @@ static void task_ui_fsm(void *arg)
             if ((int32_t)(now_ms - s_probe_next) >= 0) {
                 s_probe_next = now_ms + 2000;
                 lv_obj_t *act = lv_scr_act();
-                Serial.printf("[ui-probe] #%u tick=%ums page=%d scr_child=%u flush=%u\n",
+                Serial.printf("[ui-probe] #%u tick=%ums page=%d scr_child=%u flush=%u heap=%u\n",
                               (unsigned)++s_probe_n,
                               (unsigned)now_ms,
                               (int)ui_router_current(),
                               act ? (unsigned)lv_obj_get_child_cnt(act) : 0u,
-                              (unsigned)ui_display_port_flush_count());
+                              (unsigned)ui_display_port_flush_count(),
+                              (unsigned)esp_get_free_heap_size());
             }
         }
         /* 番茄钟等需要持续推进的界面状态（毫秒计数） */
