@@ -62,13 +62,19 @@ static uint8_t s_backlight_value = 0; /* 当前 PWM 占空比 0~255 */
 #include <driver/gpio.h>
 #include <esp_err.h>
 
-#define LCD_TX_CHUNK_PX 2048                 /* 4KB/块 */
+#define LCD_TX_CHUNK_PX 1024                 /* 2KB/块 */
+/* 上面这个值决定 s_lcd_tx 的大小，也决定单次 spi 传输的字节数。
+ * 原先是 2048px = 4096 字节，正好卡在 ESP-IDF 单次 DMA 传输的
+ * 上限（4092 字节）之上；超限时 spi_device_polling_transmit 会
+ * 直接返回错误，而调用方当时把返回值丢掉了 —— 于是整块像素
+ * 数据被静默丢弃，表现为花屏/纵向条纹/白屏。 */
 #define LCD_SPI_HOST_ID SPI2_HOST
 
 static spi_device_handle_t s_lcd_dev = NULL;
 static uint32_t s_lcd_hz = LCD_SPI_FREQ_HZ;
 /* 内部 RAM 常驻发送缓冲（.bss）：DMA 唯一能读的地方 */
 static uint8_t s_lcd_tx[LCD_TX_CHUNK_PX * 2] __attribute__((aligned(4)));
+static uint32_t s_lcd_tx_err = 0;   /* 传输失败计数，用于暴露被丢弃的批次 */
 
 static void lcd_tx(const uint8_t *buf, size_t len)
 {
@@ -79,8 +85,17 @@ static void lcd_tx(const uint8_t *buf, size_t len)
     memset(&t, 0, sizeof(t));
     t.length = len * 8;
     t.tx_buffer = buf;
-    /* polling_transmit：同步返回，返回即发完，调用方不用等 DMA 完成回调 */
-    (void)spi_device_polling_transmit(s_lcd_dev, &t);
+    /* polling_transmit：同步返回，返回即发完，调用方不用等 DMA 完成回调。
+     * 返回值必须检查：超长传输会被驱动直接拒绝，吞掉错误就是整块像素
+     * 数据凭空消失，屏幕上看不出任何"发送失败"的痕迹。 */
+    esp_err_t e = spi_device_polling_transmit(s_lcd_dev, &t);
+    if (e != ESP_OK) {
+        s_lcd_tx_err++;
+        if (s_lcd_tx_err <= 5) {
+            Serial.printf("[spi] tx FAILED len=%u err=%d (total=%u)\n",
+                          (unsigned)len, (int)e, (unsigned)s_lcd_tx_err);
+        }
+    }
 }
 
 static void lcd_cmd(uint8_t c)
@@ -193,7 +208,7 @@ static void lcd_vendor_init(void)
     lcd_cmd(0xF0); lcd_dat8(0xC3);
     lcd_cmd(0xF0); lcd_dat8(0x96);
     lcd_cmd(0x36); lcd_dat8(LCD_MADCTL);
-    lcd_cmd(0x3A); lcd_dat8(0x05);
+    lcd_cmd(0x3A); lcd_dat8(0x55);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
         lcd_cmd(0xE8);
@@ -331,7 +346,7 @@ void hal_display_bitbang_begin(void)
     bb_cmd(0xF0); bb_data8(0xC3);
     bb_cmd(0xF0); bb_data8(0x96);
     bb_cmd(0x36); bb_data8(LCD_MADCTL);
-    bb_cmd(0x3A); bb_data8(0x05);
+    bb_cmd(0x3A); bb_data8(0x55);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
         bb_cmd(0xE8);
@@ -377,7 +392,7 @@ void hal_display_bitbang_test(void)
     bb_cmd(0xF0); bb_data8(0xC3);
     bb_cmd(0xF0); bb_data8(0x96);
     bb_cmd(0x36); bb_data8(LCD_MADCTL);
-    bb_cmd(0x3A); bb_data8(0x05);
+    bb_cmd(0x3A); bb_data8(0x55);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
         bb_cmd(0xE8);
@@ -507,7 +522,7 @@ static void probe_vendor_init(void)
     probe_cmd(0xF0); probe_dat8(0xC3);
     probe_cmd(0xF0); probe_dat8(0x96);
     probe_cmd(0x36); probe_dat8(LCD_MADCTL);
-    probe_cmd(0x3A); probe_dat8(0x05);
+    probe_cmd(0x3A); probe_dat8(0x55);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
         probe_cmd(0xE8);
@@ -660,8 +675,20 @@ void hal_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
     if (pixels == NULL || w <= 0 || h <= 0 || s_lcd_dev == NULL) {
         return;
     }
+    static uint32_t s_blit_count = 0;
+    uint32_t err_before = s_lcd_tx_err;
     lcd_set_window(x, y, w, h);
     lcd_write_pixels(pixels, (size_t)w * (size_t)h);
+    s_blit_count++;
+    /* 前 3 次搬运报一行：字节数、本次失败次数、累计失败次数。
+     * 失败次数不为 0 = 驱动拒绝了某些批次，像素数据根本没上屏。 */
+    if (s_blit_count <= 3) {
+        Serial.printf("[spi] blit #%u (%d,%d) %dx%d bytes=%u err=%u total_err=%u\n",
+                      (unsigned)s_blit_count, x, y, w, h,
+                      (unsigned)((size_t)w * (size_t)h * 2u),
+                      (unsigned)(s_lcd_tx_err - err_before),
+                      (unsigned)s_lcd_tx_err);
+    }
 }
 
 /* 整屏填充（频率阶梯自测用）—— 走与 UI 相同的 blit 通道 */
