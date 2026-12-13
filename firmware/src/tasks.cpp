@@ -691,6 +691,9 @@ void abbot_tasks_start(void)
     xTaskCreatePinnedToCore(task_camera, "t_camera", 6144, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(task_audio, "t_audio", 4096, NULL, 3, NULL, 0);
     /* 4096 不够：t_storage 栈上有一份 storage_req_t（path 72 + text 1024 ≈ 1.1KB），
+     * 开机第一件事 storage_publish_profile() 的栈帧还要再叠 buf[512] + 两个大结构体
+     * → 实测 Stack canary watchpoint triggered (t_storage) 无限重启。提到 12288。 */
+    xTaskCreatePinnedToCore(task_storage, "t_storage", 12288, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(task_net_worker, "t_net", 6144, NULL, 3, NULL, 0);
     Serial.printf("[%s] tasks started (core1: joystick+ui, core0: camera+audio+storage+net)\n", TAG);
 }
