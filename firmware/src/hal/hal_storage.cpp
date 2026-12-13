@@ -201,7 +201,7 @@ hal_status_t hal_storage_init_and_scaffold(void)
         }
         if (hal_storage_sd_rw_probe()) {
             Serial.printf("[%s] mounted, card=%uMB, sdclk=%dMHz (读写自检通过)\n",
-                         TAG, (unsigned)(SD_MMC.cardSize() / (1024 * 1024)), kSdFreqs[i]);
+                         TAG, (unsigned)(SD_MMC.cardSize() / (1024 * 1024)), kSdFreqs[i] / 1000000);
             mounted = true;
             break;
         }

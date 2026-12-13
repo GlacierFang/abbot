@@ -60,6 +60,13 @@ void setup()
     hal_shared_init();
 
     /* 2. 屏幕 */
+    if (LCD_BITBANG_TEST) {
+        /* 位翻转诊断：完全绕开 LovyanGFX / SPI2 外设，验证「接线 + 面板」这一层 */
+        Serial.printf("[%s] BITBANG test mode: 不初始化 LovyanGFX\n", TAG);
+        hal_display_bitbang_test();
+        Serial.printf("[%s] BITBANG test finished, 请把屏上看到的颜色告诉我\n", TAG);
+        return;  /* 纯屏幕诊断：不跑后续流程，面板保持在位翻转状态 */
+    }
     if (hal_display_init() != HAL_OK) {
         Serial.printf("[%s] display init failed\n", TAG);
         peripherals_ok = false;

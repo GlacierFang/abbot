@@ -186,6 +186,111 @@ static void vendor_st7796s_init(AbbotDisplay &disp)
     disp.writeCommand(0x29); /* display on */
 }
 
+/* ------------------------------------------------------------------
+ * 位翻转（bit-bang）串行驱动 —— 照抄厂商 lcd_init.c 的传输方式。
+ *
+ * 为什么要有：面板一直白屏，固件侧（厂商初始化序列、字节序、CS/DC/RST 逻辑）都已对齐，
+ * 剩下的变量只有「ESP32 的 SPI2 外设 + DMA + 引脚矩阵」这一层。位翻转能把它整层排除：
+ *   能点亮 → 问题在 ESP32 的 SPI 配置
+ *   仍白屏 → 问题在接线或面板本身
+ * 细节与厂商一致：每字节 MSB 先发、SCLK 空闲低、上升沿采样、每字节前后拉低/释放 CS、
+ * 命令 DC=0 / 数据 DC=1。
+ * ------------------------------------------------------------------ */
+static void bb_write_byte(uint8_t dat)
+{
+    digitalWrite(LCD_PIN_CS, LOW);
+    for (int i = 0; i < 8; i++) {
+        digitalWrite(LCD_PIN_SCLK, LOW);
+        digitalWrite(LCD_PIN_MOSI, (dat & 0x80) ? HIGH : LOW);
+        digitalWrite(LCD_PIN_SCLK, HIGH);
+        dat = (uint8_t)(dat << 1);
+    }
+    digitalWrite(LCD_PIN_CS, HIGH);
+}
+
+static void bb_cmd(uint8_t c)
+{
+    digitalWrite(LCD_PIN_DC, LOW);
+    bb_write_byte(c);
+    digitalWrite(LCD_PIN_DC, HIGH);
+}
+
+static void bb_data8(uint8_t d)
+{
+    bb_write_byte(d);
+}
+
+static void bb_data16(uint16_t d)
+{
+    bb_write_byte((uint8_t)(d >> 8));
+    bb_write_byte((uint8_t)d);
+}
+
+static void bb_addr_set(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2)
+{
+    bb_cmd(0x2A); bb_data16(x1); bb_data16(x2);
+    bb_cmd(0x2B); bb_data16(y1); bb_data16(y2);
+    bb_cmd(0x2C);
+}
+
+void hal_display_bitbang_test(void)
+{
+    const uint8_t pins[6] = {LCD_PIN_CS, LCD_PIN_DC, LCD_PIN_RST,
+                             LCD_PIN_SCLK, LCD_PIN_MOSI, LCD_PIN_BL};
+    for (int i = 0; i < 6; i++) {
+        pinMode(pins[i], OUTPUT);
+    }
+    digitalWrite(LCD_PIN_CS, HIGH);
+    digitalWrite(LCD_PIN_DC, HIGH);
+    digitalWrite(LCD_PIN_SCLK, LOW);
+    /* 复位（厂商时序：低 100ms → 高 200ms） */
+    digitalWrite(LCD_PIN_RST, LOW);
+    delay(100);
+    digitalWrite(LCD_PIN_RST, HIGH);
+    delay(200);
+    digitalWrite(LCD_PIN_BL, HIGH);  /* 厂商：先点亮背光 */
+    delay(100);
+    /* 厂商初始化序列 */
+    bb_cmd(0x11); delay(120);
+    bb_cmd(0xF0); bb_data8(0xC3);
+    bb_cmd(0xF0); bb_data8(0x96);
+    bb_cmd(0x36); bb_data8(LCD_MADCTL);
+    bb_cmd(0x3A); bb_data8(0x05);
+    {
+        static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
+        bb_cmd(0xE8);
+        for (int i = 0; i < 8; i++) { bb_data8(d[i]); }
+    }
+    bb_cmd(0xC5); bb_data8(0x27);
+    bb_cmd(0xC2); bb_data8(0xA7);
+    {
+        static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
+                                      0x44, 0x0C, 0x18, 0x16, 0x13, 0x15};
+        bb_cmd(0xE0);
+        for (int i = 0; i < 14; i++) { bb_data8(p[i]); }
+    }
+    {
+        static const uint8_t n[14] = {0xF0, 0x01, 0x05, 0x0A, 0x0B, 0x07, 0x32, 0x44,
+                                      0x44, 0x0C, 0x18, 0x17, 0x13, 0x16};
+        bb_cmd(0xE1);
+        for (int i = 0; i < 14; i++) { bb_data8(n[i]); }
+    }
+    bb_cmd(0xF0); bb_data8(0x3C);
+    bb_cmd(0xF0); bb_data8(0x69);
+    bb_cmd(0x29);  /* display on */
+    Serial.println("[bitbang] init done");
+    /* 三色整屏填充（位翻转，慢但排除了一切 SPI 外设因素） */
+    static const uint16_t colors[3] = {0xF800, 0x07E0, 0x001F};
+    for (int c = 0; c < 3; c++) {
+        bb_addr_set(0, 0, LCD_WIDTH - 1, LCD_HEIGHT - 1);
+        const uint32_t total = (uint32_t)LCD_WIDTH * LCD_HEIGHT;
+        for (uint32_t i = 0; i < total; i++) {
+            bb_data16(colors[c]);
+        }
+        Serial.printf("[bitbang] color %d done\n", c + 1);
+        delay(1500);
+    }
+}
 hal_status_t hal_display_init(void)
 {
     /* LovyanGFX 的 init() 负责发 ST7796S 的初始化序列（0x3A/0x36/0x11/0x29…）。

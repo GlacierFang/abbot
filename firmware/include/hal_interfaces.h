@@ -89,6 +89,8 @@ bool hal_storage_card_maintenance(void);
 
 /* ---------- hal_display：ST7796S 竖屏 + 背光 PWM ---------- */
 hal_status_t hal_display_init(void);
+/* 位翻转串行测试（LCD_BITBANG_TEST=1 时由 main 调用）—— 见 board_config.h 的说明 */
+void hal_display_bitbang_test(void);
 hal_status_t hal_display_flush(void);
 hal_status_t hal_display_set_backlight(uint8_t level);             // 0~5 档
 uint8_t     hal_display_get_backlight(void);

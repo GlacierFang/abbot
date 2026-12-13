@@ -33,6 +33,16 @@
 /* MADCTL(0x36) 取值 —— 照厂商(lcd_init.c)对该模组的实证取值：MX=1 + BGR=1。
  * 若画面左右镜像，把这里的 0x48 改成 0x08（去掉 MX）即可，只差这一个位。 */
 #define LCD_MADCTL     0x48
+
+/*
+ * 位翻转（bit-bang）串行测试：1 = 开机不走 LovyanGFX，改用和厂商 STM32 驱动
+ * 完全相同的位翻转方式初始化面板并刷红/绿/蓝。
+ * 目的：把 ESP32 的 SPI2 外设 / DMA / 引脚矩阵配置整层排除掉 ——
+ *   能点亮 → 问题在 ESP32 的 SPI 配置（频率/模式/DMA/引脚矩阵）
+ *   仍白屏 → 问题在接线或面板本身（与固件 SPI 配置无关）
+ * 定位完改回 0。
+ */
+#define LCD_BITBANG_TEST 1
 #define LCD_PIN_BL     48   /* 背光 PWM */
 #define LCD_WIDTH      320
 #define LCD_HEIGHT     480
