@@ -63,11 +63,27 @@
 /*1: use custom malloc/free, 0: use the built-in `lv_mem_alloc()` and `lv_mem_free()`*/
 #define LV_MEM_CUSTOM 1
 #if LV_MEM_CUSTOM == 1
-    /* 大块动态内存一律走 OPI PSRAM (doc/02 §2.2 强制: 帧缓冲/LVGL 缓冲/录音缓冲/HTTP 缓冲) */
-    #define LV_MEM_CUSTOM_INCLUDE <stdlib.h>
-    #define LV_MEM_CUSTOM_ALLOC   malloc
-    #define LV_MEM_CUSTOM_FREE    free
-    #define LV_MEM_CUSTOM_REALLOC realloc
+    /*
+     * 大块动态内存一律走 OPI PSRAM (doc/02 §2.2 强制)。
+     *
+     * 2026-12-13 修正：原来这里直接写 malloc —— 而 malloc 默认优先分配**内部
+     * RAM**。LVGL 每个页面要 malloc 几十上百个几十字节的小对象/样式，正好把内部
+     * RAM 切成碎片。日志证据（真机 20:30 那次）：
+     *
+     *     [abbot] heap@camera_done: internal_free=137844 internal_largest=110580
+     *     [hal_storage] open FAILED /config/profile.json | internal_free=312 largest=0
+     *
+     * internal_largest 从 110580 掉到 0 —— 总量还剩 312B，但**一个连续块都拿不到**。
+     * 于是 FatFs 的窗口缓冲 malloc 落到 PSRAM，SDMMC 的 DMA 不接受 PSRAM 地址，
+     * 返回 257 (ESP_ERR_INVALID_ARG) → 所有读盘失败 → 开机黑屏。
+     *
+     * 改走 lv_psram_*（PSRAM 优先，失败回退内部 RAM），把内部 RAM 留给
+     * WiFi/LWIP/FatFs/SDMMC DMA 这些**必须**在内部分配的东西。
+     */
+    #define LV_MEM_CUSTOM_INCLUDE "lv_psram_alloc.h"
+    #define LV_MEM_CUSTOM_ALLOC   lv_psram_malloc
+    #define LV_MEM_CUSTOM_FREE    lv_psram_free
+    #define LV_MEM_CUSTOM_REALLOC lv_psram_realloc
 #endif
 #if LV_MEM_CUSTOM == 0
     /*Size of the memory available for `lv_mem_alloc()` in bytes (>= 2kB)*/

@@ -34,6 +34,7 @@
 #include "preview_pool.h"
 #include "lvgl.h"
 #include "ui_display_port.h"
+#include "ui_error.h"
 #include "ui_pages.h"
 #include "ui_router.h"
 #include "ui_storage_state.h"
@@ -141,37 +142,105 @@ static void task_camera(void *arg)
     (void)arg;
     QueueHandle_t q = hal_photo_request_queue();
     static bool s_preview_on = false;
+    /*
+     * 2026-12-13 摄像头发热修正：
+     *
+     * 原来的循环问题：开了预览就每 20ms 转一圈，每圈都 esp_camera_fb_get()。
+     * 传感器停在 HVGA RGB565（约 307KB/帧），XCLK 12MHz 下能跑 30~50fps，
+     * 于是**只要在拍题页，摄像头就 50fps 满速出流，永不降速** —— 摸上去烫手。
+     * 而且 fb_count=1，每圈拿到的几乎都是同一帧，白白让传感器满负荷工作。
+     *
+     * 现在：预览只跑约 12fps（80ms 一帧）。人眼看取景完全感觉不到顿，
+     * 功耗却能降一大截。帧间用 vTaskDelay 真正让出 CPU，不再空转。
+     */
     preview_pool_init(); /* F4-1：取景预览帧池（双缓冲 + 队列） */
+    uint32_t last_preview_ms = 0;
+    uint32_t idle_since_ms = 0;   /* 离开拍照页的时刻；0 = 当前就在页面里 */
+    bool camera_powered = false;  /* 驱动到底开着没（开机不再 init） */
     for (;;) {
-        /* ① 取景预览（F4-1）：开着就抓一帧塞进帧池。
+        /* ① 取景预览（F4-1）：按 12fps 限速抽帧。
            预览开关在 UI 核那边（进/出拍题页），格式切换在这里做。 */
         bool want_preview = preview_pool_is_active();
         if (want_preview != s_preview_on) {
             s_preview_on = want_preview;
             if (s_preview_on) {
-                hal_camera_preview_start();
+                /*
+                 * 进拍照页才开摄像头（2026-12-13 发热修正）：
+                 * 开机不再 init，所以这里得先把驱动拉起来。
+                 * 首次进入约 2~3 秒（初始化 + AF 固件装载）；
+                 * 如果在延时关窗内再次进来，驱动还没关，直接复用。
+                 */
+                idle_since_ms = 0;
+                if (hal_camera_init() != HAL_OK) {
+                    Serial.printf("[%s] camera init on demand failed\n", TAG);
+                    s_preview_on = false;
+                    preview_pool_set_active(false);
+                } else {
+                    camera_powered = true;
+                    hal_camera_preview_start();
+                    last_preview_ms = 0; /* 进入页面立刻出第一帧 */
+                }
             } else {
+                /*
+                 * 退出拍照页 → 切回 JPEG 格式，但**先不 deinit**。
+                 *
+                 * 这里改成“延时关闭”（见下方那一段）：用户进错页面又退出来、
+                 * 或相册来回切的时候，立刻 deinit 会导致下次进来再等 2~3 秒
+                 * 重新 init，体验很差。静置一段时间后才真正关。
+                 */
                 hal_camera_preview_stop();
+                idle_since_ms = millis();
+            }
+        }
+
+        /* 离开拍照页静置足够久 → 真正关掉摄像头（传感器退待机）。 */
+        if (!s_preview_on && idle_since_ms != 0 && camera_powered) {
+            if ((uint32_t)(millis() - idle_since_ms) >= UI_CAMERA_IDLE_POWEROFF_MS) {
+                hal_camera_deinit();
+                camera_powered = false;
+                idle_since_ms = 0;
             }
         }
         if (s_preview_on) {
-            uint8_t idx = 0;
-            if (preview_pool_acquire(&idx)) {
-                uint8_t *dst = preview_pool_pixels(idx);
-                if (dst != NULL && hal_camera_preview_grab(dst, PREVIEW_BYTES) == HAL_OK) {
-                    preview_pool_commit(idx);
-                } else {
-                    preview_pool_give_back(idx);
+            uint32_t now = millis();
+            if ((uint32_t)(now - last_preview_ms) >= UI_PREVIEW_INTERVAL_MS) {
+                last_preview_ms = now;
+                uint8_t idx = 0;
+                /* 没空缓冲就跳过这帧（取景宁可丢帧也别堆延迟） */
+                if (preview_pool_acquire(&idx)) {
+                    uint8_t *dst = preview_pool_pixels(idx);
+                    if (dst != NULL && hal_camera_preview_grab(dst, PREVIEW_BYTES) == HAL_OK) {
+                        preview_pool_commit(idx);
+                    } else {
+                        preview_pool_give_back(idx);
+                    }
                 }
             }
         }
 
-        /* ② 抓拍请求：最多等 20ms —— 预览期间也要能及时响应拍照。 */
+        /* ② 抓拍请求：预览期间最多等 20ms（及时响应拍照）。
+           没开预览时等到有请求为止 —— 摄像头不取帧、CPU 也不空转。 */
         photo_request_t req;
-        if (q == NULL || xQueueReceive(q, &req, pdMS_TO_TICKS(20)) != pdTRUE) {
+        TickType_t wait = s_preview_on ? pdMS_TO_TICKS(20) : portMAX_DELAY;
+        if (q == NULL || xQueueReceive(q, &req, wait) != pdTRUE) {
             continue;
         }
         hal_power_note_activity();
+
+        /*
+         * 抓拍前保证驱动在跑 —— 开机不再 init，如果用户直接按快门
+         * （没经过预览）或预览刚被关掉，这里得先把摄像头拉起来。
+         */
+        if (hal_camera_init() != HAL_OK) {
+            ui_command_t cmd = {};
+            cmd.kind = 1;
+            snprintf(cmd.text, sizeof(cmd.text), "%s", ui_error_text(ERR_HW_INIT_FAIL));
+            xQueueSend(hal_ui_command_queue(), &cmd, 0);
+            continue;
+        }
+        camera_powered = true;
+        /* 抓拍开始 → 取消待机倒计时，抓完重新计。 */
+        idle_since_ms = s_preview_on ? 0 : millis();
 
         uint8_t *jpg = NULL;
         size_t len = 0;
@@ -275,6 +344,24 @@ static void storage_publish_profile(void)
     uint32_t len = 0;
     if (hal_storage_read_text("/config/profile.json", buf, (uint32_t)sizeof(buf), &len) != HAL_OK ||
         len == 0) {
+        /*
+         * 2026-12-13 黑屏复盘：这里原来只 return。读盘失败（典型是内部 RAM
+         * 碎片化导致 FatFs 缓冲落 PSRAM、SDMMC DMA 返回 257）时，开机流程
+         * 悄无声息地走掉，屏幕上**一个字都没有** —— 用户看到的就是黑屏。
+         *
+         * ui_error.cpp 里早就有 ERR_NO_TF_CARD / ERR_HW_INIT_FAIL 的兑底文案，
+         * 但**没有任何调用点**（全仓 grep 为空）。这里补上。
+         *
+         * 卡 本身挂上了却读不出文件 → 说明不是没插卡，而是媒介/内存故障，
+         * 用 ERR_HW_INIT_FAIL（全屏提示 + 请检查排线后重启），比
+         * ERR_NO_TF_CARD（让用户拔插卡）更贴近真实情况。
+         */
+        ui_command_t cmd = {};
+        cmd.kind = 1;
+        snprintf(cmd.text, sizeof(cmd.text), "%s",
+                 ui_error_text(hal_storage_is_mounted() ? ERR_HW_INIT_FAIL : ERR_NO_TF_CARD));
+        xQueueSend(hal_ui_command_queue(), &cmd, 0);
+        Serial.printf("[%s] profile 读失败，已投递错误提示到 UI\n", TAG);
         return;
     }
     static nr_profile_doc_t doc;

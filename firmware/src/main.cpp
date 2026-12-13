@@ -158,11 +158,22 @@ void setup()
         Serial.printf("[%s] no TF card -> online-only mode\n", TAG);
     }
 
-    /* 4. 摄像头 */
-    if (hal_camera_init() != HAL_OK) {
-        Serial.printf("[%s] camera init failed\n", TAG);
-        peripherals_ok = false;
-    }
+    /*
+     * 4. 摄像头 —— **不在开机时初始化**（2026-12-13 发热修正）。
+     *
+     * esp_camera_init() 一旦调用，驱动就会持续从传感器取帧，传感器
+     * 就一直满速出图 —— 跟有没有人拍照、有没有人看预览都无关。
+     * 本板没引 PWDN，断不了电，所以只能“需要时才开”：
+     *   - 开机：不管（连探测都不做，探测也要 init）
+     *   - 进拍照页：task_camera 里 hal_camera_init()
+     *   - 退出拍照页：task_camera 里 hal_camera_deinit()
+     *
+     * 代价：首次进拍照页约 2~3 秒（初始化 + AF 固件 4077B 装载）。
+     * 收益：不拍照时传感器处于待机，不再持续发热、也不占那 300KBPSRAM 帧缓冲。
+     *
+     * 如果摄像头真坏了，用户会在进拍照页时看到错误提示，而不是开机就黑屏。
+     */
+    Serial.printf("[%s] camera deferred (init on entering camera page)\n", TAG);
 
     /* 5. 音频 */
     Serial.printf("[%s] heap@camera_done: internal_free=%u internal_largest=%u psram_free=%u\n",

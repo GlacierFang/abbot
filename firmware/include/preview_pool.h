@@ -28,6 +28,25 @@ extern "C" {
 #define PREVIEW_H       228
 #define PREVIEW_BYTES   (PREVIEW_W * PREVIEW_H * 2)
 
+/*
+ * 取景限速：约 12fps（80ms 一帧）。
+ *
+ * 为什么不是「能跑多快跑多快」：传感器在 HVGA 下能出 30~50fps，但取景
+ * 只需要看出画面在动 —— 人眼对取景流畅度的要求很低。不限速时相机任务
+ * 会不停地 esp_camera_fb_get()，传感器满负荷输出，模组发热极其严重。
+ * 限到 12fps 后取景观感不变，功耗却能降一大截。
+ */
+#define UI_PREVIEW_INTERVAL_MS 80
+
+/*
+ * 离开拍照页多久后真正关掉摄像头（毫秒）。
+ *
+ * esp_camera_deinit() 释放全部帧缓冲、下次 init 要 2~3 秒（含 AF 固件装载）。
+ * 用户进错页面又退出来、或者在相册/拍题页来回切的时候，立刻关太浪费。
+ * 静置 8 秒还不在拍照页，就判定“真的不用了”，关掉。
+ */
+#define UI_CAMERA_IDLE_POWEROFF_MS 8000
+
 /* ===================== 相机任务（Core 0）侧 ===================== */
 /** 初始化帧池（分配 2 帧缓冲 + 建队列）。只调一次。 */
 void preview_pool_init(void);

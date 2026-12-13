@@ -133,6 +133,15 @@ static bool cam_af_focus(void)
 hal_status_t hal_camera_af_start(void)
 {
     if (!s_initialized) {
+        /*
+         * 驱动还没开（2026-12-13 按需开合改造后，开机不再 init）。
+         * UI 进入拍照页时会立刻调本函数，但相机任务此时可能还在
+         * esp_camera_init() 里（首次约 2~3 秒）。
+         *
+         * 这里的处理：**不判超时、不进终态**，只返回 HAL_ERR_INVALID，
+         * 让 UI 下次 tick 再试。如果这里直接 force 成 TIMEOUT，用户会看到
+         * “对焦失败”—— 明明是正常的开机延迟。
+         */
         return HAL_ERR_INVALID;
     }
     af_state_start(&s_af, millis());
@@ -212,6 +221,23 @@ hal_status_t hal_camera_preview_start(void)
     }
     /* 预览要 RGB565（LVGL 直接显示），驱动默认的 JPEG 不能直接显示。 */
     cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_HVGA);
+
+    /*
+     * 2026-12-13 摄像头发热修正（一）：压住自动增益。
+     *
+     * OV5640 在室内光线不足时会把 AGC 拉满，而**增益拉满时模组电流能翻
+     * 好几倍** —— 这是除帧率之外最大的发热源，且用户完全无法感知。
+     * 限到 4x：弱光下画面会暗一点、噪点多一点，但温度降得很明显。
+     */
+    sensor_t *s = esp_camera_sensor_get();
+    if (s != NULL) {
+        if (s->set_gainceiling != NULL) {
+            s->set_gainceiling(s, GAINCEILING_4X);
+        }
+        if (s->set_ae_level != NULL) {
+            s->set_ae_level(s, 0); /* 曝光补偿取中性，别让它自己往高曝光推 */
+        }
+    }
     s_preview_active = true;
     return HAL_OK;
 }
@@ -223,6 +249,26 @@ hal_status_t hal_camera_preview_stop(void)
     }
     /* 回 JPEG —— 抓拍必须走 JPEG（压缩位由 pixformat 决定，doc §五 B0 ③）。 */
     cam_set_format(PIXFORMAT_JPEG, FRAMESIZE_HVGA);
+
+    /*
+     * 2026-12-13 摄像头发热修正（二）：退出拍摄页就真正降速。
+     *
+     * 原来这里只切格式就完事 —— 传感器仍在按原来的最高帧率持续输出，
+     * 只是没人取帧而已。把帧率压到最低 + 收死增益上限，传感器出图频率
+     * 降低、模拟电路功耗下降，模组才能真正冷下来。
+     *
+     * 没有做 esp_camera_deinit()：重初始化要 2~3 秒，还可能导致下一次
+     * 进页面时对焦参数丢失，体验代价远大于收益。
+     */
+    sensor_t *s = esp_camera_sensor_get();
+    if (s != NULL) {
+        if (s->set_framerate != NULL) {
+            s->set_framerate(s, 1); /* OV5640：最低帧率档位 */
+        }
+        if (s->set_gainceiling != NULL) {
+            s->set_gainceiling(s, GAINCEILING_2X); /* 待机期把增益也收死 */
+        }
+    }
     s_preview_active = false;
     return HAL_OK;
 }
@@ -310,6 +356,20 @@ hal_status_t hal_camera_init(void)
     }
     cam_load_af_firmware();
     hal_i2c_release();
+
+    /*
+     * 2026-12-13 摄像头发热修正（三）：初始化就把 AGC 上限压住。
+     *
+     * 驱动只要 init 过就会持续取帧（即使没人调 fb_get），所以不能只靠
+     * 预览页里限增益 —— 平时就得是低增益状态。默认 GAINCEILING_16X 在
+     * 暗光下会把模拟增益拉满，模组烫手。
+     */
+    if (s->set_gainceiling != NULL) {
+        s->set_gainceiling(s, GAINCEILING_4X);
+    }
+    if (s->set_ae_level != NULL) {
+        s->set_ae_level(s, 0);
+    }
 
     s_initialized = true;
     Serial.printf("[%s] OV5640 AF ready, sensor addr=0x%02X, xclk=%dHz\n", TAG, s_sensor_addr,
@@ -415,4 +475,31 @@ void hal_camera_release_jpeg(uint8_t *jpg)
     if (jpg != NULL) {
         heap_caps_free(jpg);
     }
+}
+
+/**
+ * 关闭摄像头：停 DMA、停 XCLK，让 OV5640 进待机。
+ *
+ * 本板没有引出 PWDN（board_config.h 里没有 CAM_PIN_PWDN），所以做不到
+ * 物理断电；能做的就是 esp_camera_deinit() —— 驱动拆了之后 XCLK 停了，
+ * OV5640 没有时钟就不会继续出图，模拟电路功耗大幅下降。
+ *
+ * 注意：deinit 会释放 fb 缓冲和 sensor 结构体。任何还持有 fb 的调用方
+ * 必须先归还（我们所有路径都是即取即还 / 拷走即还，安全）。
+ */
+hal_status_t hal_camera_deinit(void)
+{
+    if (!s_initialized) {
+        return HAL_OK; /* 本来就没开 */
+    }
+    esp_err_t err = esp_camera_deinit();
+    s_initialized = false;
+    s_preview_active = false;
+    s_sensor_addr = 0;
+    if (err != ESP_OK) {
+        Serial.printf("[%s] esp_camera_deinit failed: %s\n", TAG, esp_err_to_name(err));
+        return HAL_ERR_IO;
+    }
+    Serial.printf("[%s] camera off (sensor idle, XCLK stopped)\n", TAG);
+    return HAL_OK;
 }

@@ -133,6 +133,18 @@ hal_status_t hal_camera_preview_stop(void);
 hal_status_t hal_camera_preview_grab(uint8_t *dst, uint32_t dst_len);
 /** 预览字节序开关：true = 逐像素交换两个字节（真机花屏/颜色反相时打开）。 */
 void hal_camera_preview_set_swap(bool enable);
+/**
+ * 关闭摄像头（2026-12-13 发热修正）。
+ *
+ * 为什么必须有它：esp_camera_init() 一旦调用，驱动就会持续从传感器取帧、
+ * 传感器就一直满速出图 —— **跟有没有人调 fb_get 无关**。这就是“不拍照也烫手”
+ * 的根因。本板没有引出 PWDN 引脚（见 board_config.h），断不了电，
+ * 只能靠 esp_camera_deinit() 停 DMA + 停 XCLK 让传感器进待机。
+ *
+ * 调用时机：离开拍照页、或抓拍完成后确定不再需要预览时。
+ * 下次需要时再 hal_camera_init()（重新初始化约 2~3 秒）。
+ */
+hal_status_t hal_camera_deinit(void);
 
 /* ---------- hal_photo：拍题抓拍请求（UI 核 → 相机任务） ---------- */
 /**

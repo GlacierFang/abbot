@@ -35,6 +35,9 @@ static const char *TAG = "hal_storage";
  */
 static volatile bool g_card_maintenance = false;
 
+/* SDMMC 连续块预留（见 hal_storage_init_and_scaffold 里的说明）。 */
+static void *s_sdmmc_guard = NULL;
+
 /* 前置声明：回收要删 /cache 下的 wav，而音频任务可能正开着它播 -> 先等它播完。 */
 static void hal_storage_wait_audio_idle(void);
 
@@ -223,6 +226,30 @@ hal_status_t hal_storage_init_and_scaffold(void)
                                           (uint32_t)strlen(kDefaultFiles[i].content));
         }
     }
+    /*
+     * 2026-12-13 黑屏复盘（承重保险）：
+     *
+     * 真机故障链是「内部 RAM 被切成碎片 → largest_free_block=0 → FatFs 的
+     * sector buffer 落 PSRAM → SDMMC DMA 不收 PSRAM 地址 → 读盘全灭」。
+     *
+     * 上面已做的两件事（LVGL 改走 PSRAM、砍队列长度）是**从源头止血**。
+     * 这里再加一道「预先占住」：刚挂载完、内存还干净的时候，先拿一块
+     * 连续的内部 RAM 不放 —— 相当于把这一块**锁在堆的顶部**，后续的
+     * 小分配只能在剩下的区域里切，不会再把它切碎。
+     *
+     * 为什么不现在就直接给 FatFs 用：FatFs 的窗口缓冲由驱动层按需 malloc，
+     * 我们拿不到它的申请点。这里的作用是「减少可被切碎的碎片空间 + 如果
+     * 以后需要可以在 free 后立刻给别的模块」，属于低成本保险。
+     *
+     * 失败也不报错 —— 只是没拿到保险，不影响功能。
+     */
+    if (s_sdmmc_guard == NULL) {
+        s_sdmmc_guard = heap_caps_malloc(8 * 1024, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        Serial.printf("[%s] sdmmc guard: %s (internal_largest after=%u)\n", TAG,
+                      s_sdmmc_guard != NULL ? "ok 8KB" : "SKIPPED",
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    }
+
     Serial.printf("[%s] scaffold done, /records usage=%llu\n", TAG,
                   (unsigned long long)dir_usage("/records", 0));
     return HAL_OK;

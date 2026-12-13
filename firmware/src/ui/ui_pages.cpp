@@ -475,6 +475,8 @@ static bool s_preview_has = false;
 static lv_obj_t *s_af_box = NULL;
 static int s_af_poll_tick = 0;
 static bool s_af_timeout_shown = false;
+/* AF 是否已触发过（按需开合改造后，驱动可能要 2~3 秒才就绪）。 */
+static bool s_af_started = false;
 
 #define UI_AF_BOX_W_FOCUSING 180
 #define UI_AF_BOX_H_FOCUSING 130
@@ -1211,8 +1213,8 @@ void ui_pages_camera_enter(void)
     s_preview_has = false;
     s_af_poll_tick = 0;
     s_af_timeout_shown = false;
+    s_af_started = false; /* AF 等相机任务把驱动拉起来后再触发 */
     preview_pool_set_active(true);
-    hal_camera_af_start();
 }
 
 void ui_pages_camera_leave(void)
@@ -1249,6 +1251,20 @@ void ui_pages_camera_tick(void)
 
 void ui_pages_camera_af_tick(void)
 {
+    /*
+     * AF 触发时机（按需开合改造后）：驱动可能要 2~3 秒才就绪，所以不能
+     * 在 ui_pages_camera_enter() 里立刻触发。这里每次 tick 试一下，
+     * 成功了就置位不再重试。
+     */
+    if (!s_af_started) {
+        if (hal_camera_af_start() == HAL_OK) {
+            s_af_started = true;
+            s_af_poll_tick = 0;
+        } else {
+            return; /* 驱动还没好，下次再试 */
+        }
+    }
+
     s_af_poll_tick++;
     if (s_af_poll_tick < 20) {
         if (s_af_poll_tick != 1) {

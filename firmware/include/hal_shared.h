@@ -92,8 +92,22 @@ typedef struct {
 #define Q_UI_COMMAND_LEN 16
 #define Q_PHOTO_REQUEST_LEN 4
 #define Q_AUDIO_PCM_LEN 8
-#define Q_NET_REQUEST_LEN 8
-#define Q_STORAGE_REQ_LEN 8 /* task_storage 单线程串行化 TF 卡访问的投递口 */
+/*
+ * 2026-12-13 内部 RAM 瘦身（真机黑屏复盘，见 lv_conf.h 顶部注释）：
+ *
+ *   net_request_t = 768B，原来 8 条 = 6144B + 队列头
+ *   storage_req_t = 1128B，原来 8 条 = 9024B + 队列头
+ *
+ * 这两个队列是内部 RAM 里最大的两块静态占用（合计 ≈ 15.3KB）。而它们的
+ * 实际并发需求很小：
+ *   - net 队列：同一时刻最多 1 个抓拍上传 + 1 个语音通道，4 条已经翻倍冗余。
+ *   - storage 队列：task_storage 是**单线程串行**消费，积压 8 条毫无意义 ——
+ *     等在第 8 位的请求早就超时了（ui_data 有 gen 代号作废机制）。2 条足够。
+ *
+ * 省下 3072 + 6768 = 9840B 内部 RAM。
+ */
+#define Q_NET_REQUEST_LEN 4
+#define Q_STORAGE_REQ_LEN 2 /* task_storage 单线程串行化 TF 卡访问的投递口 */
 
 /* ---------- 设备接入状态（kind=5，doc/04 §1.2 自动登记） ---------- */
 /**
