@@ -15,6 +15,12 @@ extern "C" {
 /* 刷开机图（背光点亮之前调用）。内部保证不返回前屏幕已有内容。 */
 void ui_boot_screen_show(void);
 
+/* 面板通路自检：整屏纯色轮播（红 → 绿 → 蓝，各 800ms）。
+ * 必须在背光亮起之后调用，否则看不见。
+ * 这块 ST7796S 模组没有 MISO —— 固件读不回面板状态，
+ * 纯色是唯一能一眼分辨「SPI 通了 / 面板没收到命令」的手段。 */
+void ui_display_selftest_colors(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -133,7 +133,22 @@ static AbbotDisplay s_display;
 /* ------------------------------------------------------------------ 接口实现 */
 hal_status_t hal_display_init(void)
 {
-    s_display.init();
+    /* LovyanGFX 的 init() 负责发 ST7796S 的初始化序列（0x3A/0x36/0x11/0x29…）。
+     * 它返回 false（配置非法）或抛异常（panel_error）时，面板会停在默认态 ——
+     * 表现正是「背光亮但屏是白的」。这两种都必须接住并如实上报：
+     * 此前这里忽略返回值、恒返回 HAL_OK，串口里那句 "display ready" 是假的。
+     * 注意这块模组**没有 MISO**，固件读不回面板状态，
+     * 所以 init 成功只代表「命令发出去了」，不代表「面板收到了」——
+     * 面板是否真的收到，靠 ui_display_selftest_colors() 的纯色轮播来判。 */
+    bool panel_ok = false;
+    try {
+        panel_ok = s_display.init();
+    } catch (...) {
+        panel_ok = false;
+    }
+    if (!panel_ok) {
+        return HAL_ERR_IO;
+    }
     s_display.setRotation(0); /* 竖屏；实测排针朝向若反了改 2 */
     s_display.setColorDepth(16);
     s_display.setBrightness(0);

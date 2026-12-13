@@ -597,6 +597,35 @@ jobs:
             exit 1
           fi
 
+      # 产出**可直接烧 0x0 的整包** + 烧录参数表。
+      #
+      # 为什么必须有这一步：以前 CI 只发三个 bin（bootloader / partitions / firmware），
+      # **也不发烧录偏移**，偏移纯靠人记 —— 而本仓 ota_partitions.csv 里 app0 在
+      # 0x20000（多了一个 phy_init@0x10000 占用 0x10000 段），
+      # 按常见的 0x10000 去烧就整体错位 64KB，引导程序在 0x20000 找不到有效 app，
+      # 固件根本没跑起来 —— 真机表现是「插上电就白屏」，看不出任何报错。
+      #
+      # 合并脚本与 esptool merge_bin 的输出**逐字节一致**（已对拍验证），
+      # 但它不依赖 esptool 版本，CI 里能直接跑。
+      - name: 产出整包与烧录参数
+        if: success()
+        working-directory: firmware
+        run: |
+          set -e
+          B=.pio/build/esp32s3
+          python3 tools/merge_bin.py \
+            --out dist/merged-firmware.bin \
+            --bootloader "$B/bootloader.bin" \
+            --partitions-bin "$B/partitions.bin" \
+            --app "$B/firmware.bin" \
+            --partitions-csv ota_partitions.csv \
+            --flash-mode qio --flash-size 16MB --flash-freq 40m \
+            --flash-args dist/flash_args.txt
+          echo "  merged-firmware.bin  $(wc -c < dist/merged-firmware.bin) 字节（整包，烧录地址 0x0）" >> dist/manifest.txt
+          echo "  flash_args.txt  $(wc -c < dist/flash_args.txt) 字节" >> dist/manifest.txt
+          (cd dist && sha256sum merged-firmware.bin flash_args.txt) >> dist/manifest.txt
+          cat dist/flash_args.txt
+
       # 固件产物推到 fw-bin 分支 —— git 通道在受限网络下比 artifact 下载更稳。
       - name: 把固件产物推到分支
         id: push_fwbin

@@ -68,6 +68,15 @@ void setup()
         }
         hal_display_set_backlight(2);
         hal_display_flush();
+
+        /* 面板通路自检：红 → 绿 → 蓝 整屏轮播。
+         * 这块屏没有 MISO，固件读不回面板状态，纯色是唯一一眼判生死的手段：
+         *   依次看到红/绿/蓝 = SPI 通路正常，问题在别处；
+         *   始终白/灰       = 面板没收到任何命令（初始化序列没生效）。
+         * 自检完把开机图刷回来。 */
+        ui_display_selftest_colors();
+        ui_boot_screen_show();
+        hal_display_flush();
     }
 
     /* 3. TF 卡：没插卡不崩溃，切「纯在线阅后即焚模式」（doc/02 §3.5） */

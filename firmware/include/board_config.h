@@ -18,7 +18,11 @@
 #define LCD_PIN_BL     48   /* 背光 PWM */
 #define LCD_WIDTH      320
 #define LCD_HEIGHT     480
-#define LCD_SPI_FREQ_HZ 40000000  /* 40MHz */
+#define LCD_SPI_FREQ_HZ 8000000   /* 8MHz —— ST7796S 串行接口上限约 20MHz。
+                                 * 原先的 40MHz 是 LovyanGFX 示例值，本板从未实测过；
+                                 * 走排线时 40MHz 属于超规格运行，面板可能直接忽略
+                                 * 初始化序列（表现为「背光亮但屏是白的」）。降到 8MHz 是
+                                 * 保守值，320x480 整屏刷一次仍在 100ms 量级。 */
 
 /* ===================== 摄像头 OV5640 (DVP) ===================== */
 #define CAM_PIN_SIOD   4    /* I2C_NUM_0 SDA, 与 MAX17043 共用 */

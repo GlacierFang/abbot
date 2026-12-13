@@ -37,3 +37,25 @@ void ui_boot_screen_show(void)
         hal_display_blit_rgb565(0, y, UI_BOOT_IMAGE_WIDTH, UI_BOOT_BLOCK_LINES, s_block);
     }
 }
+
+/* 面板通路自检 —— 见 ui_boot_screen.h 的说明。
+ * 整屏填单一颜色分块刷出：红 0xF800 / 绿 0x07E0 / 蓝 0x001F。 */
+void ui_display_selftest_colors(void)
+{
+    static const uint16_t kColors[3] = {0xF800, 0x07E0, 0x001F};
+    for (int c = 0; c < 3; c++) {
+        for (int y = 0; y < UI_BOOT_IMAGE_HEIGHT; y += UI_BOOT_BLOCK_LINES) {
+            int rows = UI_BOOT_IMAGE_HEIGHT - y;
+            if (rows > UI_BOOT_BLOCK_LINES) {
+                rows = UI_BOOT_BLOCK_LINES;
+            }
+            for (int r = 0; r < rows; r++) {
+                for (int x = 0; x < UI_BOOT_IMAGE_WIDTH; x++) {
+                    s_block[(size_t)r * UI_BOOT_IMAGE_WIDTH + x] = kColors[c];
+                }
+            }
+            hal_display_blit_rgb565(0, y, UI_BOOT_IMAGE_WIDTH, rows, &s_block[0]);
+        }
+        delay(800);
+    }
+}
