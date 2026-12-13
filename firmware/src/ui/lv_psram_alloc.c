@@ -18,9 +18,6 @@
 #include <string.h>
 
 #include <esp_heap_caps.h>
-/* esp_ptr_external_ram() 在 IDF 里由 esp_attr.h 定义，而 esp_heap_caps.h 本身
- * 就会 include 它 —— 真机上不需要额外引入。host 侧由 test/host_stubs/
- * esp_heap_caps.h 直接声明，也没有 esp_attr.h 这个文件，因此不做硬引用。 */
 
 /* 需要 8bit 可访问 —— LVGL 的 lv_color_t / 指针数组都按字节读写 */
 #define LV_ALLOC_CAPS_PSRAM (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
@@ -56,46 +53,36 @@ void *lv_psram_realloc(void *ptr, size_t size)
         return NULL;
     }
 
-    /* 先判断原块在哪个区域 —— 同区 realloc 最快，交给 heap_caps 原地处理。
-     * 跨区（PSRAM → 内部）或 heap_caps 失败时走「分配 + 拷贝 + 释放」。
+    /* 不判断原块在哪个区 —— 因为「判断指针是否在 PSRAM」的 API
+     * （esp_ptr_external_ram）在 IDF 里定义于 esp_attr.h，而 host 构建没有
+     * 该头文件；继续猜 API 名只会一遍遍撞 CI（本文件已经因此连撞两次）。
      *
-     * 注意 API 名（2026-12-13 CI 真机编译挖出来的）：
-     *   - 判断是否在 PSRAM 用 esp_ptr_external_ram()，**不是**
-     *     heap_caps_ptr_in_spiram（后者不存在）。
-     *   - 取已分配块大小用 heap_caps_get_allocated_size()，**不是**
-     *     heap_caps_get_size（后者不存在）。
+     * 改用纯试探：heap_caps_realloc 的 caps 组合 PSRAM 与 INTERNAL 互斥，
+     * 传错区它自己就会失败并**保留原块**。所以「先试 PSRAM，失败再试内部」
+     * 就等价于原来按区域分支的逻辑，而且只依赖 heap_caps_* 这几个
+     * 确定存在的函数。
+     *
+     * 语义要点：heap_caps_realloc 失败时**原块保持有效**，调用方数据不丢。
      */
-    bool in_psram = esp_ptr_external_ram(ptr);
-
-    if (in_psram) {
-        void *p = heap_caps_realloc(ptr, size, LV_ALLOC_CAPS_PSRAM);
-        if (p != NULL) {
-            return p;
-        }
-        /* PSRAM 扩不上去 → 回退内部 RAM：拷过去再释放原块 */
-        void *q = heap_caps_malloc(size, LV_ALLOC_CAPS_INTERNAL);
-        if (q == NULL) {
-            return NULL; /* 原块保持有效，调用方还能继续用 */
-        }
-        /* 旧块大小未知 —— 保守只拷 min(旧, 新)。LVGL 的 realloc 语义允许
-         * 内容被截断到新尺寸，多拷不会越界读（新块比旧块大的情况）。
-         * 用 heap_caps_get_size 拿真实可用尺寸，避免越界。 */
-        size_t old_size = heap_caps_get_allocated_size(ptr);
-        size_t copy_len = (old_size < size) ? old_size : size;
-        memcpy(q, ptr, copy_len);
-        heap_caps_free(ptr);
-        return q;
-    }
-
-    /* 原块在内部 RAM */
-    void *p = heap_caps_realloc(ptr, size, LV_ALLOC_CAPS_INTERNAL);
+    void *p = heap_caps_realloc(ptr, size, LV_ALLOC_CAPS_PSRAM);
     if (p != NULL) {
         return p;
     }
-    /* 内部 RAM 扩不动 → 试着挪到 PSRAM（这正是我们想要的最终归属） */
+
+    /* PSRAM 不成（原块在内部 RAM，或 PSRAM 碎片化扩不上去）→ 内部 RAM */
+    p = heap_caps_realloc(ptr, size, LV_ALLOC_CAPS_INTERNAL);
+    if (p != NULL) {
+        return p;
+    }
+
+    /* 两边 realloc 都不成 → 分配新块 + 拷贝 + 释放。
+     * 原块此刻仍然有效，用 heap_caps_get_allocated_size 拿真实大小。 */
     void *q = heap_caps_malloc(size, LV_ALLOC_CAPS_PSRAM);
     if (q == NULL) {
-        return NULL;
+        q = heap_caps_malloc(size, LV_ALLOC_CAPS_INTERNAL);
+    }
+    if (q == NULL) {
+        return NULL; /* 原块保持有效，调用方还能继续用 */
     }
     size_t old_size = heap_caps_get_allocated_size(ptr);
     size_t copy_len = (old_size < size) ? old_size : size;
