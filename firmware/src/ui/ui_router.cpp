@@ -1346,6 +1346,13 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
         return;
     }
 
+    /* 空回包不是"解析失败"：开机时网络任务会投递一次空结果，
+     * 旧代码会因此弹「回复没读出来」。没有业务码也没有载荷 = 无事可做，
+     * 直接静默返回（真失败一定带 biz_code，走下面分支照常提示）。 */
+    if (s_last_reply == NULL && s_last_biz == 0) {
+        return;
+    }
+
     if (s_current == PAGE_VOICE) {
         ui_voice_chat_set_status("");
     } else if (s_current == PAGE_CARD_STUDY) {
