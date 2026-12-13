@@ -62,7 +62,7 @@ static uint8_t s_backlight_value = 0; /* 当前 PWM 占空比 0~255 */
 #include <driver/gpio.h>
 #include <esp_err.h>
 
-#define LCD_TX_CHUNK_PX 32                   /* 64 字节/块（无 DMA 时单次传输上限） */
+#define LCD_TX_CHUNK_PX 1024                 /* 2048 字节/块，DMA 批量搬运 */
 /* 上面这个值决定 s_lcd_tx 的大小，也决定单次 spi 传输的字节数。
  *
  * 当前刻意不用 DMA、单次只发 64 字节，是为了隔离一个仍未解释的现象：
@@ -139,7 +139,7 @@ static bool lcd_bus_up(uint32_t hz)
     buscfg.quadhd_io_num = -1;
     buscfg.max_transfer_sz = LCD_TX_CHUNK_PX * 2;
 
-    if (spi_bus_initialize(LCD_SPI_HOST_ID, &buscfg, SPI_DMA_DISABLED) != ESP_OK) {
+    if (spi_bus_initialize(LCD_SPI_HOST_ID, &buscfg, SPI_DMA_CH_AUTO) != ESP_OK) {
         return false;
     }
 
