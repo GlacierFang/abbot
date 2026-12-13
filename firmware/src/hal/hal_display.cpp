@@ -146,13 +146,10 @@ static bool lcd_bus_up(uint32_t hz)
     spi_device_interface_config_t devcfg;
     memset(&devcfg, 0, sizeof(devcfg));
     devcfg.clock_speed_hz = (int)hz;
-    /* SPI 模式 3（CPOL=1, CPHA=1）—— 依据屏厂 STM32 例程 spi.c：
-     *   SPI_CPOL_High  : 时钟空闲时为高电平
-     *   SPI_CPHA_2Edge : 在第二个时钟沿采样
-     * 之前用模式 0（空闲低、第一个沿采样），电平与采样沿都和面板相反。
-     * 短命令偶尔还能被容忍（所以初始化看着正常），
-     * 但几百字节的连续像素流会整段错位，表现就是花屏、纵向条纹。 */
-    devcfg.mode = 3;
+    /* 模式 0（CPOL=0, CPHA=0）：实测正确。曾按屏厂 spi.c 的
+     * CPOL_High + CPHA_2Edge 改成模式 3，真机反而三色阶段直接白屏，
+     * 已回退。真正的 bug 在 DC 电平，不在这里。 */
+    devcfg.mode = 0;
     devcfg.spics_io_num = LCD_PIN_CS;
     devcfg.queue_size = 1;
 
@@ -191,6 +188,11 @@ static void lcd_write_pixels(const uint16_t *px, size_t count)
 {
     const uint8_t *src = (const uint8_t *)px;
     size_t remain = count * sizeof(uint16_t);
+    /* 关键：lcd_set_window() 最后一句是 lcd_cmd(0x2C)，它把 DC 留在低电平。
+     * 而 lcd_tx() 不碰 DC —— 不在这里拉高，所有像素字节都会被面板当成
+     * 命令解析，画面必然花掉。（位翻转通路的 bb_cmd 每条命令后会把 DC
+     * 拉回高，所以它一直是好的，这也解释了为什么只有 SPI 路径出问题。） */
+    digitalWrite(LCD_PIN_DC, HIGH);
     while (remain > 0) {
         size_t n = (remain > sizeof(s_lcd_tx)) ? sizeof(s_lcd_tx) : remain;
         /* 字节交换：屏厂例程的 LCD_WR_DATA 是先发 dat>>8 再发 dat，
@@ -635,13 +637,10 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
     spi_device_interface_config_t devcfg;
     memset(&devcfg, 0, sizeof(devcfg));
     devcfg.clock_speed_hz = (int)hz;
-    /* SPI 模式 3（CPOL=1, CPHA=1）—— 依据屏厂 STM32 例程 spi.c：
-     *   SPI_CPOL_High  : 时钟空闲时为高电平
-     *   SPI_CPHA_2Edge : 在第二个时钟沿采样
-     * 之前用模式 0（空闲低、第一个沿采样），电平与采样沿都和面板相反。
-     * 短命令偶尔还能被容忍（所以初始化看着正常），
-     * 但几百字节的连续像素流会整段错位，表现就是花屏、纵向条纹。 */
-    devcfg.mode = 3;
+    /* 模式 0（CPOL=0, CPHA=0）：实测正确。曾按屏厂 spi.c 的
+     * CPOL_High + CPHA_2Edge 改成模式 3，真机反而三色阶段直接白屏，
+     * 已回退。真正的 bug 在 DC 电平，不在这里。 */
+    devcfg.mode = 0;
     devcfg.spics_io_num = LCD_PIN_CS;
     devcfg.queue_size = 1;
 
@@ -730,6 +729,7 @@ void hal_display_fill_rgb565(uint16_t color)
         s_lcd_tx[i * 2 + 1] = lo;
     }
     lcd_set_window(0, 0, LCD_WIDTH, LCD_HEIGHT);
+    digitalWrite(LCD_PIN_DC, HIGH);   /* 同上：0x2C 之后 DC 停在低电平，必须拉高 */
     size_t remain = (size_t)LCD_WIDTH * (size_t)LCD_HEIGHT;
     while (remain > 0) {
         size_t n = (remain > LCD_TX_CHUNK_PX) ? LCD_TX_CHUNK_PX : remain;
