@@ -69,23 +69,19 @@ void setup()
     if (LCD_SPI_PROBE) {
         /* 一刀切开「LovyanGFX 配置」与「SPI2 在 GPIO45/46 上是否可用」：
          *   红 = 位翻转对照组（已知可用）
-         *   绿 = SPI2 @1MHz 能用
-         *   蓝 = SPI3 @1MHz 能用
-         *   黄 = SPI2 @100kHz 能用（说明只是跑不快）
-         *   青 = SPI2 @500kHz 能用
-         * 哪个颜色出现，就说明那条路径通。 */
+         *   绿 = SPI2 @4MHz 非 DMA（每块 32 字节）能用
+         *   蓝 = SPI2 @4MHz 开 DMA（每块 256 字节）能用
+         * 绿出现蓝不出现 = 就是 DMA 通路的问题（LovyanGFX 默认走 DMA）。 */
         Serial.printf("[%s] SPI PROBE: bitbang RED -> SPI2 GREEN -> SPI3 BLUE\n", TAG);
         hal_display_bitbang_begin();
         hal_display_bitbang_fill_rgb565(0xF800);
         Serial.printf("[%s] control: bitbang RED\n", TAG);
         delay(2500);
-        hal_display_spi_probe(1, 0x07E0, 1000000u);  /* SPI2 @1MHz -> 绿 */
-        delay(3500);
-        hal_display_spi_probe(2, 0x001F, 1000000u);  /* SPI3 @1MHz -> 蓝 */
-        delay(3500);
-        hal_display_spi_probe(1, 0xFFE0, 100000u);   /* SPI2 @100kHz -> 黄 */
-        delay(3500);
-        hal_display_spi_probe(1, 0x07FF, 500000u);   /* SPI2 @500kHz -> 青 */
+        /* 第一刀：不开 DMA，每块 32 字节（避 64 字节上限）-> 绿 */
+        hal_display_spi_probe(1, 0x07E0, 4000000u, false);
+        delay(4000);
+        /* 第二刀：开 DMA，大块传输 -> 蓝。DMA 不通就出不来蓝色 */
+        hal_display_spi_probe(1, 0x001F, 4000000u, true);
         Serial.printf("[%s] SPI PROBE done\n", TAG);
         return;
     }

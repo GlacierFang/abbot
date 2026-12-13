@@ -414,6 +414,9 @@ void hal_display_bitbang_blit_rgb565(int x, int y, int w, int h, const uint16_t 
 
 static spi_device_handle_t s_probe_dev = NULL;
 
+static uint32_t s_probe_err = 0;   /* 事务失败计数，用来暴露 silent failure */
+static uint32_t s_probe_bytes = 0; /* 成功发出的字节数 */
+
 static void probe_tx(const uint8_t *buf, size_t len)
 {
     if (s_probe_dev == NULL || len == 0) {
@@ -423,7 +426,12 @@ static void probe_tx(const uint8_t *buf, size_t len)
     memset(&t, 0, sizeof(t));
     t.length = len * 8;
     t.tx_buffer = buf;
-    (void)spi_device_polling_transmit(s_probe_dev, &t);
+    esp_err_t e = spi_device_polling_transmit(s_probe_dev, &t);
+    if (e != ESP_OK) {
+        s_probe_err++;
+    } else {
+        s_probe_bytes += len;
+    }
 }
 
 static void probe_cmd(uint8_t c)
@@ -479,10 +487,18 @@ static void probe_vendor_init(void)
     probe_cmd(0x29);
 }
 
-static void probe_fill(uint16_t color)
+static void probe_fill(uint16_t color, size_t chunk_px)
 {
-    uint8_t chunk[256]; /* 128 像素 */
-    for (int i = 0; i < 128; i++) {
+    /* 不开 DMA 时 ESP-IDF 单次事务上限是 64 字节（FIFO 大小），
+     * 超出会直接报 "txdata transfer > host maximum" 并且一字节都不发。 */
+    if (chunk_px == 0) {
+        chunk_px = 16;
+    }
+    if (chunk_px > 128) {
+        chunk_px = 128;
+    }
+    uint8_t chunk[256];
+    for (size_t i = 0; i < chunk_px; i++) {
         chunk[i * 2] = (uint8_t)(color >> 8);
         chunk[i * 2 + 1] = (uint8_t)(color & 0xFF);
     }
@@ -492,13 +508,13 @@ static void probe_fill(uint16_t color)
     uint32_t total = (uint32_t)LCD_WIDTH * (uint32_t)LCD_HEIGHT;
     digitalWrite(LCD_PIN_DC, HIGH);
     while (total > 0) {
-        uint32_t n = (total > 128) ? 128 : total;
+        uint32_t n = (total > chunk_px) ? chunk_px : total;
         probe_tx(chunk, (size_t)n * 2);
         total -= n;
     }
 }
 
-bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz)
+bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dma)
 {
     pinMode(LCD_PIN_CS, OUTPUT);
     pinMode(LCD_PIN_DC, OUTPUT);
@@ -514,17 +530,17 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz)
     buscfg.sclk_io_num = LCD_PIN_SCLK;
     buscfg.quadwp_io_num = -1;
     buscfg.quadhd_io_num = -1;
-    buscfg.max_transfer_sz = 512;
+    buscfg.max_transfer_sz = 8192;
 
     if (s_probe_dev != NULL) {
         spi_bus_remove_device(s_probe_dev);   /* 同一 host 复测时先摘掉旧设备 */
         s_probe_dev = NULL;
     }
 
-    esp_err_t e1 = spi_bus_initialize((spi_host_device_t)host_id, &buscfg, SPI_DMA_DISABLED);
-    Serial.printf("[spi-probe] host=%d hz=%u mosi=%d sclk=%d cs=%d dc=%d bus_init=%d(%s)\n",
-                  host_id, hz, (int)LCD_PIN_MOSI, (int)LCD_PIN_SCLK, (int)LCD_PIN_CS,
-                  (int)LCD_PIN_DC, (int)e1, esp_err_to_name(e1));
+    esp_err_t e1 = spi_bus_initialize((spi_host_device_t)host_id, &buscfg,
+                                      use_dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);
+    Serial.printf("[spi-probe] host=%d hz=%u dma=%d bus_init=%d(%s)\n",
+                  host_id, hz, (int)use_dma, (int)e1, esp_err_to_name(e1));
     /* ESP_ERR_INVALID_STATE = 这个 host 已经初始化过（复测），可以直接加设备 */
     if (e1 != ESP_OK && e1 != ESP_ERR_INVALID_STATE) {
         return false;
@@ -548,10 +564,18 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz)
     delay(100);
     digitalWrite(LCD_PIN_RST, HIGH);
     delay(200);
+    s_probe_err = 0;
+    s_probe_bytes = 0;
     probe_vendor_init();
-    Serial.printf("[spi-probe] host=%d hz=%u init sent -> filling 0x%04X\n", host_id, hz, color);
-    probe_fill(color);
-    Serial.printf("[spi-probe] host=%d hz=%u fill done\n", host_id, hz);
+    const uint32_t err_after_init = s_probe_err;
+    Serial.printf("[spi-probe] host=%d hz=%u init done err=%u bytes=%u\n",
+                  host_id, hz, (unsigned)err_after_init, (unsigned)s_probe_bytes);
+
+    /* 不开 DMA 时单事务上限 64 字节 -> 每块 32 字节（16 像素）；开 DMA 可以大块走 */
+    const size_t chunk_px = use_dma ? 128 : 16;
+    probe_fill(color, chunk_px);
+    Serial.printf("[spi-probe] host=%d hz=%u dma=%d fill done err=%u bytes=%u\n",
+                  host_id, hz, (int)use_dma, (unsigned)s_probe_err, (unsigned)s_probe_bytes);
     return true;
 }
 hal_status_t hal_display_init(void)
