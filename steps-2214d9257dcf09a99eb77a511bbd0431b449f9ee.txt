@@ -1,0 +1,15 @@
+commit: 2214d9257dcf09a99eb77a511bbd0431b449f9ee
+run:    https://github.com/GlacierFang/abbot/actions/runs/49121433103
+steps:
+{
+  "collect": {
+    "outputs": {},
+    "outcome": "success",
+    "conclusion": "success"
+  },
+  "push_fwbin": {
+    "outputs": {},
+    "outcome": "success",
+    "conclusion": "success"
+  }
+}
