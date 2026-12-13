@@ -186,28 +186,25 @@ static void lcd_set_window(int x, int y, int w, int h)
  * 屏厂要求的高字节先行顺序，见下方 lcd_write_pixels 内的说明。 */
 static void lcd_write_pixels(const uint16_t *px, size_t count)
 {
+    /* 契约（与屏厂例程一致）：调用方提供的像素在内存里已经是"高字节在前"，
+     * 这里原样发出，不做任何交换。
+     *
+     * 满足这个契约的数据源：
+     *   - ui_boot_image[]：生成时已按高字节先行存放
+     *   - LVGL 绘制缓冲：LV_COLOR_16_SWAP=1，内存即高字节先行
+     *   - 自检纯色：在 ui_display_selftest_colors() 里预先交换
+     *
+     * 2026-12-14 的教训：曾经在搬运层统一交换字节，结果开机图（本来已交换）
+     * 被换了第二次、页面反而被换错，各个数据源各自为政。约定只能有一个。
+     */
     const uint8_t *src = (const uint8_t *)px;
     size_t remain = count * sizeof(uint16_t);
-    /* 关键：lcd_set_window() 最后一句是 lcd_cmd(0x2C)，它把 DC 留在低电平。
-     * 而 lcd_tx() 不碰 DC —— 不在这里拉高，所有像素字节都会被面板当成
-     * 命令解析，画面必然花掉。（位翻转通路的 bb_cmd 每条命令后会把 DC
-     * 拉回高，所以它一直是好的，这也解释了为什么只有 SPI 路径出问题。） */
+    /* lcd_set_window() 最后一句 lcd_cmd(0x2C) 会把 DC 留在低电平，
+     * 不在这里拉高，像素数据会被面板当成命令解析。 */
     digitalWrite(LCD_PIN_DC, HIGH);
     while (remain > 0) {
         size_t n = (remain > sizeof(s_lcd_tx)) ? sizeof(s_lcd_tx) : remain;
-        /* 字节交换：屏厂例程的 LCD_WR_DATA 是先发 dat>>8 再发 dat，
-         * 即每个像素高字节先行。而这里的像素源（LVGL 缓冲、开机图数组、
-         * 自检纯色）在内存里都是小端——低字节在前。原样发出去每个像素
-         * 就高低颠倒了：近白背景仍然是近白（白屏），文字与边框则变成
-         * 杂色斑块和纵向条纹。在搬运这一处统一交换，三条来源一起修正。 */
-        size_t i = 0;
-        for (; i + 1 < n; i += 2) {
-            s_lcd_tx[i]     = src[i + 1];
-            s_lcd_tx[i + 1] = src[i];
-        }
-        if (i < n) {
-            s_lcd_tx[i] = src[i];   /* 理论到不了，按像素 2 字节对齐 */
-        }
+        memcpy(s_lcd_tx, src, n);   /* 内部 RAM 中转，DMA 才吃 */
         lcd_tx(s_lcd_tx, n);
         src += n;
         remain -= n;

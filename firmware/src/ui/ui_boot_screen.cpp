@@ -31,17 +31,11 @@ static uint16_t s_block[UI_BOOT_IMAGE_WIDTH * UI_BOOT_BLOCK_LINES];
 
 void ui_boot_screen_show(void)
 {
-    /* ui_boot_image[] 里的值在生成时已经做过字节交换（例：真值 0xEF7D
-     * 存成 0x7DEF），而 hal_display 的搬运层会对"逻辑值"再做一次交换。
-     * 两边约定不一致，直接 memcpy 就会多交换一次、颜色全错。
-     * 所以拷进 s_block 时先换回来，让下游只看到逻辑 RGB565 值。
-     * （2026-12-14 真机：红绿蓝正常但开机图偏色，就是这条引起的。） */
-    const size_t n = (size_t)UI_BOOT_IMAGE_WIDTH * UI_BOOT_BLOCK_LINES;
+    /* ui_boot_image[] 生成时即按"高字节在前"存放，符合搬运层契约，
+     * 与自检纯色、LVGL 缓冲走同一条路，这里原样拷贝即可。 */
     for (int y = 0; y < UI_BOOT_IMAGE_HEIGHT; y += UI_BOOT_BLOCK_LINES) {
-        const uint16_t *src = &ui_boot_image[(size_t)y * UI_BOOT_IMAGE_WIDTH];
-        for (size_t i = 0; i < n; i++) {
-            s_block[i] = (uint16_t)((src[i] >> 8) | (src[i] << 8));
-        }
+        memcpy(s_block, &ui_boot_image[(size_t)y * UI_BOOT_IMAGE_WIDTH],
+               sizeof(uint16_t) * UI_BOOT_IMAGE_WIDTH * UI_BOOT_BLOCK_LINES);
         hal_display_blit_rgb565(0, y, UI_BOOT_IMAGE_WIDTH, UI_BOOT_BLOCK_LINES, s_block);
     }
 }
@@ -52,9 +46,9 @@ void ui_display_selftest_colors(void)
 {
     static const uint16_t kColors[3] = {0xF800, 0x07E0, 0x001F};
     for (int c = 0; c < 3; c++) {
-        /* 字节交换统一由 hal_display 的搬运层完成（见 lcd_write_pixels），
-         * 这里给标准 RGB565 值即可，不要再自己交换一次。 */
-        const uint16_t color = kColors[c];
+        /* 搬运层契约要求"高字节在前"，纯色在这里预交换一次，
+         * 与开机图数组、LVGL 缓冲保持同一种内存约定。 */
+        const uint16_t color = (uint16_t)((kColors[c] >> 8) | (kColors[c] << 8));
         for (int y = 0; y < UI_BOOT_IMAGE_HEIGHT; y += UI_BOOT_BLOCK_LINES) {
             int rows = UI_BOOT_IMAGE_HEIGHT - y;
             if (rows > UI_BOOT_BLOCK_LINES) {
