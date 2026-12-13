@@ -1,3 +1,16 @@
-# flash-args.txt —— 用乐鑫 Flash Download Tool 烧这份固件时照抄
-# 只烧一个文件，地址填 0x0（ChipType: ESP32-S3, SPI Speed: 40MHz）
-0x0 merged-firmware.bin
+# 烧录参数 —— 乐鑫 Flash Download Tool（ESP32-S3）
+
+## 方式 A（推荐）：只烧一个整包
+  文件: merged-firmware.bin
+  烧录地址: 0x0
+  ChipType: ESP32-S3
+  SPI Mode: DIO
+  SPI Speed: 80MHz
+
+## 方式 B：分体包（偏移见下表，**别凭习惯填 0x10000**）
+  0x0      bootloader.bin
+  0x8000   partitions.bin
+  0x020000   firmware.bin      <- app0 实际位置（多了一段 phy_init@0x10000）
+
+## 整包自带的 flash 参数（由构建产物决定，别改）: DIO @ 80MHz / 16MB
+## 工具里 SPI Mode 必须与上面一致: DIO
