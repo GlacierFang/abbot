@@ -59,6 +59,6 @@ void ui_display_selftest_colors(void)
             }
             hal_display_blit_rgb565(0, y, UI_BOOT_IMAGE_WIDTH, rows, &s_block[0]);
         }
-        delay(800);
+        delay(1500);   /* 加长：纯色自检是判断颜色对/几何错的肉眼依据 */
     }
 }

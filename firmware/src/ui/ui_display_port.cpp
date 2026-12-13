@@ -192,6 +192,17 @@ void ui_display_port_init(void)
 
     Serial.printf("[ui] display port ready %dx%d buf=%d lines\n",
                   LCD_WIDTH, LCD_HEIGHT, UI_DRAW_BUF_LINES);
+    /* 关键诊断：LVGL 缓冲的字节序到底是高字节先行还是低字节先行。
+     * 搬运层已经统一做了一次交换；如果这里显示 LVGL 自己已经交换过，
+     * 那就成了二次交换，颜色会再次反过来。 */
+    Serial.printf("[ui] depth=%d swap=%d\n",
+                  (int)LV_COLOR_DEPTH, (int)LV_COLOR_16_SWAP);
+    {
+        lv_color_t probe = lv_color_make(0xEF, 0x7D, 0x00);
+        const uint8_t *b = (const uint8_t *)&probe;
+        Serial.printf("[ui] probe bytes=%02X %02X\n",
+                      (unsigned)b[0], (unsigned)b[1]);
+    }
 }
 
 void ui_display_port_tick(uint32_t elapsed_ms)
