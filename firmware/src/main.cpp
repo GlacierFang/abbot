@@ -48,6 +48,24 @@ void setup()
      */
     bool peripherals_ok = true;
 
+    /* 0. 引脚探针（诊断用，LCD_PIN_PROBE=1 时开）：
+     *    依次把 GPIO48/45/46/47/21 拉高 1.5s、拉低 1.5s，串口报当前探针。
+     *    万用表搭在面板对应针脚上，电压摆动 = 这根线确实接到了这个 GPIO。 */
+    if (LCD_PIN_PROBE) {
+        const uint8_t kProbePins[5] = {LCD_PIN_BL, LCD_PIN_MOSI, LCD_PIN_SCLK, LCD_PIN_DC, LCD_PIN_RST};
+        const char *kProbeNames[5] = {"BL(48)", "MOSI/SDA(45)", "SCLK/SCL(46)", "DC(47)", "RST(21)"};
+        for (int i = 0; i < 5; i++) {
+            pinMode(kProbePins[i], OUTPUT);
+            Serial.printf("[%s] PROBE GPIO%u (%s) -> HIGH 1.5s\n", TAG, kProbePins[i], kProbeNames[i]);
+            digitalWrite(kProbePins[i], HIGH);
+            delay(1500);
+            Serial.printf("[%s] PROBE GPIO%u (%s) -> LOW 1.5s\n", TAG, kProbePins[i], kProbeNames[i]);
+            digitalWrite(kProbePins[i], LOW);
+            delay(1500);
+        }
+        Serial.printf("[%s] PROBE done, entering normal boot\n", TAG);
+    }
+
     /* 1. 共享设施：总线锁 + 队列 + I2C 总线 */
     hal_shared_init();
 
@@ -74,8 +92,10 @@ void setup()
          *   依次看到红/绿/蓝 = SPI 通路正常，问题在别处；
          *   始终白/灰       = 面板没收到任何命令（初始化序列没生效）。
          * 自检完把开机图刷回来。 */
+        Serial.printf("[%s] selftest: red/green/blue, 800ms each\n", TAG);
         ui_display_selftest_colors();
         ui_boot_screen_show();
+        Serial.printf("[%s] boot image drawn\n", TAG);
         hal_display_flush();
     }
 
