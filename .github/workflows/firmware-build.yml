@@ -625,6 +625,24 @@ jobs:
           (cd dist && sha256sum merged-firmware.bin flash_args.txt) >> dist/manifest.txt
           cat dist/flash_args.txt
 
+
+      # 符号表 —— 真机 panic 回溯里的裸地址（0x4205c0e6 这种）没有它就没法翻译成函数名。
+      # 之前每次栈/内存类故障都要靠猜；有了这张表，addr2line 一条命令就能定位到行。
+      - name: 导出符号表（供真机 panic 回溯反查）
+        if: always()
+        working-directory: firmware
+        run: |
+          set +e
+          ELF=.pio/build/esp32s3/firmware.elf
+          TOOL="$(ls -d "$HOME"/.platformio/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf- 2>/dev/null | head -1)"
+          if [ -f "$ELF" ] && [ -n "$TOOL" ]; then
+            ${TOOL}nm -C -n --defined-only "$ELF" > dist/firmware.symbols.txt 2>/dev/null
+            echo "  firmware.symbols.txt  $(wc -l < dist/firmware.symbols.txt) 行" >> dist/manifest.txt
+            echo "### 符号表已导出（本地反查：addr2line -e firmware.elf <地址>）###"
+          else
+            echo "（没有 ELF 或工具链，跳过符号表）"
+          fi
+
       # 固件产物推到 fw-bin 分支 —— git 通道在受限网络下比 artifact 下载更稳。
       - name: 把固件产物推到分支
         id: push_fwbin
