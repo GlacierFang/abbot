@@ -35,3 +35,5 @@ server/tests/test_solve_card_context.py
 server/tools/ota_release.sh
 server/tools/shanhe_to_pack.py
 tools/ota_release.sh
+# 屏厂参考工程（STM32 例程，54MB / 1282 个文件）——本地查阅用，不入库
+docs/屏幕官方参考/
