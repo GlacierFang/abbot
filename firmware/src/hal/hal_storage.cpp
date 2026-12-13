@@ -23,6 +23,7 @@
 #include "board_config.h"
 #include "hal_interfaces.h"
 #include "hal_shared.h"
+#include <esp_heap_caps.h>
 #include "storage_reclaim.h"
 
 static const char *TAG = "hal_storage";
@@ -301,6 +302,15 @@ hal_status_t hal_storage_read_text(const char *path, char *buf, uint32_t max_len
     }
     File f = hal_storage_open_with_bak(path);
     if (!f) {
+        /* 打开失败时把内部堆余量打出来：FatFs 的窗口缓冲走 malloc，
+         * 内部 RAM 不足时会落到 PSRAM，SDMMC 的 DMA 不接受 PSRAM 地址
+         * → sdmmc_read_blocks failed (257=ESP_ERR_INVALID_ARG)。
+         * 这个数字能直接判定是不是这个原因。 */
+        Serial.printf("[%s] open FAILED %s | internal_free=%u largest=%u psram_free=%u\n",
+                      "hal_storage", path,
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         return HAL_ERR_NOT_FOUND;
     }
     size_t n = f.read((uint8_t *)buf, max_len - 1);

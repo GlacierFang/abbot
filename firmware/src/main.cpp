@@ -14,6 +14,7 @@
  * HAL 接入一律经 doc/02 §六 的 hal_interfaces.h，本文件不直接碰 SPI/LovyanGFX。
  */
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 
 #include "board_config.h"
 #include "hal_interfaces.h"
@@ -39,6 +40,11 @@ void setup()
                   (int)(ESP.getPsramSize() / (1024 * 1024)));
     Serial.printf("[%s] lcd=%dx%d backlight gpio=%d\n", TAG,
                   LCD_WIDTH, LCD_HEIGHT, LCD_PIN_BL);
+    Serial.printf("[%s] heap@boot: internal_free=%u internal_largest=%u psram_free=%u\n",
+                  TAG,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     Serial.printf("[%s] long-press threshold = %dms (HAL only)\n", TAG, LONG_PRESS_MS);
     /* 日志口是哪个 —— 决定屏幕 CS 能不能用 GPIO43：
      * 日志走 UART0 时 GPIO43 就是 TX（CS 与日志抢线 → 面板选不中 → 白屏）；
@@ -108,6 +114,11 @@ void setup()
     }
 
     /* 5. 音频 */
+    Serial.printf("[%s] heap@camera_done: internal_free=%u internal_largest=%u psram_free=%u\n",
+                  TAG,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     if (hal_audio_init() != HAL_OK) {
         Serial.printf("[%s] audio init failed\n", TAG);
         peripherals_ok = false;
