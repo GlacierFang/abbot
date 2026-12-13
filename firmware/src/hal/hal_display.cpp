@@ -180,38 +180,54 @@ static void lcd_write_pixels(const uint16_t *px, size_t count)
 /* 厂商实证初始化序列（中景园 ZJY350S0800TG22 / ST7796S） */
 static void lcd_vendor_init(void)
 {
+    /* 序列与 Bodmer/TFT_eSPI 的 ST7796_Init.h、LovyanGFX ST7796 完全对齐。
+     * 之前这份本地版本缺三处，都会让面板停在异常状态：
+     *   1) 缺 0x01 软复位 —— 只做 RST 引脚硬复位，面板寄存器可能残留；
+     *   2) 0xC5(VCOM) 写成 0x27，参考实现一律 0x18 ——
+     *      VCOM 偏压错了液晶不翻转，表现就是屏幕极暗/全黑，
+     *      而 SPI 通信完全正常，任何总线层探针都看不出问题；
+     *   3) 0x29 紧跟 0xF0=0x69，中间没有 delay(120)。
+     */
     pinMode(LCD_PIN_RST, OUTPUT);
     digitalWrite(LCD_PIN_RST, LOW);
     delay(100);
     digitalWrite(LCD_PIN_RST, HIGH);
     delay(200);
-    lcd_cmd(0x11); delay(120);
-    lcd_cmd(0xF0); lcd_dat8(0xC3);
-    lcd_cmd(0xF0); lcd_dat8(0x96);
-    lcd_cmd(0x36); lcd_dat8(LCD_MADCTL);
-    lcd_cmd(0x3A); lcd_dat8(0x05);
+
+    lcd_cmd(0x01); delay(120);              /* Software reset */
+    lcd_cmd(0x11); delay(120);              /* Sleep out */
+
+    lcd_cmd(0xF0); lcd_dat8(0xC3);          /* CMD2 part I enable */
+    lcd_cmd(0xF0); lcd_dat8(0x96);          /* CMD2 part II enable */
+    lcd_cmd(0x36); lcd_dat8(LCD_MADCTL);    /* MX + BGR = 竖屏 */
+    lcd_cmd(0x3A); lcd_dat8(0x05);          /* 16-bit RGB565 (手册 P93) */
+    lcd_cmd(0xB4); lcd_dat8(0x01);          /* 1-dot inversion */
+    lcd_cmd(0xB6); lcd_dat8(0x80); lcd_dat8(0x02); lcd_dat8(0x3B);  /* DFUNCTR */
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
-        lcd_cmd(0xE8);
+        lcd_cmd(0xE8);                       /* Display Output Ctrl Adjust */
         for (int i = 0; i < 8; i++) { lcd_dat8(d[i]); }
     }
-    lcd_cmd(0xC5); lcd_dat8(0x27);
-    lcd_cmd(0xC2); lcd_dat8(0xA7);
+    lcd_cmd(0xC1); lcd_dat8(0x06);          /* Power control 2 */
+    lcd_cmd(0xC2); lcd_dat8(0xA7);          /* Power control 3 */
+    lcd_cmd(0xC5); lcd_dat8(0x18); delay(120);  /* VCOM = 0.9V，参考实现值 */
     {
-        static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
-                                      0x44, 0x0C, 0x18, 0x16, 0x13, 0x15};
-        lcd_cmd(0xE0);
+        static const uint8_t p[14] = {0xF0, 0x09, 0x0B, 0x06, 0x04, 0x15, 0x2F, 0x54,
+                                      0x42, 0x3C, 0x17, 0x14, 0x18, 0x1B};
+        lcd_cmd(0xE0);                       /* Gamma + */
         for (int i = 0; i < 14; i++) { lcd_dat8(p[i]); }
     }
     {
-        static const uint8_t n[14] = {0xF0, 0x01, 0x05, 0x0A, 0x0B, 0x07, 0x32, 0x44,
-                                      0x44, 0x0C, 0x18, 0x17, 0x13, 0x16};
-        lcd_cmd(0xE1);
+        static const uint8_t n[14] = {0xE0, 0x09, 0x0B, 0x06, 0x04, 0x03, 0x2B, 0x43,
+                                      0x42, 0x3B, 0x16, 0x14, 0x17, 0x1B};
+        lcd_cmd(0xE1);                       /* Gamma - */
         for (int i = 0; i < 14; i++) { lcd_dat8(n[i]); }
     }
-    lcd_cmd(0xF0); lcd_dat8(0x3C);
-    lcd_cmd(0xF0); lcd_dat8(0x69);
-    lcd_cmd(0x29);
+    delay(120);
+    lcd_cmd(0xF0); lcd_dat8(0x3C);          /* CMD2 part I disable */
+    lcd_cmd(0xF0); lcd_dat8(0x69);          /* CMD2 part II disable */
+    delay(120);
+    lcd_cmd(0x29);                          /* Display on */
 }
 
 /* 背光 PWM —— 直接用 ESP-IDF LEDC 原生 API。
@@ -352,7 +368,7 @@ void hal_display_bitbang_begin(void)
         bb_cmd(0xE8);
         for (int i = 0; i < 8; i++) { bb_data8(d[i]); }
     }
-    bb_cmd(0xC5); bb_data8(0x27);
+    bb_cmd(0xC5); bb_data8(0x18);
     bb_cmd(0xC2); bb_data8(0xA7);
     {
         static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
@@ -398,7 +414,7 @@ void hal_display_bitbang_test(void)
         bb_cmd(0xE8);
         for (int i = 0; i < 8; i++) { bb_data8(d[i]); }
     }
-    bb_cmd(0xC5); bb_data8(0x27);
+    bb_cmd(0xC5); bb_data8(0x18);
     bb_cmd(0xC2); bb_data8(0xA7);
     {
         static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
@@ -528,7 +544,7 @@ static void probe_vendor_init(void)
         probe_cmd(0xE8);
         for (int i = 0; i < 8; i++) { probe_dat8(d[i]); }
     }
-    probe_cmd(0xC5); probe_dat8(0x27);
+    probe_cmd(0xC5); probe_dat8(0x18);
     probe_cmd(0xC2); probe_dat8(0xA7);
     {
         static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
