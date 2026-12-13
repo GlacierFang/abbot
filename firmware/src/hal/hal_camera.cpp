@@ -338,7 +338,11 @@ hal_status_t hal_camera_init(void)
     config.grab_mode = CAMERA_GRAB_LATEST;
 
     esp_err_t err = esp_camera_init(&config);
+    /* 失败时一定打出错误码：SCCB 没接（GPIO4/5）时是 ESP_FAIL / ESP_ERR_NOT_FOUND，
+     * 内存不足时是 ESP_ERR_NO_MEM，两者排查方向完全不同。 */
     if (err != ESP_OK) {
+        Serial.printf("[%s] esp_camera_init failed: %s (0x%x)  <- 检查 SCCB(GPIO4/5) 与内存\n",
+                      TAG, esp_err_to_name(err), (unsigned)err);
         Serial.printf("[%s] esp_camera_init failed: %s\n", TAG, esp_err_to_name(err));
         return HAL_ERR_IO;
     }

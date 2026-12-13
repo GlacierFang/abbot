@@ -362,6 +362,9 @@ static void ui_show_page(ui_page_t page)
     }
     lv_obj_t *root = ui_page_root(page);
     if (root == NULL) {
+        /* 页面没建出来（内存不足或构建失败）时会走到这里。
+         * 以前静默返回，表现为「点了没反应」且日志里毫无线索。 */
+        Serial.printf("[ui] page %d root is NULL, switch aborted\n", (int)page);
         return;
     }
     if (page != s_current) {

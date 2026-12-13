@@ -33,6 +33,7 @@
 #include <time.h>
 
 #include <stdlib.h>
+#include <strings.h>
 #include <string.h>
 
 /* configTime 在 core 2.x 里由 esp32-hal-time.h 声明；该头文件不一定在 include 路径上，
@@ -1680,6 +1681,12 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
                        **靠包里有没有 meta.json** —— 每个学科包必定有 meta.json
                        （打包时写入），而 manifest.json 是平铺的文件、没有子目录。
                        这个判据比「名字带不带点」准：包 id 允许带点，manifest.json 才是例外。 */
+                    /* 播种用的 manifest.json 是普通文件；拿它当目录去探
+                     * <name>/meta.json 会让 VFS 打两条 E 日志，纯噪声。
+                     * 包目录不会是 .json 结尾，先按后缀排除。 */
+                    if (n > 5 && strcasecmp(name + n - 5, ".json") == 0) {
+                        continue;
+                    }
                     char meta[96];
                     snprintf(meta, sizeof(meta), "%s/%s/meta.json",
                              UI_DATA_DIR_SUBJECTS, name);
