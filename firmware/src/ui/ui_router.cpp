@@ -1183,6 +1183,23 @@ void ui_router_init(void)
     ui_pages_init(scr);
     s_in_book = false;
     ui_router_boot_decide();
+
+    /*
+     * 2026-12-13 黑屏真因修复：强制整屏重绘一次。
+     *
+     * main.cpp 开机的「红/绿/蓝自检」和开机图都是 ui_boot_screen_show()
+     * 直接调 hal_display_blit_rgb565() 写面板的，**完全绕过 LVGL**。
+     * 而 LVGL 那边以为屏幕还是它自己的默认背景，加上
+     * disp_drv.full_refresh = 0（局部刷新），它只推送「脏区域」。
+     * 结果：面板上残留开机图/黑块，LVGL 认为那片像素没变、不需要重绘 ——
+     * 全仓又没有任何一处 lv_obj_invalidate/lv_refr_now（已 grep 确认）。
+     * 这就是「开机图能画、一交给 LVGL 就黑屏」的原因。
+     *
+     * 这里把当前活动屏标记为整屏无效，下一轮 lv_timer_handler 就会
+     * 全屏重绘一次，把面板内容与 LVGL 内部状态对齐。之后才回到
+     * 正常的局部刷新。
+     */
+    lv_obj_invalidate(lv_scr_act());
 }
 
 void ui_router_tick(void)
