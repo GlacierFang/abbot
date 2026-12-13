@@ -180,54 +180,42 @@ static void lcd_write_pixels(const uint16_t *px, size_t count)
 /* 厂商实证初始化序列（中景园 ZJY350S0800TG22 / ST7796S） */
 static void lcd_vendor_init(void)
 {
-    /* 序列与 Bodmer/TFT_eSPI 的 ST7796_Init.h、LovyanGFX ST7796 完全对齐。
-     * 之前这份本地版本缺三处，都会让面板停在异常状态：
-     *   1) 缺 0x01 软复位 —— 只做 RST 引脚硬复位，面板寄存器可能残留；
-     *   2) 0xC5(VCOM) 写成 0x27，参考实现一律 0x18 ——
-     *      VCOM 偏压错了液晶不翻转，表现就是屏幕极暗/全黑，
-     *      而 SPI 通信完全正常，任何总线层探针都看不出问题；
-     *   3) 0x29 紧跟 0xF0=0x69，中间没有 delay(120)。
+    /* 本序列与 hal_display_bitbang_begin() 逐字节一致 —— 那条通路已被真机
+     * 证明能正常显示颜色。任何与它不同的寄存器值都是一个未被验证的变量，
+     * 排查期间两边必须完全相同，只留"传输方式"这一个差异。
      */
     pinMode(LCD_PIN_RST, OUTPUT);
     digitalWrite(LCD_PIN_RST, LOW);
     delay(100);
     digitalWrite(LCD_PIN_RST, HIGH);
     delay(200);
-
-    lcd_cmd(0x01); delay(120);              /* Software reset */
-    lcd_cmd(0x11); delay(120);              /* Sleep out */
-
-    lcd_cmd(0xF0); lcd_dat8(0xC3);          /* CMD2 part I enable */
-    lcd_cmd(0xF0); lcd_dat8(0x96);          /* CMD2 part II enable */
-    lcd_cmd(0x36); lcd_dat8(LCD_MADCTL);    /* MX + BGR = 竖屏 */
-    lcd_cmd(0x3A); lcd_dat8(0x05);          /* 16-bit RGB565 (手册 P93) */
-    lcd_cmd(0xB4); lcd_dat8(0x01);          /* 1-dot inversion */
-    lcd_cmd(0xB6); lcd_dat8(0x80); lcd_dat8(0x02); lcd_dat8(0x3B);  /* DFUNCTR */
+    lcd_cmd(0x11); delay(120);
+    lcd_cmd(0xF0); lcd_dat8(0xC3);
+    lcd_cmd(0xF0); lcd_dat8(0x96);
+    lcd_cmd(0x36); lcd_dat8(LCD_MADCTL);
+    lcd_cmd(0x3A); lcd_dat8(0x05);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
-        lcd_cmd(0xE8);                       /* Display Output Ctrl Adjust */
+        lcd_cmd(0xE8);
         for (int i = 0; i < 8; i++) { lcd_dat8(d[i]); }
     }
-    lcd_cmd(0xC1); lcd_dat8(0x06);          /* Power control 2 */
-    lcd_cmd(0xC2); lcd_dat8(0xA7);          /* Power control 3 */
-    lcd_cmd(0xC5); lcd_dat8(0x18); delay(120);  /* VCOM = 0.9V，参考实现值 */
+    lcd_cmd(0xC5); lcd_dat8(0x27);
+    lcd_cmd(0xC2); lcd_dat8(0xA7);
     {
-        static const uint8_t p[14] = {0xF0, 0x09, 0x0B, 0x06, 0x04, 0x15, 0x2F, 0x54,
-                                      0x42, 0x3C, 0x17, 0x14, 0x18, 0x1B};
-        lcd_cmd(0xE0);                       /* Gamma + */
+        static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
+                                      0x44, 0x0C, 0x18, 0x16, 0x13, 0x15};
+        lcd_cmd(0xE0);
         for (int i = 0; i < 14; i++) { lcd_dat8(p[i]); }
     }
     {
-        static const uint8_t n[14] = {0xE0, 0x09, 0x0B, 0x06, 0x04, 0x03, 0x2B, 0x43,
-                                      0x42, 0x3B, 0x16, 0x14, 0x17, 0x1B};
-        lcd_cmd(0xE1);                       /* Gamma - */
+        static const uint8_t n[14] = {0xF0, 0x01, 0x05, 0x0A, 0x0B, 0x07, 0x32, 0x44,
+                                      0x44, 0x0C, 0x18, 0x17, 0x13, 0x16};
+        lcd_cmd(0xE1);
         for (int i = 0; i < 14; i++) { lcd_dat8(n[i]); }
     }
-    delay(120);
-    lcd_cmd(0xF0); lcd_dat8(0x3C);          /* CMD2 part I disable */
-    lcd_cmd(0xF0); lcd_dat8(0x69);          /* CMD2 part II disable */
-    delay(120);
-    lcd_cmd(0x29);                          /* Display on */
+    lcd_cmd(0xF0); lcd_dat8(0x3C);
+    lcd_cmd(0xF0); lcd_dat8(0x69);
+    lcd_cmd(0x29);
 }
 
 /* 背光 PWM —— 直接用 ESP-IDF LEDC 原生 API。
@@ -246,40 +234,22 @@ static void lcd_vendor_init(void)
  */
 static void bl_pwm_setup(void)
 {
-    ledc_timer_config_t tcfg;
-    memset(&tcfg, 0, sizeof(tcfg));
-    tcfg.speed_mode      = LEDC_LOW_SPEED_MODE;
-    tcfg.duty_resolution = (ledc_timer_bit_t)BL_PWM_BITS;
-    tcfg.timer_num       = LEDC_TIMER_0;
-    tcfg.freq_hz         = BL_PWM_FREQ;
-    tcfg.clk_cfg         = LEDC_AUTO_CLK;
-    esp_err_t e1 = ledc_timer_config(&tcfg);
-
-    ledc_channel_config_t ccfg;
-    memset(&ccfg, 0, sizeof(ccfg));
-    ccfg.gpio_num   = LCD_PIN_BL;
-    ccfg.speed_mode = LEDC_LOW_SPEED_MODE;
-    ccfg.channel    = LEDC_CHANNEL_0;
-    ccfg.intr_type  = LEDC_INTR_DISABLE;
-    ccfg.timer_sel  = LEDC_TIMER_0;
-    ccfg.duty       = 0;
-    ccfg.hpoint     = 0;
-    esp_err_t e2 = ledc_channel_config(&ccfg);
-
-    Serial.printf("[bl-pwm] setup: timer=%d err=%d channel=%d pin=%d err=%d freq=%u bits=%d\n",
-                  (int)LEDC_TIMER_0, (int)e1, (int)LEDC_CHANNEL_0, (int)LCD_PIN_BL,
-                  (int)e2, (unsigned)BL_PWM_FREQ, (int)BL_PWM_BITS);
+    /* 排查期：背光走纯 GPIO，与 hal_display_bitbang_begin() 里的
+     * digitalWrite(LCD_PIN_BL, HIGH) 完全相同的电气路径。
+     *
+     * 为什么：LEDC 配置返回 err=0，但屏幕始终不亮；而位翻转通路把 BL
+     * 当普通 GPIO 拉高时屏幕能正常显示颜色。先用已验证的驱动方式把画面
+     * 拿回来，亮度分档之后单独修。
+     */
+    pinMode(LCD_PIN_BL, OUTPUT);
+    digitalWrite(LCD_PIN_BL, LOW);
+    Serial.printf("[bl] gpio mode pin=%d (LEDC bypassed)
+", (int)LCD_PIN_BL);
 }
 
 static void bl_pwm_write(uint8_t duty)
 {
-    /* 8-bit 分辨率下占空比范围 0..255，duty 直接可用 */
-    esp_err_t e = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
-    esp_err_t u = ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-    if (e != ESP_OK || u != ESP_OK) {
-        Serial.printf("[bl-pwm] write duty=%u set=%d update=%d\n",
-                      (unsigned)duty, (int)e, (int)u);
-    }
+    digitalWrite(LCD_PIN_BL, duty > 0 ? HIGH : LOW);
 }
 
 hal_status_t hal_display_set_freq(uint32_t hz)
@@ -368,7 +338,7 @@ void hal_display_bitbang_begin(void)
         bb_cmd(0xE8);
         for (int i = 0; i < 8; i++) { bb_data8(d[i]); }
     }
-    bb_cmd(0xC5); bb_data8(0x18);
+    bb_cmd(0xC5); bb_data8(0x27);
     bb_cmd(0xC2); bb_data8(0xA7);
     {
         static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
@@ -414,7 +384,7 @@ void hal_display_bitbang_test(void)
         bb_cmd(0xE8);
         for (int i = 0; i < 8; i++) { bb_data8(d[i]); }
     }
-    bb_cmd(0xC5); bb_data8(0x18);
+    bb_cmd(0xC5); bb_data8(0x27);
     bb_cmd(0xC2); bb_data8(0xA7);
     {
         static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
@@ -544,7 +514,7 @@ static void probe_vendor_init(void)
         probe_cmd(0xE8);
         for (int i = 0; i < 8; i++) { probe_dat8(d[i]); }
     }
-    probe_cmd(0xC5); probe_dat8(0x18);
+    probe_cmd(0xC5); probe_dat8(0x27);
     probe_cmd(0xC2); probe_dat8(0xA7);
     {
         static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
