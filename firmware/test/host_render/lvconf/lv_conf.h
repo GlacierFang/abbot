@@ -35,4 +35,22 @@
 #undef LV_ASSERT_HANDLER
 #define LV_ASSERT_HANDLER lv_host_assert_fail(__FILE__, __LINE__);
 
+/* --- 分配器改回 stdlib：host 没有 PSRAM 这一层硬件 ---
+ *
+ * 固件配置把 LV_MEM_CUSTOM_ALLOC 指向 lv_psram_malloc()（真机上优先落
+ * OPI PSRAM，避免内部 RAM 碎片化）。host 渲染器里没有 esp_heap_caps，
+ * 也���有 "必须给 DMA 留内部 RAM" 这个问题，所以直接用 stdlib。
+ *
+ * 这不影响渲染结果的逐像素一致性：分配器只决定内存从哪来，不参与任何绘制计算。
+ * lv_psram_alloc.c 也**不在** host 源文件清单里（只在真机构建编入）。
+ */
+#undef LV_MEM_CUSTOM_INCLUDE
+#undef LV_MEM_CUSTOM_ALLOC
+#undef LV_MEM_CUSTOM_FREE
+#undef LV_MEM_CUSTOM_REALLOC
+#define LV_MEM_CUSTOM_INCLUDE <stdlib.h>
+#define LV_MEM_CUSTOM_ALLOC   malloc
+#define LV_MEM_CUSTOM_FREE    free
+#define LV_MEM_CUSTOM_REALLOC realloc
+
 #endif /* ABBOT_HOST_LV_CONF_H */

@@ -98,10 +98,14 @@
     #endif
 
 #else       /*LV_MEM_CUSTOM*/
-    #define LV_MEM_CUSTOM_INCLUDE <stdlib.h>   /*Header for the dynamic memory function*/
-    #define LV_MEM_CUSTOM_ALLOC   malloc
-    #define LV_MEM_CUSTOM_FREE    free
-    #define LV_MEM_CUSTOM_REALLOC realloc
+    /* 这里必须留 #ifndef 守卫：文件开头已经为本项目定义了 lv_psram_* 系列。
+     * 不守的话会与上方定义撞车，真机 -Werror 直接报 redefined。 */
+    #ifndef LV_MEM_CUSTOM_INCLUDE
+        #define LV_MEM_CUSTOM_INCLUDE <stdlib.h>   /*Header for the dynamic memory function*/
+        #define LV_MEM_CUSTOM_ALLOC   malloc
+        #define LV_MEM_CUSTOM_FREE    free
+        #define LV_MEM_CUSTOM_REALLOC realloc
+    #endif
 #endif     /*LV_MEM_CUSTOM*/
 
 /*Number of the intermediate memory buffer used during rendering and other internal processing mechanisms.
