@@ -14,16 +14,18 @@
 #define LCD_PIN_SCLK   46   /* SCL  纯高阻输入脚, 无上拉 */
 #define LCD_PIN_CS     44   /* 片选, 低有效 */
 /*
- * CS 的两种接法 —— 用哪个由 LCD_USE_HARDWARE_CS 决定：
- *   1 = 软件控制 CS（引脚 44）；0 = CS 直接接地（硬件常选中，固件 pin_cs 置 -1）。
+ * CS 接法 —— 由 LCD_USE_HARDWARE_CS 决定：
+ *   0 = **CS 直接接地**（硬件常选中，固件 pin_cs 置 -1）—— 当前采用
+ *   1 = 软件控制 CS（引脚 44）—— 已弃用，见下
  *
- * 为什么留这个开关：GOOUUU ESP32-S3-CAM 板载 USB-UART 的 **TX 接在 GPIO44(U0RXD)** 上，
- * 空闲时被外部驱动拉高 —— 与 CS 争用同一根线，CS 可能拉不低，
+ * 为什么弃用 GPIO44：GOOUUU ESP32-S3-CAM 板载 USB-UART 的 **TX 接在 GPIO44(U0RXD)** 上，
+ * 空闲时被外部驱动拉高 —— 与固件驱动的 CS 争用同一根线，CS 可能拉不低，
  * 面板始终不被选中 → 表现为「背光亮但白屏」。
- * ZJY350S0800TG22 是单 SPI 从设备，规格允许 CS 直接接地。
- * **若把 CS 挪到任意 GND，这里改成 0。**
+ * ZJY350S0800TG22 是单 SPI 从设备，规格允许 CS 直接接地；
+ * SPI2 上也只有屏幕这一个从设备（TF 卡走 SD_MMC，不共总线），故可安全常选中。
+ * **硬件配套：屏幕的 CS 那根线接到 GND（与屏幕 GND 同一网络即可，不必新增汇流分支）。**
  */
-#define LCD_USE_HARDWARE_CS 1
+#define LCD_USE_HARDWARE_CS 0
 #define LCD_PIN_DC     47   /* 数据/命令 */
 #define LCD_PIN_RST    21   /* 硬件复位 */
 #define LCD_PIN_BL     48   /* 背光 PWM */
