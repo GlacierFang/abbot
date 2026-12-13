@@ -24,11 +24,31 @@ static lv_color_t *s_buf_b = NULL;
 
 #define UI_DRAW_BUF_LINES 40
 
+/*
+ * 首帧整屏刷新用的全屏缓冲。
+ *
+ * LVGL 8.3 的 lv_disp_drv_register() 里有硬条件：
+ *   if(driver->full_refresh && draw_buf->size < hor_res * ver_res)
+ *       driver->full_refresh = 0;      // 直接被你降级！
+ * 所以 40 行缓冲下 full_refresh=1 根本不会生效（已看 lv_hal_disp.c:203 确认）。
+ *
+ * 真机探针也验证了这一点：
+ *   [ui-flush] #1 total_bbox=(0,0)-(319,39)   ← 永远只刷顶部 40 行
+ *
+ * 所以改用一块整屏缓冲（320*480*2 = 300KB，PSRAM 8MB 放得下），
+ * 首帧用 full_refresh=1 强制画完整屏，之后切回 40 行局部刷新。
+ */
+#define UI_FULL_BUF_PX ((size_t)LCD_WIDTH * (size_t)LCD_HEIGHT)
+
 /* 诊断计数：黑屏排查用。flush 一次都没被调用 = LVGL 没在刷；
  * 调用了但面板不亮 = hal_display 侧问题。 */
 static uint32_t s_flush_count = 0;
 static int32_t s_flush_min_x = 0, s_flush_min_y = 0;
 static int32_t s_flush_max_x = 0, s_flush_max_y = 0;
+
+/* 首帧强制整屏刷新还在进行中（注册时 full_refresh=1）。
+ * 整屏扫完一遍后设为 false，并把驱动切回局部刷新。 */
+static bool s_first_full_refresh_pending = false;
 
 static void ui_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p)
 {
@@ -65,6 +85,26 @@ static void ui_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *c
                       (int)s_flush_min_x, (int)s_flush_min_y,
                       (int)s_flush_max_x, (int)s_flush_max_y);
     }
+
+    /*
+     * 首帧整屏刷完成 —— 切回局部刷新。
+     *
+     * full_refresh=1 时 LVGL 会竖向分块把整屏逐块刷出来，
+     * 最后一块的 area->y2 就是屏幕底部（ver_res-1 = 479）。
+     * 看到它就把 full_refresh 关掉，以后只刷脏区，不浪费 SPI 带宽。
+     */
+    if (s_first_full_refresh_pending && area->y2 >= (s_disp_drv.ver_res - 1)) {
+        s_first_full_refresh_pending = false;
+        /* 注意：lv_disp_drv_register() 会拷贝驱动结构，
+         * 所以必须改 LVGL 实际使用的 driver，而不是局部 s_disp_drv。 */
+        lv_disp_t *d = lv_disp_get_default();
+        if (d != NULL && d->driver != NULL) {
+            d->driver->full_refresh = 0;
+        }
+        s_disp_drv.full_refresh = 0;
+        Serial.printf("[ui-flush] first full refresh done (#%u), switch to partial\n",
+                      (unsigned)s_flush_count);
+    }
 }
 
 void ui_display_port_init(void)
@@ -72,28 +112,55 @@ void ui_display_port_init(void)
     lv_init();
 
     size_t px = (size_t)LCD_WIDTH * UI_DRAW_BUF_LINES;
+    /* 首帧整屏刷新必须要一块整屏缓冲（见 UI_FULL_BUF_PX 注释）：
+     * 只给一块（buf_b = NULL），full_refresh 单缓冲模式。
+     * 用完首帧后这块缓冲仍然可用作普通渲染缓冲，不浪费。 */
+    size_t full_px = UI_FULL_BUF_PX;
     if (psramFound()) {
-        s_buf_a = (lv_color_t *)heap_caps_malloc(px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        s_buf_b = (lv_color_t *)heap_caps_malloc(px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_buf_a = (lv_color_t *)heap_caps_malloc(full_px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
-    if (s_buf_a == NULL || s_buf_b == NULL) {
-        /* PSRAM 不可用时退回内部 SRAM, 宁可慢也不能开不了机 */
-        if (s_buf_a == NULL) {
-            s_buf_a = (lv_color_t *)malloc(px * sizeof(lv_color_t));
-        }
-        if (s_buf_b == NULL) {
-            s_buf_b = (lv_color_t *)malloc(px * sizeof(lv_color_t));
-        }
+    if (s_buf_a == NULL) {
+        /* 没有 PSRAM 就别想整屏刷了 —— 退回 40 行局部刷新，
+         * 至少能开机，黑屏问题留给下一阶段。 */
+        full_px = px;
+        s_buf_a = (lv_color_t *)malloc(px * sizeof(lv_color_t));
+        s_buf_b = (lv_color_t *)malloc(px * sizeof(lv_color_t));
+    }
+    if (s_buf_a == NULL) {
+        Serial.printf("[ui] FATAL: draw buffer alloc failed\n");
+        return;
     }
 
-    lv_disp_draw_buf_init(&s_draw_buf, s_buf_a, s_buf_b, px);
+    lv_disp_draw_buf_init(&s_draw_buf, s_buf_a, s_buf_b, full_px);
+
+    /*
+     * 黑屏修法（真机日志定案）：
+     *
+     * 探针数据说明一切：
+     *   [ui-flush] #1 area=(0,0)-(319,39) total_bbox=(0,0)-(319,39)
+     *   flush 一直在涨，但累计重绘区域永远只有顶部 40 行（= draw buffer 高）。
+     *   480 行的屏，剩下 440 行从来没被写过 —— 所以黑屏。
+     *
+     * 原因：main.cpp 的红/绿/蓝自检和开机图都是
+     * ui_boot_screen_show() 直接写面板的，绕过 LVGL；
+     * 而 full_refresh = 0 时 LVGL 只刷「对象报上来且与实际有差异」的脏区，
+     * 它以为屏幂内容还是自己的默认背景，大片区域永远不算脏。
+     * lv_obj_invalidate(lv_scr_act()) 也救不了 —— 那也只是标脏，
+     * 脏区合并后仍然受 inv_buf 与分块刷新限制（已看 lv_refr.c:235 确认）。
+     *
+     * 唯一无条件整屏刷新的分支是 lv_refr.c:636 的
+     *   if(driver->full_refresh || driver->direct_mode)
+     * 所以：注册时先置 full_refresh = 1，让首帧强制整屏刷一次；
+     * 首帧完成后在 flush 回调里自己切回 0，以后照旧局部刷新（不牺牲性能）。
+     */
+    s_first_full_refresh_pending = true;
 
     lv_disp_drv_init(&s_disp_drv);
     s_disp_drv.hor_res = LCD_WIDTH;
     s_disp_drv.ver_res = LCD_HEIGHT;
     s_disp_drv.flush_cb = ui_flush_cb;
     s_disp_drv.draw_buf = &s_draw_buf;
-    s_disp_drv.full_refresh = 0;
+    s_disp_drv.full_refresh = 1;
     s_disp_drv.direct_mode = 0;
     lv_disp_drv_register(&s_disp_drv);
 
