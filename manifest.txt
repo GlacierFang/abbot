@@ -1,8 +1,8 @@
 ### build 目录内容
 total 50316
 drwxr-xr-x 12 runner runner     4096 Dec 13 16:10 .
-drwxr-xr-x  3 runner runner     4096 Dec 13 16:09 ..
--rw-r--r--  1 runner runner  2090552 Dec 13 16:10 .sconsign311.dblite
+drwxr-xr-x  3 runner runner     4096 Dec 13 16:10 ..
+-rw-r--r--  1 runner runner  2089775 Dec 13 16:10 .sconsign311.dblite
 drwxr-xr-x  3 runner runner     4096 Dec 13 16:10 FrameworkArduino
 -rw-r--r--  1 runner runner    15104 Dec 13 16:10 bootloader.bin
 -rw-r--r--  1 runner runner  3249600 Dec 13 16:10 firmware.bin
