@@ -50,7 +50,7 @@
  * 位翻转能点亮而 LovyanGFX 1MHz 也白屏，说明问题在 SPI 外设这一层；
  * 这个实验切分「LovyanGFX 配置」与「SPI2 在 GPIO45/46 上是否可用」。测完改回 0。
  */
-#define LCD_SPI_PROBE 1
+#define LCD_SPI_PROBE 0
 
 /*
  * SPI 频率阶梯自测：1 = 开机按 1/2/4/8/16MHz 逐档初始化并整屏填色，
@@ -61,7 +61,7 @@
 #define LCD_PIN_BL     48   /* 背光 PWM */
 #define LCD_WIDTH      320
 #define LCD_HEIGHT     480
-#define LCD_SPI_FREQ_HZ 8000000   /* 8MHz —— ST7796S 串行接口上限约 20MHz。
+#define LCD_SPI_FREQ_HZ 10000000   /* 8MHz —— ST7796S 串行接口上限约 20MHz。
                                  * 原先的 40MHz 是 LovyanGFX 示例值，本板从未实测过；
                                  * 走排线时 40MHz 属于超规格运行，面板可能直接忽略
                                  * 初始化序列（表现为「背光亮但屏是白的」）。降到 8MHz 是

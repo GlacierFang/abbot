@@ -33,7 +33,6 @@
  * 必须包含它, 否则定义的符号是 C++ mangled 名, 链接时对不上。 */
 #include "hal_shared.h"
 
-#include <LovyanGFX.hpp>
 
 /* ------------------------------------------------------------------ 背光 PWM */
 #define BL_PWM_CHANNEL 0
@@ -46,174 +45,200 @@ static const uint8_t kBacklightLevels[6] = {0, 50, 110, 180, 255, 255};
 static uint8_t s_backlight_level = 0; /* 当前档位 0~5 */
 static uint8_t s_backlight_value = 0; /* 当前 PWM 占空比 0~255 */
 
-/* ------------------------------------------------------------------ LovyanGFX 配置 */
-class AbbotDisplay : public lgfx::v1::LGFX_Device {
-    lgfx::v1::Bus_SPI bus_;
-    lgfx::v1::Light_PWM bl_;
-    lgfx::v1::Panel_ST7796 panel_;
-
-public:
-    AbbotDisplay(void)
-    {
-        {
-            auto cfg = bus_.config();
-            cfg.spi_host = SPI2_HOST;         /* FSPI */
-            cfg.spi_mode = 0;
-            cfg.freq_write = LCD_SPI_FREQ_HZ; /* 40MHz */
-            cfg.freq_read = 16000000;
-            cfg.spi_3wire = false;
-            cfg.use_lock = true;
-            /* dma_channel 不能写 0 —— 上游语义是「0 = 关闭 DMA 走 SPI」，
-             * 非 0 才是 SPI_DMA_CH_AUTO。留默认（LGFX_ESP32_SPI_DMA_CH）即自动分配。 */
-            cfg.pin_sclk = LCD_PIN_SCLK;
-            cfg.pin_mosi = LCD_PIN_MOSI;
-            cfg.pin_miso = -1;
-            cfg.pin_dc = LCD_PIN_DC;
-            bus_.config(cfg);
-            panel_.setBus(&bus_);
-        }
-        {
-            auto cfg = bl_.config();
-            cfg.pin_bl = LCD_PIN_BL;
-            cfg.invert = false;
-            cfg.freq = BL_PWM_FREQ;
-            cfg.pwm_channel = BL_PWM_CHANNEL;
-            bl_.config(cfg);
-            panel_.setLight(&bl_);   /* 上游是 setLight, 没有 setBacklight */
-        }
-        {
-            auto cfg = panel_.config();
-            /* CS 接地方案: pin_cs=-1 = 硬件常选中（配合 board_config.h 的 LCD_USE_HARDWARE_CS） */
-            cfg.pin_cs = LCD_USE_HARDWARE_CS ? LCD_PIN_CS : -1;
-            cfg.pin_rst = LCD_PIN_RST;
-            cfg.pin_busy = -1;
-            cfg.panel_width = LCD_WIDTH;
-            cfg.panel_height = LCD_HEIGHT;
-            cfg.memory_width = LCD_WIDTH;
-            cfg.memory_height = LCD_HEIGHT;
-            cfg.offset_x = 0;
-            cfg.offset_y = 0;
-            cfg.offset_rotation = 0;
-            cfg.dummy_read_pixel = 8;
-            cfg.dummy_read_bits = 1;
-            /* 这块模组**没有 MISO**（pin_miso=-1），不可读 → 必须 false。 */
-            cfg.readable = false;
-            cfg.dlen_16bit = false;
-            cfg.bus_shared = false;
-            panel_.config(cfg);
-        }
-        setPanel(&panel_);
-    }
-
-    /* 背光淡出到 0（Light-Sleep 前调用），steps 为渐暗步数 */
-    void fadeOutBacklight(uint16_t steps)
-    {
-        if (steps == 0) {
-            steps = 1;
-        }
-        uint8_t from = s_backlight_value;
-        for (uint16_t i = 1; i <= steps; i++) {
-            uint16_t v = (uint16_t)((uint32_t)from * (steps - i) / steps);
-            setBacklightDuty((uint8_t)v);
-            delay(5);
-        }
-        setBacklightDuty(0);
-    }
-
-    void setBacklightDuty(uint8_t duty)
-    {
-        /* duty 是 uint8_t, 上限天然是 255 —— 不要再写 `duty > 255` 之类的检查,
-         * 那会被 gcc 判成恒假 (-Werror=type-limits) 直接编译失败。 */
-        s_backlight_value = duty;
-        /* LGFX_Device::setBrightness(uint8_t) -> panel->setBrightness -> Light_PWM 写占空比 */
-        setBrightness(duty);
-    }
-
-    /* 改 SPI 写时钟并重新初始化（频率阶梯自测用）。
-     * 位翻转测试证明面板/接线/初始化序列都没问题，白屏只出在 SPI2 外设路径上，
-     * 而位翻转只有 ~1MHz —— 所以最可能是时钟太高（10cm 杜邦线在 8MHz 下
-     * 命令字节被 ringing 吃掉，面板停在 sleep-in → 纯白）。
-     * 这里让固件自己扫一遍频率，屏上颜色直接告诉我们能跑多快。 */
-    bool reconfigure(uint32_t freq_hz)
-    {
-        {
-            auto cfg = bus_.config();
-            cfg.freq_write = freq_hz;
-            cfg.freq_read = (freq_hz > 16000000u) ? 16000000u : freq_hz;
-            bus_.config(cfg);
-        }
-        if (!init()) {
-            return false;
-        }
-        setRotation(0);
-        setColorDepth(16);
-        return true;
-    }
-};
-
-static AbbotDisplay s_display;
-
-/* ------------------------------------------------------------------ 接口实现 */
 /* ------------------------------------------------------------------
- * 厂商实证初始化序列 —— 中景园 ZJY350S0800TG22 / ST7796S
+ * 显示传输层（自研，直接用 ESP-IDF spi_master，不依赖 LovyanGFX）
  *
- * 依据：同款屏在 STM32F103 上的 lcd_init.c（该模组的实证可用序列）。
- * 与 LovyanGFX 通用 Panel_ST7796 序列的实质差异：
- *   · 复位时序：厂商 100ms 低 / 200ms 高；通用实现只有 10ms/10ms。
- *     复位没到位时，面板会把后面的命令当噪音 —— 背光亮但一个像素都不出。
- *   · 厂商不发 0xB6 / 0xB1；0xE8(DOCA) 与 0xC5(VMCTR) 取值也不同。
- *   · 厂商把 0x36(MADCTL) / 0x3A(COLMOD) 放在「点亮之前」发。
- * 所以在 LovyanGFX 把总线建好之后，照厂商序列完整重发一遍（它最后一条 0x29 点亮），
- * 厂商的 0x36/0x3A 会覆盖通用序列的取值。
+ * 为什么自研：LovyanGFX 在这套硬件上 init() 返回成功、背光也亮，但屏全白。
+ * 用 esp-idf spi_master 直驱同一组引脚（45/46/43/47/21）实测：
+ *   非 DMA @4MHz  整屏 307268 字节 err=0，747ms，屏上正常出图
+ *   DMA    @10MHz 整屏 307268 字节 err=0，247ms，屏上正常出图
+ * 即引脚/面板/初始化序列/SPI/DMA 全部正常，问题只在 LovyanGFX 那层封装。
+ *
+ * 关键设计：DMA 只能读**内部 RAM**。LVGL 绘制缓冲在 PSRAM、开机图在 Flash，
+ * 都不能直接喂 DMA —— 所以像素一律先 memcpy 进内部 RAM 常驻缓冲再发。
  * ------------------------------------------------------------------ */
-static void vendor_st7796s_init(AbbotDisplay &disp)
-{
-    static const uint8_t kDoca[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
-    static const uint8_t kGammaP[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
-                                       0x44, 0x0C, 0x18, 0x16, 0x13, 0x15};
-    static const uint8_t kGammaN[14] = {0xF0, 0x01, 0x05, 0x0A, 0x0B, 0x07, 0x32, 0x44,
-                                       0x44, 0x0C, 0x18, 0x17, 0x13, 0x16};
+#include <driver/spi_master.h>
+#include <esp_err.h>
 
-    /* 1) 复位（厂商时序：低 100ms → 高 200ms） */
+#define LCD_TX_CHUNK_PX 2048                 /* 4KB/块 */
+#define LCD_SPI_HOST_ID SPI2_HOST
+
+static spi_device_handle_t s_lcd_dev = NULL;
+static uint32_t s_lcd_hz = LCD_SPI_FREQ_HZ;
+/* 内部 RAM 常驻发送缓冲（.bss）：DMA 唯一能读的地方 */
+static uint8_t s_lcd_tx[LCD_TX_CHUNK_PX * 2] __attribute__((aligned(4)));
+
+static void lcd_tx(const uint8_t *buf, size_t len)
+{
+    if (s_lcd_dev == NULL || len == 0) {
+        return;
+    }
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length = len * 8;
+    t.tx_buffer = buf;
+    /* polling_transmit：同步返回，返回即发完，调用方不用等 DMA 完成回调 */
+    (void)spi_device_polling_transmit(s_lcd_dev, &t);
+}
+
+static void lcd_cmd(uint8_t c)
+{
+    digitalWrite(LCD_PIN_DC, LOW);
+    lcd_tx(&c, 1);
+}
+
+static void lcd_dat(const uint8_t *d, size_t n)
+{
+    digitalWrite(LCD_PIN_DC, HIGH);
+    lcd_tx(d, n);
+}
+
+static void lcd_dat8(uint8_t d) { lcd_dat(&d, 1); }
+
+static void lcd_dat16(uint16_t v)
+{
+    uint8_t b[2];
+    b[0] = (uint8_t)(v >> 8);
+    b[1] = (uint8_t)(v & 0xFF);
+    lcd_dat(b, 2);
+}
+
+static bool lcd_bus_up(uint32_t hz)
+{
+    pinMode(LCD_PIN_CS, OUTPUT);
+    pinMode(LCD_PIN_DC, OUTPUT);
+    pinMode(LCD_PIN_RST, OUTPUT);
+    pinMode(LCD_PIN_BL, OUTPUT);
+    digitalWrite(LCD_PIN_CS, HIGH);
+
+    spi_bus_config_t buscfg;
+    memset(&buscfg, 0, sizeof(buscfg));
+    buscfg.mosi_io_num = LCD_PIN_MOSI;
+    buscfg.miso_io_num = -1;
+    buscfg.sclk_io_num = LCD_PIN_SCLK;
+    buscfg.quadwp_io_num = -1;
+    buscfg.quadhd_io_num = -1;
+    buscfg.max_transfer_sz = LCD_TX_CHUNK_PX * 2;
+
+    if (spi_bus_initialize(LCD_SPI_HOST_ID, &buscfg, SPI_DMA_CH_AUTO) != ESP_OK) {
+        return false;
+    }
+
+    spi_device_interface_config_t devcfg;
+    memset(&devcfg, 0, sizeof(devcfg));
+    devcfg.clock_speed_hz = (int)hz;
+    devcfg.mode = 0;
+    devcfg.spics_io_num = LCD_PIN_CS;
+    devcfg.queue_size = 1;
+
+    s_lcd_dev = NULL;
+    if (spi_bus_add_device(LCD_SPI_HOST_ID, &devcfg, &s_lcd_dev) != ESP_OK) {
+        s_lcd_dev = NULL;
+        spi_bus_free(LCD_SPI_HOST_ID);
+        return false;
+    }
+    s_lcd_hz = hz;
+    Serial.printf("[hal_display] spi up: host=%d hz=%u dma=auto mosi=%d sclk=%d cs=%d dc=%d\n",
+                  (int)LCD_SPI_HOST_ID, (unsigned)hz, (int)LCD_PIN_MOSI,
+                  (int)LCD_PIN_SCLK, (int)LCD_PIN_CS, (int)LCD_PIN_DC);
+    return true;
+}
+
+static void lcd_bus_down(void)
+{
+    if (s_lcd_dev != NULL) {
+        spi_bus_remove_device(s_lcd_dev);
+        s_lcd_dev = NULL;
+    }
+    spi_bus_free(LCD_SPI_HOST_ID);
+}
+
+static void lcd_set_window(int x, int y, int w, int h)
+{
+    lcd_cmd(0x2A); lcd_dat16((uint16_t)x); lcd_dat16((uint16_t)(x + w - 1));
+    lcd_cmd(0x2B); lcd_dat16((uint16_t)y); lcd_dat16((uint16_t)(y + h - 1));
+    lcd_cmd(0x2C);
+}
+
+/* 像素搬运：调用方按大端（MSB 先行）存放（LV_COLOR_16_SWAP=1 + 静态图同序），
+ * 这里按内存原样发出，不做任何字节交换。 */
+static void lcd_write_pixels(const uint16_t *px, size_t count)
+{
+    const uint8_t *src = (const uint8_t *)px;
+    size_t remain = count * sizeof(uint16_t);
+    while (remain > 0) {
+        size_t n = (remain > sizeof(s_lcd_tx)) ? sizeof(s_lcd_tx) : remain;
+        memcpy(s_lcd_tx, src, n);   /* 内部 RAM 中转，DMA 才吃 */
+        lcd_tx(s_lcd_tx, n);
+        src += n;
+        remain -= n;
+    }
+}
+
+/* 厂商实证初始化序列（中景园 ZJY350S0800TG22 / ST7796S） */
+static void lcd_vendor_init(void)
+{
     pinMode(LCD_PIN_RST, OUTPUT);
     digitalWrite(LCD_PIN_RST, LOW);
     delay(100);
     digitalWrite(LCD_PIN_RST, HIGH);
     delay(200);
-
-    /* 2) 初始化序列（命令用 writeCommand、参数用 writeData，逐字节与厂商一致） */
-    disp.writeCommand(0x11); /* sleep out */
-    delay(120);
-    disp.writeCommand(0xF0); disp.writeData(0xC3);
-    disp.writeCommand(0xF0); disp.writeData(0x96);
-    disp.writeCommand(0x36); disp.writeData(LCD_MADCTL);
-    disp.writeCommand(0x3A); disp.writeData(0x05); /* 16bit/pixel */
-    disp.writeCommand(0xE8);
-    for (int i = 0; i < 8; i++) {
-        disp.writeData(kDoca[i]);
+    lcd_cmd(0x11); delay(120);
+    lcd_cmd(0xF0); lcd_dat8(0xC3);
+    lcd_cmd(0xF0); lcd_dat8(0x96);
+    lcd_cmd(0x36); lcd_dat8(LCD_MADCTL);
+    lcd_cmd(0x3A); lcd_dat8(0x05);
+    {
+        static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
+        lcd_cmd(0xE8);
+        for (int i = 0; i < 8; i++) { lcd_dat8(d[i]); }
     }
-    disp.writeCommand(0xC5); disp.writeData(0x27);
-    disp.writeCommand(0xC2); disp.writeData(0xA7);
-    disp.writeCommand(0xE0);
-    for (int i = 0; i < 14; i++) {
-        disp.writeData(kGammaP[i]);
+    lcd_cmd(0xC5); lcd_dat8(0x27);
+    lcd_cmd(0xC2); lcd_dat8(0xA7);
+    {
+        static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
+                                      0x44, 0x0C, 0x18, 0x16, 0x13, 0x15};
+        lcd_cmd(0xE0);
+        for (int i = 0; i < 14; i++) { lcd_dat8(p[i]); }
     }
-    disp.writeCommand(0xE1);
-    for (int i = 0; i < 14; i++) {
-        disp.writeData(kGammaN[i]);
+    {
+        static const uint8_t n[14] = {0xF0, 0x01, 0x05, 0x0A, 0x0B, 0x07, 0x32, 0x44,
+                                      0x44, 0x0C, 0x18, 0x17, 0x13, 0x16};
+        lcd_cmd(0xE1);
+        for (int i = 0; i < 14; i++) { lcd_dat8(n[i]); }
     }
-    disp.writeCommand(0xF0); disp.writeData(0x3C);
-    disp.writeCommand(0xF0); disp.writeData(0x69);
-    disp.writeCommand(0x29); /* display on */
+    lcd_cmd(0xF0); lcd_dat8(0x3C);
+    lcd_cmd(0xF0); lcd_dat8(0x69);
+    lcd_cmd(0x29);
 }
 
-/* 改 SPI 写时钟并重新初始化（频率阶梯自测用） */
+/* 背光 LEDC（Arduino core 2.x / 3.x 两套 API 都兼容） */
+static void bl_pwm_setup(void)
+{
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+    ledcAttach(LCD_PIN_BL, BL_PWM_FREQ, BL_PWM_BITS);
+#else
+    ledcSetup(BL_PWM_CHANNEL, BL_PWM_FREQ, BL_PWM_BITS);
+    ledcAttachPin(LCD_PIN_BL, BL_PWM_CHANNEL);
+#endif
+}
+
+static void bl_pwm_write(uint8_t duty)
+{
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+    ledcWrite(LCD_PIN_BL, duty);
+#else
+    ledcWrite(BL_PWM_CHANNEL, duty);
+#endif
+}
+
 hal_status_t hal_display_set_freq(uint32_t hz)
 {
-    if (!s_display.reconfigure(hz)) {
+    lcd_bus_down();
+    if (!lcd_bus_up(hz)) {
         return HAL_ERR_IO;
     }
-    vendor_st7796s_init(s_display);
+    lcd_vendor_init();
     return HAL_OK;
 }
 
@@ -590,74 +615,54 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
 }
 hal_status_t hal_display_init(void)
 {
-    /* LovyanGFX 的 init() 负责发 ST7796S 的初始化序列（0x3A/0x36/0x11/0x29…）。
-     * 它返回 false（配置非法）或抛异常（panel_error）时，面板会停在默认态 ——
-     * 表现正是「背光亮但屏是白的」。这两种都必须接住并如实上报：
-     * 此前这里忽略返回值、恒返回 HAL_OK，串口里那句 "display ready" 是假的。
-     * 注意这块模组**没有 MISO**，固件读不回面板状态，
-     * 所以 init 成功只代表「命令发出去了」，不代表「面板收到了」——
-     * 面板是否真的收到，靠 ui_display_selftest_colors() 的纯色轮播来判。 */
-    bool panel_ok = false;
-    try {
-        panel_ok = s_display.init();
-    } catch (...) {
-        panel_ok = false;
-    }
-    if (!panel_ok) {
-        return HAL_ERR_IO;
-    }
-    s_display.setRotation(0); /* 竖屏；实测排针朝向若反了改 2 */
-    s_display.setColorDepth(16);
-    /* 厂商实证序列最后发：它写的 0x36/0x3A 会覆盖 LovyanGFX 通用序列的取值，
-     * 末尾 0x29 重新点亮。若这样还是白屏，问题就不在初始化序列上了。 */
-    vendor_st7796s_init(s_display);
-    s_display.setBrightness(0);
-
-    /* 背光 LEDC 由 LovyanGFX 的 Light_PWM 自行管理（内部 ledcSetup/ledcAttachPin），
-     * 此处不得重复配置同一通道 —— 重复配置会覆盖 LovyanGFX 的频率/分辨率设置。 */
+    bl_pwm_setup();
+    bl_pwm_write(0);
     s_backlight_level = 0;
     s_backlight_value = 0;
+
+    lcd_bus_down();  /* probe/bitbang 可能初始化过同一 host，先彻底拆掉 */
+    if (!lcd_bus_up(s_lcd_hz)) {
+        Serial.println("[hal_display] spi bus up FAILED");
+        return HAL_ERR_IO;
+    }
+    lcd_vendor_init();
     return HAL_OK;
 }
 
 hal_status_t hal_display_flush(void)
 {
-    /* LovyanGFX 的 DMA 刷新在调用方绘制结束后由 lvgl 的 flush_cb 驱动；
-     * 这里保证缓冲区确实已经送出去（等待 DMA 完成）。 */
-    s_display.waitDisplay();
+    /* 传输用同步 polling，返回即已发完，不需要额外等 DMA */
     return HAL_OK;
 }
 
 /* LVGL 绘制缓冲 -> 屏幕。UI 层不碰 SPI, 像素搬运统一在这里做。 */
 void hal_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
 {
-    if (pixels == NULL || w <= 0 || h <= 0) {
+    if (pixels == NULL || w <= 0 || h <= 0 || s_lcd_dev == NULL) {
         return;
     }
-    /* startWrite/setAddrWindow/writePixels/endWrite 是 LovyanGFX v1 的标准组合:
-     * 先开写事务 -> 设窗口 -> 送像素 -> 等 DMA 收尾。 */
-    s_display.startWrite();
-    s_display.setAddrWindow(x, y, w, h);
-    /* 第三参是 **swap**（LovyanGFX 1.1.16 LGFXBase.hpp:335
-     * `writePixels(const void*, int32_t, bool swap)`），不是 DMA 开关（DMA 走 writePixelsDMA）。
-     *
-     * 这条链路的字节序约定：lv_conf.h 的 LV_COLOR_16_SWAP=1 → LVGL 帧缓冲与
-     * boot_image.c / wifi_bg.c 等静态图都按**大端（MSB 先行）**存放 —— 那正是
-     * ST7796S 要的顺序。若这里再传 swap=true 就是交换两次 = 净效果等于没交换
-     * → 全部偏色。故必须传 false：按内存原样送出，MSB 先行。 */
-    s_display.writePixels((const uint8_t *)pixels, (size_t)w * (size_t)h * sizeof(uint16_t), false);
-    s_display.endWrite();
+    lcd_set_window(x, y, w, h);
+    lcd_write_pixels(pixels, (size_t)w * (size_t)h);
 }
 
 /* 整屏填充（频率阶梯自测用）—— 走与 UI 相同的 blit 通道 */
 void hal_display_fill_rgb565(uint16_t color)
 {
-    static uint16_t s_fill[64];
-    for (int i = 0; i < 64; i++) {
-        s_fill[i] = color;
+    if (s_lcd_dev == NULL) {
+        return;
     }
-    for (int y = 0; y < LCD_HEIGHT; y += 64) {
-        hal_display_blit_rgb565(0, y, LCD_WIDTH, 64, s_fill);
+    const uint8_t hi = (uint8_t)(color >> 8);
+    const uint8_t lo = (uint8_t)(color & 0xFF);
+    for (size_t i = 0; i < LCD_TX_CHUNK_PX; i++) {
+        s_lcd_tx[i * 2] = hi;
+        s_lcd_tx[i * 2 + 1] = lo;
+    }
+    lcd_set_window(0, 0, LCD_WIDTH, LCD_HEIGHT);
+    size_t remain = (size_t)LCD_WIDTH * (size_t)LCD_HEIGHT;
+    while (remain > 0) {
+        size_t n = (remain > LCD_TX_CHUNK_PX) ? LCD_TX_CHUNK_PX : remain;
+        lcd_tx(s_lcd_tx, n * 2);
+        remain -= n;
     }
 }
 
@@ -668,7 +673,7 @@ hal_status_t hal_display_set_backlight(uint8_t level)
     }
     s_backlight_level = level;
     s_backlight_value = kBacklightLevels[level];
-    s_display.setBacklightDuty(s_backlight_value);
+    bl_pwm_write(s_backlight_value);
     return HAL_OK;
 }
 
@@ -682,9 +687,13 @@ hal_status_t hal_display_fade_out_backlight(uint16_t steps)
     if (steps == 0) {
         steps = 1;
     }
-    /* 从当前 PWM 占空比线性淡到 0（每步 5ms）—— 关机时看着屏幕慢慢暗下去。 */
-    s_display.fadeOutBacklight(steps);
-    s_backlight_level = 0;
+    const uint8_t from = s_backlight_value;
+    for (uint16_t i = 1; i <= steps; i++) {
+        bl_pwm_write((uint8_t)((uint32_t)from * (steps - i) / steps));
+        delay(5);
+    }
+    bl_pwm_write(0);
     s_backlight_value = 0;
+    s_backlight_level = 0;
     return HAL_OK;
 }
