@@ -364,9 +364,7 @@ static void ui_show_page(ui_page_t page)
     if (root == NULL) {
         return;
     }
-    if (page != s_current) {
-        Serial.printf("[ui] page %d -> %d\n", (int)s_current, (int)page);
-    }
+    Serial.printf("[ui] book page -> %d\n", (int)page);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     s_overlay_visible[OVERLAY_RECORDING] = false;
     s_overlay_visible[OVERLAY_TOAST] = false;
