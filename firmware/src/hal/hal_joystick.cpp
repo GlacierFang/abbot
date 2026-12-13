@@ -150,8 +150,19 @@ hal_status_t hal_joystick_poll(void)
     const uint32_t now = millis();
 
     /* ---------- 方向轴 ---------- */
-    const int dx = analogRead(JOY_PIN_VRX) - s_center_x;
-    const int dy = s_center_y - analogRead(JOY_PIN_VRY); /* 上推为正 */
+    int dx = analogRead(JOY_PIN_VRX) - s_center_x;
+    int dy = s_center_y - analogRead(JOY_PIN_VRY); /* 上推为正 */
+    /* 轴映射：本机装配是"排针朝上"，摇杆模块的 X/Y 相对外壳转了 90°，
+     * 真机实测（2026-12-14）：按下 上→判成右、右→判成上、下→判成左、左→判成下。
+     * 四组现象正好等价于把两轴对调：dx=dy, dy=dx。
+     * 换装配方向时把 JOY_AXIS_SWAP 置 0 即可回到按引脚直读。 */
+#if JOY_AXIS_SWAP
+    {
+        const int t = dx;
+        dx = dy;
+        dy = t;
+    }
+#endif
     const int dir = joy_pick_dir(dx, dy);
 
     if (dir != s_dir) {
