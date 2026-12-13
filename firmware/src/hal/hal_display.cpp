@@ -128,6 +128,27 @@ public:
         /* LGFX_Device::setBrightness(uint8_t) -> panel->setBrightness -> Light_PWM 写占空比 */
         setBrightness(duty);
     }
+
+    /* 改 SPI 写时钟并重新初始化（频率阶梯自测用）。
+     * 位翻转测试证明面板/接线/初始化序列都没问题，白屏只出在 SPI2 外设路径上，
+     * 而位翻转只有 ~1MHz —— 所以最可能是时钟太高（10cm 杜邦线在 8MHz 下
+     * 命令字节被 ringing 吃掉，面板停在 sleep-in → 纯白）。
+     * 这里让固件自己扫一遍频率，屏上颜色直接告诉我们能跑多快。 */
+    bool reconfigure(uint32_t freq_hz)
+    {
+        {
+            auto cfg = bus_.config();
+            cfg.freq_write = freq_hz;
+            cfg.freq_read = (freq_hz > 16000000u) ? 16000000u : freq_hz;
+            bus_.config(cfg);
+        }
+        if (!init()) {
+            return false;
+        }
+        setRotation(0);
+        setColorDepth(16);
+        return true;
+    }
 };
 
 static AbbotDisplay s_display;
@@ -184,6 +205,16 @@ static void vendor_st7796s_init(AbbotDisplay &disp)
     disp.writeCommand(0xF0); disp.writeData(0x3C);
     disp.writeCommand(0xF0); disp.writeData(0x69);
     disp.writeCommand(0x29); /* display on */
+}
+
+/* 改 SPI 写时钟并重新初始化（频率阶梯自测用） */
+hal_status_t hal_display_set_freq(uint32_t hz)
+{
+    if (!s_display.reconfigure(hz)) {
+        return HAL_ERR_IO;
+    }
+    vendor_st7796s_init(s_display);
+    return HAL_OK;
 }
 
 /* ------------------------------------------------------------------
@@ -350,6 +381,18 @@ void hal_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
      * → 全部偏色。故必须传 false：按内存原样送出，MSB 先行。 */
     s_display.writePixels((const uint8_t *)pixels, (size_t)w * (size_t)h * sizeof(uint16_t), false);
     s_display.endWrite();
+}
+
+/* 整屏填充（频率阶梯自测用）—— 走与 UI 相同的 blit 通道 */
+void hal_display_fill_rgb565(uint16_t color)
+{
+    static uint16_t s_fill[64];
+    for (int i = 0; i < 64; i++) {
+        s_fill[i] = color;
+    }
+    for (int y = 0; y < LCD_HEIGHT; y += 64) {
+        hal_display_blit_rgb565(0, y, LCD_WIDTH, 64, s_fill);
+    }
 }
 
 hal_status_t hal_display_set_backlight(uint8_t level)

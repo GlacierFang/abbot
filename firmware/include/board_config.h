@@ -42,7 +42,14 @@
  *   仍白屏 → 问题在接线或面板本身（与固件 SPI 配置无关）
  * 定位完改回 0。
  */
-#define LCD_BITBANG_TEST 1
+#define LCD_BITBANG_TEST 0
+
+/*
+ * SPI 频率阶梯自测：1 = 开机按 1/2/4/8/16MHz 逐档初始化并整屏填色，
+ * 屏上最后停住的颜色就代表能正常工作的最高频率（位翻转已证明面板与接线都没问题，
+ * 白屏只出在 SPI2 外设路径，最可能是时钟太高）。测完改回 0。
+ */
+#define LCD_FREQ_LADDER 1
 #define LCD_PIN_BL     48   /* 背光 PWM */
 #define LCD_WIDTH      320
 #define LCD_HEIGHT     480

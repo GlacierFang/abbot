@@ -73,6 +73,27 @@ void setup()
         Serial.printf("[%s] BITBANG test finished, 请把屏上看到的颜色告诉我\n", TAG);
         return;  /* 纯屏幕诊断：不跑后续流程，面板保持在位翻转状态 */
     }
+    if (LCD_FREQ_LADDER) {
+        /* 频率阶梯：位翻转已证明面板/接线/初始化序列都没问题，白屏只出在 SPI2 外设路径。
+         * 位翻转只有 ~1MHz，所以最可能是时钟太高（10cm 杜邦线在 8MHz 下命令字节
+         * 被 ringing 吃掉 → 面板停在 sleep-in → 纯白）。
+         * 这里逐档降频初始化并整屏填色：**屏上最后停住的颜色 = 能正常工作的最高频率**。 */
+        static const uint32_t kFreqs[5] = {1000000u, 2000000u, 4000000u, 8000000u, 16000000u};
+        static const uint16_t kColors[5] = {0xF800u, 0x07E0u, 0x001Fu, 0xF81Fu, 0x07FFu};
+        static const char *kColorNames[5] = {"红(1MHz)", "绿(2MHz)", "蓝(4MHz)",
+                                          "品红(8MHz)", "青(16MHz)"};
+        for (int i = 0; i < 5; i++) {
+            if (hal_display_set_freq(kFreqs[i]) != HAL_OK) {
+                Serial.printf("[%s] freq=%uMHz init FAILED\n", TAG, kFreqs[i] / 1000000u);
+                continue;
+            }
+            hal_display_fill_rgb565(kColors[i]);
+            Serial.printf("[%s] freq=%uMHz -> 填充 %s\n", TAG, kFreqs[i] / 1000000u, kColorNames[i]);
+            delay(3000);
+        }
+        Serial.printf("[%s] FREQ LADDER done，最后停住的颜色就是能用的最高频率\n", TAG);
+        return;  /* 纯屏幕诊断 */
+    }
     if (hal_display_init() != HAL_OK) {
         Serial.printf("[%s] display init failed\n", TAG);
         peripherals_ok = false;
