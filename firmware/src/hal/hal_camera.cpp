@@ -262,9 +262,10 @@ hal_status_t hal_camera_preview_stop(void)
      */
     sensor_t *s = esp_camera_sensor_get();
     if (s != NULL) {
-        if (s->set_framerate != NULL) {
-            s->set_framerate(s, 1); /* OV5640：最低帧率档位 */
-        }
+        /* 注意：sensor_t **没有** set_framerate 成员（2026-12-13 CI 真机编译
+         * 报错：'sensor_t' has no member named 'set_framerate'）。
+         * OV5640 的帧率调节不在 sensor_t 接口里，只能靠降增益 + 不再取帧
+         * 来降功耗。退出预览后由 task_camera 的延时 deinit 真正关掉驱动。 */
         if (s->set_gainceiling != NULL) {
             s->set_gainceiling(s, GAINCEILING_2X); /* 待机期把增益也收死 */
         }
