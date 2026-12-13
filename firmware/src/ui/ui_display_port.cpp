@@ -24,6 +24,12 @@ static lv_color_t *s_buf_b = NULL;
 
 #define UI_DRAW_BUF_LINES 40
 
+/* 诊断计数：黑屏排查用。flush 一次都没被调用 = LVGL 没在刷；
+ * 调用了但面板不亮 = hal_display 侧问题。 */
+static uint32_t s_flush_count = 0;
+static int32_t s_flush_min_x = 0, s_flush_min_y = 0;
+static int32_t s_flush_max_x = 0, s_flush_max_y = 0;
+
 static void ui_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p)
 {
     int32_t w = area->x2 - area->x1 + 1;
@@ -33,10 +39,32 @@ static void ui_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *c
         return;
     }
 
+    if (s_flush_count == 0) {
+        s_flush_min_x = area->x1;
+        s_flush_min_y = area->y1;
+        s_flush_max_x = area->x2;
+        s_flush_max_y = area->y2;
+    } else {
+        if (area->x1 < s_flush_min_x) s_flush_min_x = area->x1;
+        if (area->y1 < s_flush_min_y) s_flush_min_y = area->y1;
+        if (area->x2 > s_flush_max_x) s_flush_max_x = area->x2;
+        if (area->y2 > s_flush_max_y) s_flush_max_y = area->y2;
+    }
+    s_flush_count++;
+
     /* 像素搬运交给屏幕 HAL, UI 层不碰 SPI */
     hal_display_blit_rgb565(area->x1, area->y1, w, h, (const uint16_t *)color_p);
 
     lv_disp_flush_ready(drv);
+
+    /* 第 1 次和第 50 次 flush 各打一行，足够判断有没有真的在刷 */
+    if (s_flush_count == 1 || s_flush_count == 50) {
+        Serial.printf("[ui-flush] #%u area=(%d,%d)-(%d,%d) total_bbox=(%d,%d)-(%d,%d)\n",
+                      (unsigned)s_flush_count,
+                      (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
+                      (int)s_flush_min_x, (int)s_flush_min_y,
+                      (int)s_flush_max_x, (int)s_flush_max_y);
+    }
 }
 
 void ui_display_port_init(void)
@@ -76,4 +104,9 @@ void ui_display_port_init(void)
 void ui_display_port_tick(uint32_t elapsed_ms)
 {
     lv_tick_inc(elapsed_ms);
+}
+
+uint32_t ui_display_port_flush_count(void)
+{
+    return s_flush_count;
 }

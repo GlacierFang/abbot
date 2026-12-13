@@ -17,6 +17,10 @@ void ui_display_port_init(void);
 /* 推进 LVGL 时钟 (毫秒)。 */
 void ui_display_port_tick(uint32_t elapsed_ms);
 
+/* 黑屏诊断：至今被 LVGL 调用的 flush 次数。
+ * 一直为 0 就说明 LVGL 没往屏幕推过像素。 */
+uint32_t ui_display_port_flush_count(void);
+
 #ifdef __cplusplus
 }
 #endif
