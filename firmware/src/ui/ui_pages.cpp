@@ -493,6 +493,7 @@ static lv_obj_t *s_home_sched_title = NULL;
 static lv_obj_t *s_home_sched_body = NULL;
 static int s_home_sel = 0;
 static lv_obj_t *s_city_value_label = NULL;
+static lv_obj_t *s_sleep_value_label = NULL;
 static lv_obj_t *s_storage_value_label = NULL;  /* 设置页「存储卡」那一格的值标签 */
 static lv_obj_t *s_battery_value_label = NULL;
 static int s_battery_pct = -1;
@@ -1485,6 +1486,8 @@ static void ui_build_settings(lv_obj_t *content)
     s_city_value_label = val;
     ui_pages_grid_add(PAGE_SETTINGS, "存储卡", &val);
     s_storage_value_label = val;
+    ui_pages_grid_add(PAGE_SETTINGS, "休眠时间", &val);
+    s_sleep_value_label = val;
     ui_pages_grid_add(PAGE_SETTINGS, "关机", NULL);
 
     ui_levels_load();
@@ -2906,6 +2909,22 @@ static void ui_settings_shutdown_set_text(const char *text)
 void ui_pages_settings_shutdown_armed(bool armed)
 {
     ui_settings_shutdown_set_text(armed ? "关机（长按确认）" : "关机");
+}
+
+
+/* 设置页「休眠时间」显示：0 显示「关闭」，其余显示「N 分钟」 */
+void ui_pages_settings_sleep_text(int minutes)
+{
+    if (s_sleep_value_label == NULL) {
+        return;
+    }
+    char buf[24];
+    if (minutes <= 0) {
+        lv_label_set_text(s_sleep_value_label, "关闭");
+    } else {
+        snprintf(buf, sizeof(buf), "%d 分钟", minutes);
+        lv_label_set_text(s_sleep_value_label, buf);
+    }
 }
 
 void ui_pages_settings_shutdown_status(const char *text)

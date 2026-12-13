@@ -35,7 +35,10 @@ static const char *TAG = "hal_power";
 
 /* 无操作降功耗阈值 */
 #define IDLE_TO_DIM_MS   60000
-#define IDLE_TO_SLEEP_MS 180000
+/* 休眠时长改为可配置（设置页「休眠时间」），默认 10 分钟。
+ * 0 = 不休眠。真机反馈 3 分钟太短，用户看一屏就睡了。 */
+static int s_sleep_minutes = 10;
+#define IDLE_TO_SLEEP_MS ((uint32_t)s_sleep_minutes * 60000u)
 
 /* 浅休眠唤醒：GPIO 0 下压（低有效） */
 #define WAKE_GPIO JOY_PIN_SW
@@ -94,6 +97,18 @@ hal_status_t hal_power_read_battery(float *out_volts, uint8_t *out_soc)
 }
 
 /* ---------- 低功耗 ---------- */
+
+void hal_power_set_sleep_minutes(int minutes)
+{
+    if (minutes < 0) minutes = 0;
+    if (minutes > 120) minutes = 120;
+    s_sleep_minutes = minutes;
+}
+
+int hal_power_get_sleep_minutes(void)
+{
+    return s_sleep_minutes;
+}
 
 hal_status_t hal_power_enter_light_sleep(void)
 {
@@ -212,7 +227,16 @@ void hal_power_tick_idle(void)
         return;
     }
     uint32_t idle = millis() - s_last_activity_ms;
-    if (idle < IDLE_TO_DIM_MS) {
+    /* 0 = 不休眠也不降暗（设置页可选「关闭」）。 */
+    if (s_sleep_minutes <= 0) {
+        return;
+    }
+    /* 降暗阈值跟随休眠时长：短于 2 分钟时按一半算，避免刚点亮就变暗。 */
+    uint32_t dim_ms = IDLE_TO_DIM_MS;
+    if (IDLE_TO_SLEEP_MS < 2u * IDLE_TO_DIM_MS) {
+        dim_ms = IDLE_TO_SLEEP_MS / 2u;
+    }
+    if (idle < dim_ms) {
         return;
     }
     if (idle < IDLE_TO_SLEEP_MS) {

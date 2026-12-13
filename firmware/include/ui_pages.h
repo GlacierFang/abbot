@@ -415,6 +415,7 @@ void ui_pages_set_pair_state(int state);
 void ui_pages_settings_shutdown_armed(bool armed);
 /** 设置页「关机」项的状态文案（如「正在关机…」）。 */
 void ui_pages_settings_shutdown_status(const char *text);
+void ui_pages_settings_sleep_text(int minutes);
 /** 关机前把会话状态落盘（阅读进度 + 当日阅读时长，doc/07 §2.3 / §2.4）。 */
 void ui_pages_save_session_state(void);
 

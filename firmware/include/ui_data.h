@@ -278,6 +278,13 @@ int ui_data_focus_minutes_get(int *out_minutes);
 /** 把专注时长写回 `/config/settings.json`（原子写，doc/04 §2.3）。 */
 int ui_data_focus_minutes_set(int minutes);
 
+/* 休眠时长：0 = 不休眠；默认 10 分钟 */
+#define UI_DATA_SLEEP_MIN 0
+#define UI_DATA_SLEEP_MAX 120
+#define UI_DATA_SLEEP_DEFAULT 10
+int ui_data_sleep_minutes_get(int *out_minutes);
+int ui_data_sleep_minutes_set(int minutes);
+
 /* ===================== 番茄钟时长预设（F8-1） ===================== */
 /** 预设档位个数（15 / 25 / 45 分钟）。 */
 #define UI_DATA_FOCUS_PRESET_COUNT 3

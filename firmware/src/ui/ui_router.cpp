@@ -372,6 +372,9 @@ static void ui_show_page(ui_page_t page)
     s_overlay_visible[OVERLAY_TOAST] = false;
     ui_overlay_sync_visibility();
     s_current = page;
+    if (page == PAGE_SETTINGS) {
+        ui_pages_settings_sleep_text(hal_power_get_sleep_minutes());
+    }
 }
 
 void ui_router_go(ui_page_t page)
@@ -567,13 +570,30 @@ static void ui_page_action(ui_page_t page)
             ui_pages_storage_enter();
             ui_router_go(PAGE_STORAGE);
             break;
-        case 6:
+        case 7:
             if (ui_shutdown_armed()) {
                 ui_shutdown_cancel();
             } else {
                 ui_shutdown_request();
             }
             break;
+        case 6: {
+            /* 休眠时长：1/3/5/10/30/60 分钟 → 关闭，循环。 */
+            static const int kChoices[] = {1, 3, 5, 10, 30, 60, 0};
+            const int nch = (int)(sizeof(kChoices) / sizeof(kChoices[0]));
+            int cur = hal_power_get_sleep_minutes();
+            int next = kChoices[0];
+            for (int i = 0; i < nch; i++) {
+                if (kChoices[i] == cur) {
+                    next = kChoices[(i + 1) % nch];
+                    break;
+                }
+            }
+            hal_power_set_sleep_minutes(next);
+            ui_data_sleep_minutes_set(next);
+            ui_pages_settings_sleep_text(next);
+            break;
+        }
         default: ui_toast("该功能尚未开放"); break;
         }
         break;
@@ -1188,6 +1208,13 @@ void ui_router_boot_decide(void)
 
 void ui_router_init(void)
 {
+    /* 休眠时长：从 profile.json 载入并应用到电源管理（默认 10 分钟） */
+    {
+        int sm = UI_DATA_SLEEP_DEFAULT;
+        if (ui_data_sleep_minutes_get(&sm) == UI_DATA_OK) {
+            hal_power_set_sleep_minutes(sm);
+        }
+    }
     lv_obj_t *scr = lv_scr_act();
     ui_pages_init(scr);
     s_in_book = false;

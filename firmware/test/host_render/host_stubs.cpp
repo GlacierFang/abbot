@@ -138,6 +138,9 @@ hal_status_t hal_power_read_battery(float *out_volts, uint8_t *out_soc)
 }
 hal_status_t hal_power_enter_light_sleep(void) { return HAL_OK; }
 hal_status_t hal_power_enter_deep_sleep(void) { return HAL_OK; }
+static int s_host_sleep_minutes = 10;
+void hal_power_set_sleep_minutes(int minutes) { s_host_sleep_minutes = minutes; }
+int hal_power_get_sleep_minutes(void) { return s_host_sleep_minutes; }
 hal_status_t hal_recover_after_sleep(void) { return HAL_OK; }
 hal_status_t hal_display_fade_out_backlight(uint16_t steps) { (void)steps; return HAL_OK; }
 

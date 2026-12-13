@@ -1542,6 +1542,25 @@ int ui_data_parse_focus_minutes(const char *json, size_t len, int fallback)
     return minutes;
 }
 
+
+/* ---- sleep_minutes：休眠时长（分钟，0 = 不休眠） ----
+ * 与 focus_minutes / city 同住 settings.json。三个写入者都必须保留彼此的字段，
+ * 否则改一处会把另一处冲回默认（历史上专注时长就被城市写入冲掉过一次）。
+ */
+static int ui_data_parse_sleep_minutes(const char *json, size_t len, int fallback)
+{
+    size_t vlen = 0;
+    const char *v = ui_json_find_value(json, 0, len, "sleep_minutes", &vlen);
+    if (v == NULL || vlen == 0) {
+        return fallback;
+    }
+    long x = strtol(v, NULL, 10);
+    if (x < 0) x = 0;
+    if (x > 120) x = 120;
+    return (int)x;
+}
+
+
 int ui_data_focus_minutes_get(int *out_minutes)
 {
     if (out_minutes == NULL) {
@@ -1916,6 +1935,43 @@ int ui_data_device_levels_get(int *out_volume, int *out_brightness)
         *out_brightness = UI_DATA_BRIGHTNESS_DEFAULT;
     }
     return UI_DATA_OK;
+}
+
+/* ---- 休眠时长（分钟，0 = 不休眠）----
+ * 存 profile.json 而非 settings.json：profile 的写入走 ui_json_set_int 通用补丁，
+ * 只改目标键、其余字段原样保留，不会像 settings.json 那样由各写入者各自重排。 */
+int ui_data_sleep_minutes_get(int *out_minutes)
+{
+    if (out_minutes == NULL) {
+        return UI_DATA_ERR_INVALID;
+    }
+    *out_minutes = UI_DATA_SLEEP_DEFAULT;
+    static char buf[512];
+    uint32_t n = 0;
+    if (ui_data_read_text(UI_DATA_PATH_PROFILE, buf, (uint32_t)sizeof(buf), &n) <= 0 || n == 0) {
+        return UI_DATA_OK;
+    }
+    int m = ui_json_get_int(buf, (size_t)n, "sleep_minutes", UI_DATA_SLEEP_DEFAULT);
+    if (m < UI_DATA_SLEEP_MIN || m > UI_DATA_SLEEP_MAX) {
+        m = UI_DATA_SLEEP_DEFAULT;
+    }
+    *out_minutes = m;
+    return UI_DATA_OK;
+}
+
+int ui_data_sleep_minutes_set(int minutes)
+{
+    if (minutes < UI_DATA_SLEEP_MIN) minutes = UI_DATA_SLEEP_MIN;
+    if (minutes > UI_DATA_SLEEP_MAX) minutes = UI_DATA_SLEEP_MAX;
+    static char buf[512];
+    uint32_t n = 0;
+    if (ui_data_read_text(UI_DATA_PATH_PROFILE, buf, (uint32_t)sizeof(buf), &n) <= 0 || n == 0) {
+        return UI_DATA_ERR_IO;
+    }
+    if (ui_json_set_int(buf, (uint32_t)sizeof(buf), &n, "sleep_minutes", minutes) != 0) {
+        return UI_DATA_ERR_INVALID;
+    }
+    return ui_data_write_text(UI_DATA_PATH_PROFILE, buf, n);
 }
 
 int ui_data_device_levels_set(int volume, int brightness)
