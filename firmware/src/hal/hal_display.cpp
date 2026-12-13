@@ -416,6 +416,7 @@ static spi_device_handle_t s_probe_dev = NULL;
 
 static uint32_t s_probe_err = 0;   /* 事务失败计数，用来暴露 silent failure */
 static uint32_t s_probe_bytes = 0; /* 成功发出的字节数 */
+static int s_probe_host = -1;      /* 当前已初始化的 host，-1 = 无 */
 
 static void probe_tx(const uint8_t *buf, size_t len)
 {
@@ -494,10 +495,10 @@ static void probe_fill(uint16_t color, size_t chunk_px)
     if (chunk_px == 0) {
         chunk_px = 16;
     }
-    if (chunk_px > 128) {
-        chunk_px = 128;
+    if (chunk_px > 2048) {
+        chunk_px = 2048;
     }
-    uint8_t chunk[256];
+    static uint8_t chunk[4096];
     for (size_t i = 0; i < chunk_px; i++) {
         chunk[i * 2] = (uint8_t)(color >> 8);
         chunk[i * 2 + 1] = (uint8_t)(color & 0xFF);
@@ -532,19 +533,25 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
     buscfg.quadhd_io_num = -1;
     buscfg.max_transfer_sz = 8192;
 
+    /* 每次测试都把总线拆干净再重建：DMA 开/关是总线级属性，
+     * 复用已初始化的总线会让第二次测试悄悄沿用上一次的配置（上一版就栽在这）。 */
     if (s_probe_dev != NULL) {
-        spi_bus_remove_device(s_probe_dev);   /* 同一 host 复测时先摘掉旧设备 */
+        spi_bus_remove_device(s_probe_dev);
         s_probe_dev = NULL;
+    }
+    if (s_probe_host >= 0) {
+        spi_bus_free((spi_host_device_t)s_probe_host);
+        s_probe_host = -1;
     }
 
     esp_err_t e1 = spi_bus_initialize((spi_host_device_t)host_id, &buscfg,
                                       use_dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);
     Serial.printf("[spi-probe] host=%d hz=%u dma=%d bus_init=%d(%s)\n",
                   host_id, hz, (int)use_dma, (int)e1, esp_err_to_name(e1));
-    /* ESP_ERR_INVALID_STATE = 这个 host 已经初始化过（复测），可以直接加设备 */
-    if (e1 != ESP_OK && e1 != ESP_ERR_INVALID_STATE) {
+    if (e1 != ESP_OK) {
         return false;
     }
+    s_probe_host = host_id;
 
     spi_device_interface_config_t devcfg;
     memset(&devcfg, 0, sizeof(devcfg));
@@ -572,10 +579,13 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
                   host_id, hz, (unsigned)err_after_init, (unsigned)s_probe_bytes);
 
     /* 不开 DMA 时单事务上限 64 字节 -> 每块 32 字节（16 像素）；开 DMA 可以大块走 */
-    const size_t chunk_px = use_dma ? 128 : 16;
+    const size_t chunk_px = use_dma ? 2048 : 16;
+    const uint32_t t0 = millis();
     probe_fill(color, chunk_px);
-    Serial.printf("[spi-probe] host=%d hz=%u dma=%d fill done err=%u bytes=%u\n",
-                  host_id, hz, (int)use_dma, (unsigned)s_probe_err, (unsigned)s_probe_bytes);
+    const uint32_t dt = millis() - t0;
+    Serial.printf("[spi-probe] host=%d hz=%u dma=%d fill done err=%u bytes=%u ms=%u\n",
+                  host_id, hz, (int)use_dma, (unsigned)s_probe_err, (unsigned)s_probe_bytes,
+                  (unsigned)dt);
     return true;
 }
 hal_status_t hal_display_init(void)
