@@ -52,9 +52,9 @@ void setup()
      *    依次把 GPIO48/45/46/47/21 拉高 1.5s、拉低 1.5s，串口报当前探针。
      *    万用表搭在面板对应针脚上，电压摆动 = 这根线确实接到了这个 GPIO。 */
     if (LCD_PIN_PROBE) {
-        const uint8_t kProbePins[5] = {LCD_PIN_BL, LCD_PIN_MOSI, LCD_PIN_SCLK, LCD_PIN_DC, LCD_PIN_RST};
-        const char *kProbeNames[5] = {"BL(48)", "MOSI/SDA(45)", "SCLK/SCL(46)", "DC(47)", "RST(21)"};
-        for (int i = 0; i < 5; i++) {
+        const uint8_t kProbePins[6] = {LCD_PIN_BL, LCD_PIN_CS, LCD_PIN_MOSI, LCD_PIN_SCLK, LCD_PIN_DC, LCD_PIN_RST};
+        const char *kProbeNames[6] = {"BL(48)", "CS(43)", "MOSI/SDA(45)", "SCLK/SCL(46)", "DC(47)", "RST(21)"};
+        for (int i = 0; i < 6; i++) {
             pinMode(kProbePins[i], OUTPUT);
             Serial.printf("[%s] PROBE GPIO%u (%s) -> HIGH 1.5s\n", TAG, (unsigned)kProbePins[i], kProbeNames[i]);
             digitalWrite(kProbePins[i], HIGH);

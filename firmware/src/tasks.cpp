@@ -269,13 +269,15 @@ static void task_audio(void *arg)
  */
 static void storage_publish_profile(void)
 {
-    char buf[512];
+    /* 这两个缓冲挪到静态区：调用方栈本来就紧（见 task_storage 的栈大小说明），
+     * 而本函数只在 task_storage 启动时调用一次，静态区没有并发问题。 */
+    static char buf[512];
     uint32_t len = 0;
     if (hal_storage_read_text("/config/profile.json", buf, (uint32_t)sizeof(buf), &len) != HAL_OK ||
         len == 0) {
         return;
     }
-    nr_profile_doc_t doc;
+    static nr_profile_doc_t doc;
     if (nr_parse_profile(buf, (size_t)len, &doc) != 0) {
         Serial.printf("[%s] profile.json 解析失败\n", TAG);
         return;
@@ -284,7 +286,7 @@ static void storage_publish_profile(void)
     if (remaining < 0) {
         remaining = 0;
     }
-    net_request_t req;
+    static net_request_t req;
     memset(&req, 0, sizeof(req));
     req.op = NET_OP_PROFILE;
     snprintf(req.edu_stage, sizeof(req.edu_stage), "%s", doc.edu_stage);
@@ -328,7 +330,8 @@ static void task_storage(void *arg)
     storage_publish_profile();
 
     for (;;) {
-        storage_req_t req;
+        /* storage_req_t 内嵌 text[1024]，整份按值放栈上是 ~1.1KB —— 挪到静态区。 */
+        static storage_req_t req;
         if (q == NULL || xQueueReceive(q, &req, portMAX_DELAY) != pdTRUE) {
             continue;
         }
@@ -687,7 +690,7 @@ void abbot_tasks_start(void)
     xTaskCreatePinnedToCore(task_ui_fsm, "t_ui_fsm", 8192, NULL, 1, NULL, 1);
     xTaskCreatePinnedToCore(task_camera, "t_camera", 6144, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(task_audio, "t_audio", 4096, NULL, 3, NULL, 0);
-    xTaskCreatePinnedToCore(task_storage, "t_storage", 4096, NULL, 3, NULL, 0);
+    /* 4096 不够：t_storage 栈上有一份 storage_req_t（path 72 + text 1024 ≈ 1.1KB），
     xTaskCreatePinnedToCore(task_net_worker, "t_net", 6144, NULL, 3, NULL, 0);
     Serial.printf("[%s] tasks started (core1: joystick+ui, core0: camera+audio+storage+net)\n", TAG);
 }
