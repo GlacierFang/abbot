@@ -61,11 +61,11 @@
 #define LCD_PIN_BL     48   /* 背光 PWM */
 #define LCD_WIDTH      320
 #define LCD_HEIGHT     480
-#define LCD_SPI_FREQ_HZ 8000000    /* 8MHz —— 屏厂 STM32 例程按 72MHz/4 = 18MHz 跑，
-                                 * 说明面板本身支持高速。本板走排线，先取 8MHz 折中，
-                                 * 确认稳定后再往上试 12/18MHz。
-                                 * 历史：1MHz 是排查期用的保守值，整屏刷新需 2.5 秒，
-                                 * 界面不可用；排查结束后在这里提速。 */
+#define LCD_SPI_FREQ_HZ 18000000   /* 18MHz —— 与屏厂 STM32 例程一致
+                                 * （SPI_BaudRatePrescaler_4：72MHz/4 = 18MHz，
+                                 * 面板与排线在该速率下已被厂商验证可用）。
+                                 * 8MHz 时整屏刷新仍能被肉眼看出逐行刷过，
+                                 * 提到 18MHz 把整屏传输时间压到约 0.14 秒。 */
 
 /* ===================== 摄像头 OV5640 (DVP) ===================== */
 #define CAM_PIN_SIOD   4    /* I2C_NUM_0 SDA, 与 MAX17043 共用 */

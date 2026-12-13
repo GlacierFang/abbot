@@ -141,16 +141,14 @@ void setup()
         Serial.printf("[%s] backlight set to level 2\n", TAG);
         hal_display_flush();
 
-        /* 面板通路自检：红 → 绿 → 蓝 整屏轮播。
-         * 这块屏没有 MISO，固件读不回面板状态，纯色是唯一一眼判生死的手段：
-         *   依次看到红/绿/蓝 = SPI 通路正常，问题在别处；
-         *   始终白/灰       = 面板没收到任何命令（初始化序列没生效）。
-         * 自检完把开机图刷回来。 */
-        Serial.printf("[%s] selftest: red/green/blue, 800ms each\n", TAG);
-        ui_display_selftest_colors();
-        ui_boot_screen_show();
         Serial.printf("[%s] boot image drawn\n", TAG);
         hal_display_flush();
+
+        /* 红/绿/蓝整屏自检已移除（2026-12-14）。
+         * 它只在 bring-up 阶段有意义——那块屏没有 MISO，纯色是当时唯一
+         * 能"一眼判生死"的手段。屏幕通路现已验证，继续保留的代价是：
+         * 开机多闪三次全屏（约 4.5 秒），每次上电都在闪，很难看。
+         * ui_display_selftest_colors() 保留在 HAL 里，需要时手动调用即可。 */
     }
 
     /* 3. TF 卡：没插卡不崩溃，切「纯在线阅后即焚模式」（doc/02 §3.5） */
