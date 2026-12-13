@@ -56,10 +56,10 @@ void setup()
         const char *kProbeNames[5] = {"BL(48)", "MOSI/SDA(45)", "SCLK/SCL(46)", "DC(47)", "RST(21)"};
         for (int i = 0; i < 5; i++) {
             pinMode(kProbePins[i], OUTPUT);
-            Serial.printf("[%s] PROBE GPIO%u (%s) -> HIGH 1.5s\n", TAG, kProbePins[i], kProbeNames[i]);
+            Serial.printf("[%s] PROBE GPIO%u (%s) -> HIGH 1.5s\n", TAG, (unsigned)kProbePins[i], kProbeNames[i]);
             digitalWrite(kProbePins[i], HIGH);
             delay(1500);
-            Serial.printf("[%s] PROBE GPIO%u (%s) -> LOW 1.5s\n", TAG, kProbePins[i], kProbeNames[i]);
+            Serial.printf("[%s] PROBE GPIO%u (%s) -> LOW 1.5s\n", TAG, (unsigned)kProbePins[i], kProbeNames[i]);
             digitalWrite(kProbePins[i], LOW);
             delay(1500);
         }
