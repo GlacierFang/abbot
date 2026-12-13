@@ -225,6 +225,20 @@ for f in "${UI_CPP[@]}"; do
 done
 echo "固件 UI 编译完成（${#UI_CPP[@]} 个文件）"
 
+echo "=== 2.5/3 真机专用源文件的语法关卡 ==="
+# lv_psram_alloc.c 只在真机构建编入（host 用包装层的 stdlib 分配器），
+# 所以它的 ESP-IDF API 调用在 host 上**编不到** —— 名字写错了只有 CI 能发现。
+# 2026-12-13 就被这个坑了两次：heap_caps_get_size / heap_caps_ptr_in_spiram
+# 都是不存在的 API。这里用 host_stubs 做一次纯语法检查（-fsyntax-only，不链接）。
+# 当 C++ 编：host_stubs/esp_heap_caps.h 用的是 cstddef 等 C++ 头。
+for f in src/ui/lv_psram_alloc.c; do
+    g++ -fsyntax-only $APP_CFLAGS $INCLUDES -x c++ "$f" || {
+        echo "真机专用源文件语法检查失败: $f" >&2
+        exit 5
+    }
+done
+echo "语法关卡通过"
+
 echo "=== 3/3 链接 host 渲染器并出图 ==="
 g++ -c $APP_CFLAGS $INCLUDES test/host_render/host_stubs.cpp -o "$OUT/host_stubs.o"
 g++ -c $APP_CFLAGS $INCLUDES test/host_render/host_render.cpp -o "$OUT/host_render.o"
