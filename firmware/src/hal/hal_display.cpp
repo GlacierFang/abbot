@@ -133,6 +133,59 @@ public:
 static AbbotDisplay s_display;
 
 /* ------------------------------------------------------------------ 接口实现 */
+/* ------------------------------------------------------------------
+ * 厂商实证初始化序列 —— 中景园 ZJY350S0800TG22 / ST7796S
+ *
+ * 依据：同款屏在 STM32F103 上的 lcd_init.c（该模组的实证可用序列）。
+ * 与 LovyanGFX 通用 Panel_ST7796 序列的实质差异：
+ *   · 复位时序：厂商 100ms 低 / 200ms 高；通用实现只有 10ms/10ms。
+ *     复位没到位时，面板会把后面的命令当噪音 —— 背光亮但一个像素都不出。
+ *   · 厂商不发 0xB6 / 0xB1；0xE8(DOCA) 与 0xC5(VMCTR) 取值也不同。
+ *   · 厂商把 0x36(MADCTL) / 0x3A(COLMOD) 放在「点亮之前」发。
+ * 所以在 LovyanGFX 把总线建好之后，照厂商序列完整重发一遍（它最后一条 0x29 点亮），
+ * 厂商的 0x36/0x3A 会覆盖通用序列的取值。
+ * ------------------------------------------------------------------ */
+static void vendor_st7796s_init(AbbotDisplay &disp)
+{
+    static const uint8_t kDoca[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
+    static const uint8_t kGammaP[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
+                                       0x44, 0x0C, 0x18, 0x16, 0x13, 0x15};
+    static const uint8_t kGammaN[14] = {0xF0, 0x01, 0x05, 0x0A, 0x0B, 0x07, 0x32, 0x44,
+                                       0x44, 0x0C, 0x18, 0x17, 0x13, 0x16};
+
+    /* 1) 复位（厂商时序：低 100ms → 高 200ms） */
+    pinMode(LCD_PIN_RST, OUTPUT);
+    digitalWrite(LCD_PIN_RST, LOW);
+    delay(100);
+    digitalWrite(LCD_PIN_RST, HIGH);
+    delay(200);
+
+    /* 2) 初始化序列（命令用 writeCommand、参数用 writeData，逐字节与厂商一致） */
+    disp.writeCommand(0x11); /* sleep out */
+    delay(120);
+    disp.writeCommand(0xF0); disp.writeData(0xC3);
+    disp.writeCommand(0xF0); disp.writeData(0x96);
+    disp.writeCommand(0x36); disp.writeData(LCD_MADCTL);
+    disp.writeCommand(0x3A); disp.writeData(0x05); /* 16bit/pixel */
+    disp.writeCommand(0xE8);
+    for (int i = 0; i < 8; i++) {
+        disp.writeData(kDoca[i]);
+    }
+    disp.writeCommand(0xC5); disp.writeData(0x27);
+    disp.writeCommand(0xC2); disp.writeData(0xA7);
+    disp.writeCommand(0xE0);
+    for (int i = 0; i < 14; i++) {
+        disp.writeData(kGammaP[i]);
+    }
+    disp.writeCommand(0xE1);
+    for (int i = 0; i < 14; i++) {
+        disp.writeData(kGammaN[i]);
+    }
+    disp.writeCommand(0xF0); disp.writeData(0x3C);
+    disp.writeCommand(0xF0); disp.writeData(0x69);
+    disp.writeCommand(0x29); /* display on */
+}
+
 hal_status_t hal_display_init(void)
 {
     /* LovyanGFX 的 init() 负责发 ST7796S 的初始化序列（0x3A/0x36/0x11/0x29…）。
@@ -153,6 +206,9 @@ hal_status_t hal_display_init(void)
     }
     s_display.setRotation(0); /* 竖屏；实测排针朝向若反了改 2 */
     s_display.setColorDepth(16);
+    /* 厂商实证序列最后发：它写的 0x36/0x3A 会覆盖 LovyanGFX 通用序列的取值，
+     * 末尾 0x29 重新点亮。若这样还是白屏，问题就不在初始化序列上了。 */
+    vendor_st7796s_init(s_display);
     s_display.setBrightness(0);
 
     /* 背光 LEDC 由 LovyanGFX 的 Light_PWM 自行管理（内部 ledcSetup/ledcAttachPin），

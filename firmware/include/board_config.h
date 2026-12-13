@@ -38,6 +38,9 @@
 #define LCD_PIN_PROBE 1
 #define LCD_PIN_DC     47   /* 数据/命令 */
 #define LCD_PIN_RST    21   /* 硬件复位 */
+/* MADCTL(0x36) 取值 —— 照厂商(lcd_init.c)对该模组的实证取值：MX=1 + BGR=1。
+ * 若画面左右镜像，把这里的 0x48 改成 0x08（去掉 MX）即可，只差这一个位。 */
+#define LCD_MADCTL     0x48
 #define LCD_PIN_BL     48   /* 背光 PWM */
 #define LCD_WIDTH      320
 #define LCD_HEIGHT     480
