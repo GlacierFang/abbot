@@ -15,6 +15,7 @@
  */
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 
 #include "board_config.h"
 #include "hal_interfaces.h"
@@ -45,6 +46,24 @@ void setup()
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    /* 复位原因：区分"正常上电"与"崩溃/看门狗重启"。
+     * 屏幕上闪回开机画面 = 设备在重启，这一行是判断依据。 */
+    {
+        const esp_reset_reason_t rr = esp_reset_reason();
+        const char *name = "UNKNOWN";
+        switch (rr) {
+            case ESP_RST_POWERON:  name = "POWERON"; break;
+            case ESP_RST_SW:       name = "SW"; break;
+            case ESP_RST_PANIC:    name = "PANIC"; break;
+            case ESP_RST_INT_WDT:  name = "INT_WDT"; break;
+            case ESP_RST_TASK_WDT: name = "TASK_WDT"; break;
+            case ESP_RST_WDT:      name = "WDT"; break;
+            case ESP_RST_BROWNOUT: name = "BROWNOUT"; break;
+            case ESP_RST_DEEPSLEEP:name = "DEEPSLEEP"; break;
+            default: break;
+        }
+        Serial.printf("[%s] reset reason=%d (%s)\n", TAG, (int)rr, name);
+    }
     Serial.printf("[%s] long-press threshold = %dms (HAL only)\n", TAG, LONG_PRESS_MS);
     /* 日志口是哪个 —— 决定屏幕 CS 能不能用 GPIO43：
      * 日志走 UART0 时 GPIO43 就是 TX（CS 与日志抢线 → 面板选不中 → 白屏）；

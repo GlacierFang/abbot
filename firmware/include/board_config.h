@@ -13,6 +13,7 @@
 /* 摇杆轴映射：本机装配排针朝上，模块 X/Y 相对外壳旋转 90°，
  * 真机实测四个方向都差 90°，等价于对调两轴。置 0 = 按引脚直读。 */
 #define JOY_AXIS_SWAP 1
+#define JOY_INVERT_Y 1   /* 轴交换后垂直方向仍相反，单独翻一次 */
 
 #define LCD_PIN_MOSI   45   /* SDA  纯高阻输入脚, 无上拉 */
 #define LCD_PIN_SCLK   46   /* SCL  纯高阻输入脚, 无上拉 */

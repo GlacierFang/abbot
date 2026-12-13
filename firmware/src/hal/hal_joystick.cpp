@@ -163,6 +163,10 @@ hal_status_t hal_joystick_poll(void)
         dy = t;
     }
 #endif
+#if JOY_INVERT_Y
+    /* 真机第二轮：左右已正确，上下相反 —— 只翻垂直轴。 */
+    dy = -dy;
+#endif
     const int dir = joy_pick_dir(dx, dy);
 
     if (dir != s_dir) {
