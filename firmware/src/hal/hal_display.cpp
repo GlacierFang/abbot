@@ -58,6 +58,8 @@ static uint8_t s_backlight_value = 0; /* 当前 PWM 占空比 0~255 */
  * 都不能直接喂 DMA —— 所以像素一律先 memcpy 进内部 RAM 常驻缓冲再发。
  * ------------------------------------------------------------------ */
 #include <driver/spi_master.h>
+#include <driver/ledc.h>
+#include <driver/gpio.h>
 #include <esp_err.h>
 
 #define LCD_TX_CHUNK_PX 2048                 /* 4KB/块 */
@@ -212,47 +214,56 @@ static void lcd_vendor_init(void)
     lcd_cmd(0x29);
 }
 
-/* 背光 LEDC（Arduino core 2.x / 3.x 两套 API 都兼容） */
+/* 背光 PWM —— 直接用 ESP-IDF LEDC 原生 API。
+ *
+ * 为什么不用 Arduino 的 ledcSetup()/ledcAttachPin()：
+ *   真机现象是「复位瞬间背光闪亮一下，随后永久熄灭」，
+ *   说明面板与 BL 引脚都正常，是 bl_pwm_write(0) 之后再也拉不回来。
+ *   core 2.x 的 ledcSetup() 在 ESP32-S3 上要靠隐式 timer(channel>>1)，
+ *   与 esp32-camera 占用的 LEDC_TIMER_1 处在同一个 timer 池里，
+ *   任何一方重配都可能把另一方的通道配置冲掉，失败还是静默的。
+ *   原生 API 显式指定 timer/channel，不与任何隐式推导纠缠。
+ *
+ * 通道分配（与 hal_camera.cpp 的 CAM_LEDC_CHANNEL=2 / CAM_LEDC_TIMER=1 错开）：
+ *   BL  -> channel 0, timer 0
+ *   CAM -> channel 2, timer 1
+ */
 static void bl_pwm_setup(void)
 {
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-    ledcAttach(LCD_PIN_BL, BL_PWM_FREQ, BL_PWM_BITS);
-#else
-    ledcSetup(BL_PWM_CHANNEL, BL_PWM_FREQ, BL_PWM_BITS);
-    ledcAttachPin(LCD_PIN_BL, BL_PWM_CHANNEL);
-#endif
+    ledc_timer_config_t tcfg;
+    memset(&tcfg, 0, sizeof(tcfg));
+    tcfg.speed_mode      = LEDC_LOW_SPEED_MODE;
+    tcfg.duty_resolution = (ledc_timer_bit_t)BL_PWM_BITS;
+    tcfg.timer_num       = LEDC_TIMER_0;
+    tcfg.freq_hz         = BL_PWM_FREQ;
+    tcfg.clk_cfg         = LEDC_AUTO_CLK;
+    esp_err_t e1 = ledc_timer_config(&tcfg);
+
+    ledc_channel_config_t ccfg;
+    memset(&ccfg, 0, sizeof(ccfg));
+    ccfg.gpio_num   = LCD_PIN_BL;
+    ccfg.speed_mode = LEDC_LOW_SPEED_MODE;
+    ccfg.channel    = LEDC_CHANNEL_0;
+    ccfg.intr_type  = LEDC_INTR_DISABLE;
+    ccfg.timer_sel  = LEDC_TIMER_0;
+    ccfg.duty       = 0;
+    ccfg.hpoint     = 0;
+    esp_err_t e2 = ledc_channel_config(&ccfg);
+
+    Serial.printf("[bl-pwm] setup: timer=%d err=%d channel=%d pin=%d err=%d freq=%u bits=%d\n",
+                  (int)LEDC_TIMER_0, (int)e1, (int)LEDC_CHANNEL_0, (int)LCD_PIN_BL,
+                  (int)e2, (unsigned)BL_PWM_FREQ, (int)BL_PWM_BITS);
 }
 
 static void bl_pwm_write(uint8_t duty)
 {
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-    ledcWrite(LCD_PIN_BL, duty);
-#else
-    ledcWrite(BL_PWM_CHANNEL, duty);
-#endif
-}
-
-/* 背光诊断：开机把 BL 拉成普通 GPIO 输出高电平，直接看屏幕亮不亮。
- * PWM 无效而 GPIO 高电平有效 = LEDC 通道/定时器配置问题；
- * 两者都无效 = 引脚不对或屏模块 BL 悬空。 */
-void hal_display_backlight_diag(int mode)
-{
-    if (mode == 0) {
-        return;
+    /* 8-bit 分辨率下占空比范围 0..255，duty 直接可用 */
+    esp_err_t e = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
+    esp_err_t u = ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    if (e != ESP_OK || u != ESP_OK) {
+        Serial.printf("[bl-pwm] write duty=%u set=%d update=%d\n",
+                      (unsigned)duty, (int)e, (int)u);
     }
-    /* 先彻底释放 LEDC，避免与 GPIO 打架 */
-    ledcDetachPin(LCD_PIN_BL);
-    if (mode < 0) {
-        /* 恢复 LEDC 模式：重新配置通道并绑回引脚 */
-        bl_pwm_setup();
-        bl_pwm_write(0);
-        Serial.printf("[bl-diag] pin=%d back to LEDC (duty=0)\n", (int)LCD_PIN_BL);
-        return;
-    }
-    pinMode(LCD_PIN_BL, OUTPUT);
-    digitalWrite(LCD_PIN_BL, mode > 0 ? HIGH : LOW);
-    Serial.printf("[bl-diag] pin=%d set to %s (GPIO mode, LEDC detached)\n",
-                  (int)LCD_PIN_BL, mode > 0 ? "HIGH" : "LOW");
 }
 
 hal_status_t hal_display_set_freq(uint32_t hz)

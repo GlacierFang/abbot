@@ -129,23 +129,16 @@ void setup()
         peripherals_ok = false;
     } else {
         Serial.printf("[%s] display ready\n", TAG);
-        /* 开机画面：背光还是 0 时先把图刷进屏，逐档点亮的过程正好把图显影出来。
-         * 图是编译进固件的 RGB565 静态数组，不依赖 TF 卡与网络（doc/02 §3.1）。 */
+        /* 开机画面：先刷图，再一次性把背光开到默认档。
+         * 图是编译进固件的 RGB565 静态数组，不依赖 TF 卡与网络（doc/02 §3.1）。
+         *
+         * 不再做「1→5 档渐亮」：那 5 次 ledcWrite 除了制造亮度动画之外
+         * 没有任何功能价值，却让背光变成必须靠 PWM 恢复的一段脆弱链路 ——
+         * 真机上 PWM 一旦没生效，屏幕就永久黑着，连图都看不见。
+         * 现在背光只有一个动作：设到默认档。 */
         ui_boot_screen_show();
-        /* 背光诊断（临时）：先纯 GPIO 拉高，排除 LEDC 配置问题。
-         * 这一步亮 = LEDC 有问题；不亮 = 引脚/屏模块 BL 的问题。 */
-        Serial.printf("[%s] bl-diag: BL pin %d -> GPIO HIGH for 1500ms\n", TAG, (int)LCD_PIN_BL);
-        hal_display_backlight_diag(1);
-        delay(1500);
-        hal_display_backlight_diag(-1);
-        Serial.printf("[%s] bl-diag done, back to LEDC\n", TAG);
-        /* 逐档点亮背光：真机首刷时能肉眼确认 5 档亮度梯度 */
-        for (uint8_t lv = 1; lv <= 5; lv++) {
-            hal_display_set_backlight(lv);
-            Serial.printf("[%s] backlight level %d\n", TAG, lv);
-            delay(300);
-        }
         hal_display_set_backlight(2);
+        Serial.printf("[%s] backlight set to level 2\n", TAG);
         hal_display_flush();
 
         /* 面板通路自检：红 → 绿 → 蓝 整屏轮播。
