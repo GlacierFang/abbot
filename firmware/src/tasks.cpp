@@ -192,12 +192,14 @@ static void task_camera(void *arg)
                  * 如果在延时关窗内再次进来，驱动还没关，直接复用。
                  */
                 idle_since_ms = 0;
+                Serial.printf("[%s] preview ON -> camera init\n", TAG);
                 if (hal_camera_init() != HAL_OK) {
                     Serial.printf("[%s] camera init on demand failed\n", TAG);
                     s_preview_on = false;
                     preview_pool_set_active(false);
                 } else {
                     camera_powered = true;
+                    Serial.printf("[%s] camera init OK, preview start\n", TAG);
                     hal_camera_preview_start();
                     last_preview_ms = 0; /* 进入页面立刻出第一帧 */
                 }

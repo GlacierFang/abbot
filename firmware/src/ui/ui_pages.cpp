@@ -1209,6 +1209,9 @@ static void ui_af_apply_state(af_state_t st)
 
 void ui_pages_camera_enter(void)
 {
+    /* 诊断：确认取景器页面确实被进入（日志里应出现这一行）。
+     * 若无此行而屏幕停在首页，说明是导航没切页，不是摄像头问题。 */
+    Serial.printf("[ui] camera page ENTER\n");
     ui_pages_camera_set_busy(0);
     s_preview_has = false;
     s_af_poll_tick = 0;
