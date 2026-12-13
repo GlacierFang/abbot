@@ -69,17 +69,23 @@ void setup()
     if (LCD_SPI_PROBE) {
         /* 一刀切开「LovyanGFX 配置」与「SPI2 在 GPIO45/46 上是否可用」：
          *   红 = 位翻转对照组（已知可用）
-         *   绿 = esp-idf spi_master 在 SPI2 上成功
-         *   蓝 = esp-idf spi_master 在 SPI3 上成功
+         *   绿 = SPI2 @1MHz 能用
+         *   蓝 = SPI3 @1MHz 能用
+         *   黄 = SPI2 @100kHz 能用（说明只是跑不快）
+         *   青 = SPI2 @500kHz 能用
          * 哪个颜色出现，就说明那条路径通。 */
         Serial.printf("[%s] SPI PROBE: bitbang RED -> SPI2 GREEN -> SPI3 BLUE\n", TAG);
         hal_display_bitbang_begin();
         hal_display_bitbang_fill_rgb565(0xF800);
         Serial.printf("[%s] control: bitbang RED\n", TAG);
         delay(2500);
-        hal_display_spi_probe(1, 0x07E0); /* 1 = SPI2_HOST */
+        hal_display_spi_probe(1, 0x07E0, 1000000u);  /* SPI2 @1MHz -> 绿 */
         delay(3500);
-        hal_display_spi_probe(2, 0x001F); /* 2 = SPI3_HOST */
+        hal_display_spi_probe(2, 0x001F, 1000000u);  /* SPI3 @1MHz -> 蓝 */
+        delay(3500);
+        hal_display_spi_probe(1, 0xFFE0, 100000u);   /* SPI2 @100kHz -> 黄 */
+        delay(3500);
+        hal_display_spi_probe(1, 0x07FF, 500000u);   /* SPI2 @500kHz -> 青 */
         Serial.printf("[%s] SPI PROBE done\n", TAG);
         return;
     }

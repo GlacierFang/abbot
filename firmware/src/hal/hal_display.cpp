@@ -498,7 +498,7 @@ static void probe_fill(uint16_t color)
     }
 }
 
-bool hal_display_spi_probe(int host_id, uint16_t color)
+bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz)
 {
     pinMode(LCD_PIN_CS, OUTPUT);
     pinMode(LCD_PIN_DC, OUTPUT);
@@ -516,17 +516,23 @@ bool hal_display_spi_probe(int host_id, uint16_t color)
     buscfg.quadhd_io_num = -1;
     buscfg.max_transfer_sz = 512;
 
+    if (s_probe_dev != NULL) {
+        spi_bus_remove_device(s_probe_dev);   /* 同一 host 复测时先摘掉旧设备 */
+        s_probe_dev = NULL;
+    }
+
     esp_err_t e1 = spi_bus_initialize((spi_host_device_t)host_id, &buscfg, SPI_DMA_DISABLED);
-    Serial.printf("[spi-probe] host=%d mosi=%d sclk=%d cs=%d dc=%d bus_init=%d(%s)\n",
-                  host_id, (int)LCD_PIN_MOSI, (int)LCD_PIN_SCLK, (int)LCD_PIN_CS,
+    Serial.printf("[spi-probe] host=%d hz=%u mosi=%d sclk=%d cs=%d dc=%d bus_init=%d(%s)\n",
+                  host_id, hz, (int)LCD_PIN_MOSI, (int)LCD_PIN_SCLK, (int)LCD_PIN_CS,
                   (int)LCD_PIN_DC, (int)e1, esp_err_to_name(e1));
-    if (e1 != ESP_OK) {
+    /* ESP_ERR_INVALID_STATE = 这个 host 已经初始化过（复测），可以直接加设备 */
+    if (e1 != ESP_OK && e1 != ESP_ERR_INVALID_STATE) {
         return false;
     }
 
     spi_device_interface_config_t devcfg;
     memset(&devcfg, 0, sizeof(devcfg));
-    devcfg.clock_speed_hz = 1000000;
+    devcfg.clock_speed_hz = (int)hz;
     devcfg.mode = 0;
     devcfg.spics_io_num = LCD_PIN_CS;
     devcfg.queue_size = 1;
@@ -543,9 +549,9 @@ bool hal_display_spi_probe(int host_id, uint16_t color)
     digitalWrite(LCD_PIN_RST, HIGH);
     delay(200);
     probe_vendor_init();
-    Serial.printf("[spi-probe] host=%d init sent -> filling 0x%04X\n", host_id, color);
+    Serial.printf("[spi-probe] host=%d hz=%u init sent -> filling 0x%04X\n", host_id, hz, color);
     probe_fill(color);
-    Serial.printf("[spi-probe] host=%d fill done\n", host_id);
+    Serial.printf("[spi-probe] host=%d hz=%u fill done\n", host_id, hz);
     return true;
 }
 hal_status_t hal_display_init(void)

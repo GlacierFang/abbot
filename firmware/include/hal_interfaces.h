@@ -101,7 +101,7 @@ void hal_display_bitbang_blit_rgb565(int x, int y, int w, int h, const uint16_t 
 /* 位翻转初始化：绕开 SPI 外设复位面板并跑厂商序列（对照/兜底） */
 void hal_display_bitbang_begin(void);
 /* SPI 外设直测：host_id 传 1=SPI2、2=SPI3；1MHz、模式0、不开 DMA、轮询发送 */
-bool hal_display_spi_probe(int host_id, uint16_t color);
+bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz);
 hal_status_t hal_display_flush(void);
 hal_status_t hal_display_set_backlight(uint8_t level);             // 0~5 档
 uint8_t     hal_display_get_backlight(void);
