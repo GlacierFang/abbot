@@ -126,28 +126,6 @@ static void task_ui_fsm(void *arg)
 
         lv_tick_inc(5);
         lv_timer_handler();
-        /*
-         * 黑屏诊断探针（低频，2 秒一次）：
-         *   有这条日志 = UI 任务在跑。
-         *   flush 一直为 0 = LVGL 根本没往屏幕推（渲染/脏区问题）。
-         *   flush 在涨但屏幕黑 = 推了但颜色/字节序/背光不对。
-         */
-        {
-            static uint32_t s_probe_next = 0;
-            static uint32_t s_probe_n = 0;
-            uint32_t now_ms = (uint32_t)millis();
-            if ((int32_t)(now_ms - s_probe_next) >= 0) {
-                s_probe_next = now_ms + 2000;
-                lv_obj_t *act = lv_scr_act();
-                Serial.printf("[ui-probe] #%u tick=%ums page=%d scr_child=%u flush=%u heap=%u\n",
-                              (unsigned)++s_probe_n,
-                              (unsigned)now_ms,
-                              (int)ui_router_current(),
-                              act ? (unsigned)lv_obj_get_child_cnt(act) : 0u,
-                              (unsigned)ui_display_port_flush_count(),
-                              (unsigned)esp_get_free_heap_size());
-            }
-        }
         /* 番茄钟等需要持续推进的界面状态（毫秒计数） */
         ui_router_tick();
         /* 升级自检心跳（doc/04）：界面核每转一圈打一个点。
@@ -806,6 +784,8 @@ void abbot_tasks_start(void)
      * 开机第一件事 storage_publish_profile() 的栈帧还要再叠 buf[512] + 两个大结构体
      * → 实测 Stack canary watchpoint triggered (t_storage) 无限重启。提到 12288。 */
     xTaskCreatePinnedToCore(task_storage, "t_storage", 12288, NULL, 3, NULL, 0);
-    xTaskCreatePinnedToCore(task_net_worker, "t_net", 6144, NULL, 3, NULL, 0);
+    /* t_net 原 6144：真机 HTTP + JSON 解析把栈撑爆
+     * （Stack canary watchpoint triggered (t_net)），与 t_storage 对齐到 12288。 */
+    xTaskCreatePinnedToCore(task_net_worker, "t_net", 12288, NULL, 3, NULL, 0);
     Serial.printf("[%s] tasks started (core1: joystick+ui, core0: camera+audio+storage+net)\n", TAG);
 }
