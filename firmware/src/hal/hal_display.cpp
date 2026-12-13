@@ -62,12 +62,14 @@ static uint8_t s_backlight_value = 0; /* 当前 PWM 占空比 0~255 */
 #include <driver/gpio.h>
 #include <esp_err.h>
 
-#define LCD_TX_CHUNK_PX 1024                 /* 2KB/块 */
+#define LCD_TX_CHUNK_PX 32                   /* 64 字节/块（无 DMA 时单次传输上限） */
 /* 上面这个值决定 s_lcd_tx 的大小，也决定单次 spi 传输的字节数。
- * 原先是 2048px = 4096 字节，正好卡在 ESP-IDF 单次 DMA 传输的
- * 上限（4092 字节）之上；超限时 spi_device_polling_transmit 会
- * 直接返回错误，而调用方当时把返回值丢掉了 —— 于是整块像素
- * 数据被静默丢弃，表现为花屏/纵向条纹/白屏。 */
+ *
+ * 当前刻意不用 DMA、单次只发 64 字节，是为了隔离一个仍未解释的现象：
+ * 命令（1~2 字节）能让面板正确初始化，而大块像素数据下发后画面是花的，
+ * 连整屏纯色都花 —— 纯色若到位，位置错也只会显示纯色，所以是数据
+ * 在搬运途中被破坏，而不是坐标问题。小传输正常、大传输异常，
+ * 分界点就在传输方式上，因此先退到最小、最保守的写法做对照。 */
 #define LCD_SPI_HOST_ID SPI2_HOST
 
 static spi_device_handle_t s_lcd_dev = NULL;
@@ -137,14 +139,20 @@ static bool lcd_bus_up(uint32_t hz)
     buscfg.quadhd_io_num = -1;
     buscfg.max_transfer_sz = LCD_TX_CHUNK_PX * 2;
 
-    if (spi_bus_initialize(LCD_SPI_HOST_ID, &buscfg, SPI_DMA_CH_AUTO) != ESP_OK) {
+    if (spi_bus_initialize(LCD_SPI_HOST_ID, &buscfg, SPI_DMA_DISABLED) != ESP_OK) {
         return false;
     }
 
     spi_device_interface_config_t devcfg;
     memset(&devcfg, 0, sizeof(devcfg));
     devcfg.clock_speed_hz = (int)hz;
-    devcfg.mode = 0;
+    /* SPI 模式 3（CPOL=1, CPHA=1）—— 依据屏厂 STM32 例程 spi.c：
+     *   SPI_CPOL_High  : 时钟空闲时为高电平
+     *   SPI_CPHA_2Edge : 在第二个时钟沿采样
+     * 之前用模式 0（空闲低、第一个沿采样），电平与采样沿都和面板相反。
+     * 短命令偶尔还能被容忍（所以初始化看着正常），
+     * 但几百字节的连续像素流会整段错位，表现就是花屏、纵向条纹。 */
+    devcfg.mode = 3;
     devcfg.spics_io_num = LCD_PIN_CS;
     devcfg.queue_size = 1;
 
@@ -627,7 +635,13 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
     spi_device_interface_config_t devcfg;
     memset(&devcfg, 0, sizeof(devcfg));
     devcfg.clock_speed_hz = (int)hz;
-    devcfg.mode = 0;
+    /* SPI 模式 3（CPOL=1, CPHA=1）—— 依据屏厂 STM32 例程 spi.c：
+     *   SPI_CPOL_High  : 时钟空闲时为高电平
+     *   SPI_CPHA_2Edge : 在第二个时钟沿采样
+     * 之前用模式 0（空闲低、第一个沿采样），电平与采样沿都和面板相反。
+     * 短命令偶尔还能被容忍（所以初始化看着正常），
+     * 但几百字节的连续像素流会整段错位，表现就是花屏、纵向条纹。 */
+    devcfg.mode = 3;
     devcfg.spics_io_num = LCD_PIN_CS;
     devcfg.queue_size = 1;
 
