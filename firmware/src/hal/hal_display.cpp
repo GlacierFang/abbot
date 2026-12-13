@@ -264,6 +264,53 @@ static void bb_addr_set(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2)
     bb_cmd(0x2C);
 }
 
+/* 位翻转初始化（完全绕开 SPI 外设）：复位 + 厂商实测序列。
+ * 用途：① 频率阶梯的对照组（先用已验证可用的通路点亮屏幕）
+ *       ② LovyanGFX 路径不通时的兜底显示通路。 */
+void hal_display_bitbang_begin(void)
+{
+    const uint8_t pins[6] = {LCD_PIN_CS, LCD_PIN_DC, LCD_PIN_RST,
+                             LCD_PIN_SCLK, LCD_PIN_MOSI, LCD_PIN_BL};
+    for (int i = 0; i < 6; i++) {
+        pinMode(pins[i], OUTPUT);
+    }
+    digitalWrite(LCD_PIN_CS, HIGH);
+    digitalWrite(LCD_PIN_DC, HIGH);
+    digitalWrite(LCD_PIN_SCLK, LOW);
+    digitalWrite(LCD_PIN_RST, LOW);
+    delay(100);
+    digitalWrite(LCD_PIN_RST, HIGH);
+    delay(200);
+    digitalWrite(LCD_PIN_BL, HIGH);
+    delay(100);
+    bb_cmd(0x11); delay(120);
+    bb_cmd(0xF0); bb_data8(0xC3);
+    bb_cmd(0xF0); bb_data8(0x96);
+    bb_cmd(0x36); bb_data8(LCD_MADCTL);
+    bb_cmd(0x3A); bb_data8(0x05);
+    {
+        static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
+        bb_cmd(0xE8);
+        for (int i = 0; i < 8; i++) { bb_data8(d[i]); }
+    }
+    bb_cmd(0xC5); bb_data8(0x27);
+    bb_cmd(0xC2); bb_data8(0xA7);
+    {
+        static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
+                                      0x44, 0x0C, 0x18, 0x16, 0x13, 0x15};
+        bb_cmd(0xE0);
+        for (int i = 0; i < 14; i++) { bb_data8(p[i]); }
+    }
+    {
+        static const uint8_t n[14] = {0xF0, 0x01, 0x05, 0x0A, 0x0B, 0x07, 0x32, 0x44,
+                                      0x44, 0x0C, 0x18, 0x17, 0x13, 0x16};
+        bb_cmd(0xE1);
+        for (int i = 0; i < 14; i++) { bb_data8(n[i]); }
+    }
+    bb_cmd(0xF0); bb_data8(0x3C);
+    bb_cmd(0xF0); bb_data8(0x69);
+    bb_cmd(0x29);
+}
 void hal_display_bitbang_test(void)
 {
     const uint8_t pins[6] = {LCD_PIN_CS, LCD_PIN_DC, LCD_PIN_RST,
@@ -321,6 +368,36 @@ void hal_display_bitbang_test(void)
         Serial.printf("[bitbang] color %d done\n", c + 1);
         delay(1500);
     }
+}
+/* 位翻转画一块像素（MSB 先行，与厂商一致）—— 兜底显示通路用 */
+static void bb_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
+{
+    if (pixels == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+    bb_addr_set((uint16_t)x, (uint16_t)y, (uint16_t)(x + w - 1), (uint16_t)(y + h - 1));
+    for (int row = 0; row < h; row++) {
+        for (int col = 0; col < w; col++) {
+            bb_data16(pixels[(size_t)row * w + col]);
+        }
+    }
+}
+
+/* 位翻转整屏填色（诊断用） */
+void hal_display_bitbang_fill_rgb565(uint16_t color)
+{
+    bb_addr_set(0, 0, LCD_WIDTH - 1, LCD_HEIGHT - 1);
+    /* 整屏 = LCD_WIDTH*LCD_HEIGHT 个像素，一个都不能少（写少了屏上只会出一条彩带） */
+    const uint32_t total = (uint32_t)LCD_WIDTH * (uint32_t)LCD_HEIGHT;
+    for (uint32_t i = 0; i < total; i++) {
+        bb_data16(color);
+    }
+}
+
+/* 位翻转画一块像素（对外）：LovyanGFX 路径不通时的兜底显示通路 */
+void hal_display_bitbang_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
+{
+    bb_blit_rgb565(x, y, w, h, pixels);
 }
 hal_status_t hal_display_init(void)
 {

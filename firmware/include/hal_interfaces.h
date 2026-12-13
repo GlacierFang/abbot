@@ -95,6 +95,11 @@ void hal_display_bitbang_test(void);
 hal_status_t hal_display_set_freq(uint32_t hz);
 /* 整屏填充（频率阶梯自测用） */
 void hal_display_fill_rgb565(uint16_t color);
+/* 位翻转兜底通路：整屏填色 / 画一块像素（LovyanGFX 路径不通时用） */
+void hal_display_bitbang_fill_rgb565(uint16_t color);
+void hal_display_bitbang_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels);
+/* 位翻转初始化：绕开 SPI 外设复位面板并跑厂商序列（对照/兜底） */
+void hal_display_bitbang_begin(void);
 hal_status_t hal_display_flush(void);
 hal_status_t hal_display_set_backlight(uint8_t level);             // 0~5 档
 uint8_t     hal_display_get_backlight(void);

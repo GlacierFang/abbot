@@ -74,24 +74,35 @@ void setup()
         return;  /* 纯屏幕诊断：不跑后续流程，面板保持在位翻转状态 */
     }
     if (LCD_FREQ_LADDER) {
-        /* 频率阶梯：位翻转已证明面板/接线/初始化序列都没问题，白屏只出在 SPI2 外设路径。
-         * 位翻转只有 ~1MHz，所以最可能是时钟太高（10cm 杜邦线在 8MHz 下命令字节
-         * 被 ringing 吃掉 → 面板停在 sleep-in → 纯白）。
-         * 这里逐档降频初始化并整屏填色：**屏上最后停住的颜色 = 能正常工作的最高频率**。 */
-        static const uint32_t kFreqs[5] = {1000000u, 2000000u, 4000000u, 8000000u, 16000000u};
-        static const uint16_t kColors[5] = {0xF800u, 0x07E0u, 0x001Fu, 0xF81Fu, 0x07FFu};
-        static const char *kColorNames[5] = {"红(1MHz)", "绿(2MHz)", "蓝(4MHz)",
-                                          "品红(8MHz)", "青(16MHz)"};
-        for (int i = 0; i < 5; i++) {
+        /* 频率阶梯 v2。上一版五档全白是固件 bug：阶梯路径没走 hal_display_init，
+         * 背光始终是 0，且面板也不一定真正重新初始化 —— 颜色结果无效。
+         * 本版顺序：位翻转填红（已验证可用的对照组）→ LovyanGFX 1/2/4/8MHz
+         * 依次填绿/黄/青/品红，每档 3 秒。
+         *   红之后能变成别的颜色 → 该频率下 LovyanGFX 可用（最后停的色=最高可用频率）
+         *   红之后一直是白/黑     → LovyanGFX 路径整体不通，与频率无关 */
+        Serial.printf("[%s] LADDER v2: bitbang RED -> LovyanGFX 1/2/4/8MHz\n", TAG);
+
+        /* 1) 对照组：位翻转整屏填红，不经过任何 SPI 外设 */
+        hal_display_bitbang_begin();
+        hal_display_bitbang_fill_rgb565(0xF800);
+        Serial.printf("[%s] control: bitbang RED (背光已开)\n", TAG);
+        delay(2500);
+
+        /* 2) LovyanGFX 逐档降频 */
+        static const uint32_t kFreqs[4] = {1000000u, 2000000u, 4000000u, 8000000u};
+        static const uint16_t kColors[4] = {0x07E0u, 0xFFE0u, 0x07FFu, 0xF81Fu};
+        static const char *kNames[4] = {"绿(1MHz)", "黄(2MHz)", "青(4MHz)", "品红(8MHz)"};
+        for (int i = 0; i < 4; i++) {
             if (hal_display_set_freq(kFreqs[i]) != HAL_OK) {
                 Serial.printf("[%s] freq=%uMHz init FAILED\n", TAG, kFreqs[i] / 1000000u);
                 continue;
             }
+            hal_display_set_backlight(5);
             hal_display_fill_rgb565(kColors[i]);
-            Serial.printf("[%s] freq=%uMHz -> 填充 %s\n", TAG, kFreqs[i] / 1000000u, kColorNames[i]);
+            Serial.printf("[%s] freq=%uMHz -> %s\n", TAG, kFreqs[i] / 1000000u, kNames[i]);
             delay(3000);
         }
-        Serial.printf("[%s] FREQ LADDER done，最后停住的颜色就是能用的最高频率\n", TAG);
+        Serial.printf("[%s] LADDER done: 最后停的颜色 = 最高可用频率\n", TAG);
         return;  /* 纯屏幕诊断 */
     }
     if (hal_display_init() != HAL_OK) {
