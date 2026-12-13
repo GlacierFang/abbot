@@ -1,0 +1,3 @@
+# flash-args.txt —— 用乐鑫 Flash Download Tool 烧这份固件时照抄
+# 只烧一个文件，地址填 0x0（ChipType: ESP32-S3, SPI Speed: 40MHz）
+0x0 merged-firmware.bin
