@@ -364,7 +364,9 @@ static void ui_show_page(ui_page_t page)
     if (root == NULL) {
         return;
     }
-    Serial.printf("[ui] book page -> %d\n", (int)page);
+    if (page != s_current) {
+        Serial.printf("[ui] page %d -> %d\n", (int)s_current, (int)page);
+    }
     lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     s_overlay_visible[OVERLAY_RECORDING] = false;
     s_overlay_visible[OVERLAY_TOAST] = false;
@@ -436,9 +438,7 @@ void ui_router_go_book(ui_book_page_t page)
     } else {
         lv_obj_add_flag(ui_page_root_book(s_current_book), LV_OBJ_FLAG_HIDDEN);
     }
-    if (page != s_current) {
-        Serial.printf("[ui] page %d -> %d\n", (int)s_current, (int)page);
-    }
+    Serial.printf("[ui] book page -> %d\n", (int)page);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     s_overlay_visible[OVERLAY_RECORDING] = false;
     s_overlay_visible[OVERLAY_TOAST] = false;
