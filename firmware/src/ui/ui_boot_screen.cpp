@@ -44,6 +44,9 @@ void ui_display_selftest_colors(void)
 {
     static const uint16_t kColors[3] = {0xF800, 0x07E0, 0x001F};
     for (int c = 0; c < 3; c++) {
+        /* 字节交换统一由 hal_display 的搬运层完成（见 lcd_write_pixels），
+         * 这里给标准 RGB565 值即可，不要再自己交换一次。 */
+        const uint16_t color = kColors[c];
         for (int y = 0; y < UI_BOOT_IMAGE_HEIGHT; y += UI_BOOT_BLOCK_LINES) {
             int rows = UI_BOOT_IMAGE_HEIGHT - y;
             if (rows > UI_BOOT_BLOCK_LINES) {
@@ -51,7 +54,7 @@ void ui_display_selftest_colors(void)
             }
             for (int r = 0; r < rows; r++) {
                 for (int x = 0; x < UI_BOOT_IMAGE_WIDTH; x++) {
-                    s_block[(size_t)r * UI_BOOT_IMAGE_WIDTH + x] = kColors[c];
+                    s_block[(size_t)r * UI_BOOT_IMAGE_WIDTH + x] = color;
                 }
             }
             hal_display_blit_rgb565(0, y, UI_BOOT_IMAGE_WIDTH, rows, &s_block[0]);

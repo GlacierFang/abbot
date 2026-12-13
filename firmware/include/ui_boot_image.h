@@ -2,8 +2,8 @@
  * ui_boot_image.h —— 开机画面位图
  *
  * 由 tools/gen_boot_image.py 从 abbot/ui/poweron.png 生成 (src/ui/boot_image.c)。
- * 数组是 RGB565、大端字节序 (MSB 先行), 与 lv_conf.h 的 LV_COLOR_16_SWAP=1
- * 以及 ST7796S 的 SPI 收包顺序一致, 可直接喂给 hal_display_blit_rgb565。
+ * 数组是标准 RGB565 值（内存小端）。高字节先行的字节交换由
+ * hal_display 的像素搬运层统一完成, 可直接喂给 hal_display_blit_rgb565。
  */
 #pragma once
 

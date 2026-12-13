@@ -177,15 +177,27 @@ static void lcd_set_window(int x, int y, int w, int h)
     lcd_cmd(0x2C);
 }
 
-/* 像素搬运：调用方按大端（MSB 先行）存放（LV_COLOR_16_SWAP=1 + 静态图同序），
- * 这里按内存原样发出，不做任何字节交换。 */
+/* 像素搬运：调用方给标准 RGB565（内存小端），这里统一交换成
+ * 屏厂要求的高字节先行顺序，见下方 lcd_write_pixels 内的说明。 */
 static void lcd_write_pixels(const uint16_t *px, size_t count)
 {
     const uint8_t *src = (const uint8_t *)px;
     size_t remain = count * sizeof(uint16_t);
     while (remain > 0) {
         size_t n = (remain > sizeof(s_lcd_tx)) ? sizeof(s_lcd_tx) : remain;
-        memcpy(s_lcd_tx, src, n);   /* 内部 RAM 中转，DMA 才吃 */
+        /* 字节交换：屏厂例程的 LCD_WR_DATA 是先发 dat>>8 再发 dat，
+         * 即每个像素高字节先行。而这里的像素源（LVGL 缓冲、开机图数组、
+         * 自检纯色）在内存里都是小端——低字节在前。原样发出去每个像素
+         * 就高低颠倒了：近白背景仍然是近白（白屏），文字与边框则变成
+         * 杂色斑块和纵向条纹。在搬运这一处统一交换，三条来源一起修正。 */
+        size_t i = 0;
+        for (; i + 1 < n; i += 2) {
+            s_lcd_tx[i]     = src[i + 1];
+            s_lcd_tx[i + 1] = src[i];
+        }
+        if (i < n) {
+            s_lcd_tx[i] = src[i];   /* 理论到不了，按像素 2 字节对齐 */
+        }
         lcd_tx(s_lcd_tx, n);
         src += n;
         remain -= n;
@@ -208,7 +220,7 @@ static void lcd_vendor_init(void)
     lcd_cmd(0xF0); lcd_dat8(0xC3);
     lcd_cmd(0xF0); lcd_dat8(0x96);
     lcd_cmd(0x36); lcd_dat8(LCD_MADCTL);
-    lcd_cmd(0x3A); lcd_dat8(0x55);
+    lcd_cmd(0x3A); lcd_dat8(0x05);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
         lcd_cmd(0xE8);
@@ -346,7 +358,7 @@ void hal_display_bitbang_begin(void)
     bb_cmd(0xF0); bb_data8(0xC3);
     bb_cmd(0xF0); bb_data8(0x96);
     bb_cmd(0x36); bb_data8(LCD_MADCTL);
-    bb_cmd(0x3A); bb_data8(0x55);
+    bb_cmd(0x3A); bb_data8(0x05);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
         bb_cmd(0xE8);
@@ -392,7 +404,7 @@ void hal_display_bitbang_test(void)
     bb_cmd(0xF0); bb_data8(0xC3);
     bb_cmd(0xF0); bb_data8(0x96);
     bb_cmd(0x36); bb_data8(LCD_MADCTL);
-    bb_cmd(0x3A); bb_data8(0x55);
+    bb_cmd(0x3A); bb_data8(0x05);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
         bb_cmd(0xE8);
@@ -522,7 +534,7 @@ static void probe_vendor_init(void)
     probe_cmd(0xF0); probe_dat8(0xC3);
     probe_cmd(0xF0); probe_dat8(0x96);
     probe_cmd(0x36); probe_dat8(LCD_MADCTL);
-    probe_cmd(0x3A); probe_dat8(0x55);
+    probe_cmd(0x3A); probe_dat8(0x05);
     {
         static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
         probe_cmd(0xE8);
