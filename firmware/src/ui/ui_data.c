@@ -1543,22 +1543,6 @@ int ui_data_parse_focus_minutes(const char *json, size_t len, int fallback)
 }
 
 
-/* ---- sleep_minutes：休眠时长（分钟，0 = 不休眠） ----
- * 与 focus_minutes / city 同住 settings.json。三个写入者都必须保留彼此的字段，
- * 否则改一处会把另一处冲回默认（历史上专注时长就被城市写入冲掉过一次）。
- */
-static int ui_data_parse_sleep_minutes(const char *json, size_t len, int fallback)
-{
-    size_t vlen = 0;
-    const char *v = ui_json_find_value(json, 0, len, "sleep_minutes", &vlen);
-    if (v == NULL || vlen == 0) {
-        return fallback;
-    }
-    long x = strtol(v, NULL, 10);
-    if (x < 0) x = 0;
-    if (x > 120) x = 120;
-    return (int)x;
-}
 
 
 int ui_data_focus_minutes_get(int *out_minutes)
