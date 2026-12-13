@@ -139,7 +139,9 @@ static bool lcd_bus_up(uint32_t hz)
     buscfg.quadhd_io_num = -1;
     buscfg.max_transfer_sz = LCD_TX_CHUNK_PX * 2;
 
-    if (spi_bus_initialize(LCD_SPI_HOST_ID, &buscfg, SPI_DMA_CH_AUTO) != ESP_OK) {
+    esp_err_t be = spi_bus_initialize(LCD_SPI_HOST_ID, &buscfg, SPI_DMA_CH_AUTO);
+    if (be != ESP_OK) {
+        Serial.printf("[hal_display] spi_bus_initialize failed: %s\n", esp_err_to_name(be));
         return false;
     }
 

@@ -195,23 +195,26 @@ hal_status_t hal_recover_after_sleep(void)
 
     hal_i2c_reinstall();
 
-    hal_status_t st = hal_display_init();
-    if (st != HAL_OK) {
-        Serial.printf("[%s] display recover failed\n", TAG);
-    } else {
-        uint8_t restore = (s_pre_sleep_level > 0) ? s_pre_sleep_level : 3;
-        hal_display_set_backlight(restore);
-        /* 面板刚重新初始化、GRAM 是白的；让 UI 核补画一帧整屏。 */
-        hal_display_request_redraw();
-    }
+    /* 关键改动（2026-12-14 夜间）：唤醒**不再重新初始化面板**。
+     *
+     * 浅休眠不掉 3.3V，面板与 GRAM 都还在；而重新初始化会把面板清成白色，
+     * 之后的整屏重绘在本板上并没有可靠落到屏上 —— 表现就是唤醒后白屏。
+     * 之前版本“能正常唤醒”，实际是重启失败退出、面板内容没被碰过。
+     *
+     * 现在的策略：不动面板，只恢复背光 + 请求 UI 补画一帧。
+     * 若将来确认浅休眠会复位面板，把下面这行改成调用 hal_display_init() 即可。 */
+    uint8_t restore = (s_pre_sleep_level > 0) ? s_pre_sleep_level : 3;
+    hal_display_set_backlight(restore);
+    hal_display_request_redraw();
+    Serial.printf("[hal_power] recover: backlight=%u, redraw requested (panel kept)\n",
+                  (unsigned)restore);
 
     hal_audio_init();
     s_dimmed = false;
     s_last_activity_ms = millis();
+    Serial.println("[hal_power] recover done");
     return HAL_OK;
-}
-
-/* ---------- 空闲降功耗（内部，doc/02 §3.6） ---------- */
+}/* ---------- 空闲降功耗（内部，doc/02 §3.6） ---------- */
 
 void hal_power_note_activity(void)
 {
