@@ -31,9 +31,17 @@ static uint16_t s_block[UI_BOOT_IMAGE_WIDTH * UI_BOOT_BLOCK_LINES];
 
 void ui_boot_screen_show(void)
 {
+    /* ui_boot_image[] 里的值在生成时已经做过字节交换（例：真值 0xEF7D
+     * 存成 0x7DEF），而 hal_display 的搬运层会对"逻辑值"再做一次交换。
+     * 两边约定不一致，直接 memcpy 就会多交换一次、颜色全错。
+     * 所以拷进 s_block 时先换回来，让下游只看到逻辑 RGB565 值。
+     * （2026-12-14 真机：红绿蓝正常但开机图偏色，就是这条引起的。） */
+    const size_t n = (size_t)UI_BOOT_IMAGE_WIDTH * UI_BOOT_BLOCK_LINES;
     for (int y = 0; y < UI_BOOT_IMAGE_HEIGHT; y += UI_BOOT_BLOCK_LINES) {
-        memcpy(s_block, &ui_boot_image[(size_t)y * UI_BOOT_IMAGE_WIDTH],
-               sizeof(uint16_t) * UI_BOOT_IMAGE_WIDTH * UI_BOOT_BLOCK_LINES);
+        const uint16_t *src = &ui_boot_image[(size_t)y * UI_BOOT_IMAGE_WIDTH];
+        for (size_t i = 0; i < n; i++) {
+            s_block[i] = (uint16_t)((src[i] >> 8) | (src[i] << 8));
+        }
         hal_display_blit_rgb565(0, y, UI_BOOT_IMAGE_WIDTH, UI_BOOT_BLOCK_LINES, s_block);
     }
 }
