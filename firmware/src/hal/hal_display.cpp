@@ -243,8 +243,7 @@ static void bl_pwm_setup(void)
      */
     pinMode(LCD_PIN_BL, OUTPUT);
     digitalWrite(LCD_PIN_BL, LOW);
-    Serial.printf("[bl] gpio mode pin=%d (LEDC bypassed)
-", (int)LCD_PIN_BL);
+    Serial.printf("[bl] gpio mode pin=%d (LEDC bypassed)\n", (int)LCD_PIN_BL);
 }
 
 static void bl_pwm_write(uint8_t duty)

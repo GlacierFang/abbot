@@ -237,6 +237,11 @@ for f in src/ui/lv_psram_alloc.c; do
         exit 5
     }
 done
+# 真机专用源文件 host 编不到，用字面量关卡兜住"字符串被写坏"这类错误：
+# 2026-12-13 一个被写坏的 printf 字符串让 CI 红了，而本地两条门禁全绿。
+if command -v python3 >/dev/null 2>&1; then
+    python3 test/host_render/literal_gate.py || { echo "字面量关卡失败" >&2; exit 6; }
+fi
 echo "语法关卡通过"
 
 echo "=== 3/3 链接 host 渲染器并出图 ==="
