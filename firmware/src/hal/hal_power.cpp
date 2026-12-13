@@ -205,6 +205,7 @@ hal_status_t hal_recover_after_sleep(void)
      * 若将来确认浅休眠会复位面板，把下面这行改成调用 hal_display_init() 即可。 */
     uint8_t restore = (s_pre_sleep_level > 0) ? s_pre_sleep_level : 3;
     hal_display_set_backlight(restore);
+    hal_joystick_flush_after_wake();   /* 唤醒用的按压不算点击 */
     hal_display_request_redraw();
     Serial.printf("[hal_power] recover: backlight=%u, redraw requested (panel kept)\n",
                   (unsigned)restore);

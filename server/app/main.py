@@ -576,8 +576,8 @@ def _weather_snapshot(device_id: str = "") -> Dict[str, Any]:
 # （常常正好是开机画面），看起来像「卡死」。
 _SESSION_FILE = Path(__file__).resolve().parents[1] / "data" / "sessions.json"
 SESSION_COOKIE = "sg_session"
-SESSION_IDLE_TTL = 7 * 24 * 3600  # 个人自用：与绝对有效期对齐（7 天）
-SESSION_ABS_TTL = 7 * 24 * 3600  # 7 天绝对过期
+SESSION_IDLE_TTL = 30 * 24 * 3600  # 个人自用：与绝对有效期对齐（30 天）
+SESSION_ABS_TTL = 30 * 24 * 3600  # 30 天绝对过期
 
 
 def _sessions_load() -> Dict[str, Dict[str, float]]:
@@ -607,8 +607,8 @@ def _sessions_save() -> None:
         tmp = _SESSION_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(_SESSIONS), encoding="utf-8")
         tmp.replace(_SESSION_FILE)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] main.py: {type(exc).__name__}: {exc}")
 
 
 _SESSIONS: Dict[str, Dict[str, float]] = _sessions_load()
@@ -618,6 +618,7 @@ def _session_ok(req: Request) -> bool:
     token = req.cookies.get(SESSION_COOKIE, "")
     sess = _SESSIONS.get(token)
     if not sess:
+        print("[auth] 401:", "no-cookie" if not token else "unknown-token")
         return False
     now = time.time()
     if now - sess["created"] > SESSION_ABS_TTL:

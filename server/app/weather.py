@@ -171,15 +171,15 @@ def _storage_root() -> Path:
             root = getattr(storage, "root", None)
             if root:
                 return Path(root)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            print(f"[warn] weather.py: {type(exc).__name__}: {exc}")
     if settings is not None:
         try:
             root = getattr(settings, "storage_root", None)
             if root:
                 return Path(root)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            print(f"[warn] weather.py: {type(exc).__name__}: {exc}")
     return Path("storage")
 
 
@@ -321,8 +321,8 @@ def _read_cities_map() -> Dict[str, str]:
         if callable(reader):
             try:
                 return _normalize_cities(reader())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                print(f"[warn] weather.py: {type(exc).__name__}: {exc}")
     path = _settings_file()
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -413,8 +413,8 @@ def _write_city_codes_map(codes: Dict[str, str]) -> bool:
             print(f"[weather] 城市码表写入失败：{exc}")
             try:
                 tmp.unlink(missing_ok=True)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                print(f"[warn] weather.py: {type(exc).__name__}: {exc}")
             return False
 
 
@@ -464,8 +464,8 @@ def _write_cities_map(cities: Dict[str, str]) -> bool:
             print(f"[weather] 城市表写入失败：{exc}")
             try:
                 tmp.unlink(missing_ok=True)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                print(f"[warn] weather.py: {type(exc).__name__}: {exc}")
             return False
 
 
@@ -540,8 +540,8 @@ def _write_cache(snapshot: Dict[str, Any]) -> bool:
             print(f"[weather] 天气缓存写入失败：{exc}")
             try:
                 tmp.unlink(missing_ok=True)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                print(f"[warn] weather.py: {type(exc).__name__}: {exc}")
             return False
 
 
@@ -701,8 +701,8 @@ def _read_city_code(device_id: str | None) -> str:
         if callable(getter):
             try:
                 return str(getter(str(device_id)) or "").strip()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                print(f"[warn] weather.py: {type(exc).__name__}: {exc}")
     return _read_city_codes_map().get(str(device_id), "")
 
 
@@ -888,8 +888,8 @@ async def stop_background_task(app) -> None:
         return
     try:
         state.weather_task = None
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] weather.py: {type(exc).__name__}: {exc}")
     if task.done():
         return
     try:

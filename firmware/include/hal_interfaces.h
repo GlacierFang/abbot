@@ -189,7 +189,8 @@ hal_status_t hal_audio_request_tone(uint16_t freq_hz, uint16_t duration_ms);
 
 /* ---------- hal_joystick：双轴摇杆五向事件 ---------- */
 hal_status_t hal_joystick_init(void);                              // 开机 300ms 中点校准
-hal_status_t hal_joystick_poll(void);                              // 50Hz 调用，完成消抖与归类后投递队列
+hal_status_t hal_joystick_poll(void);
+void hal_joystick_flush_after_wake(void);   /* 唤醒后丢弃那一下按压 */                              // 50Hz 调用，完成消抖与归类后投递队列
 
 /* ---------- hal_power：MAX17043 电量计与低功耗 ---------- */
 hal_status_t hal_power_init(void);

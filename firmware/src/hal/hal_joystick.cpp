@@ -47,6 +47,7 @@ static uint32_t s_next_repeat_ms = 0;
 
 static bool s_sw_pressed = false;
 static bool s_sw_long_fired = false;
+static bool s_sw_ignore_release = false;
 static uint32_t s_sw_down_ms = 0;
 static uint32_t s_boot_ms = 0;
 
@@ -223,6 +224,12 @@ hal_status_t hal_joystick_poll(void)
         }
     } else if (!down && s_sw_pressed) {
         s_sw_pressed = false;
+        if (s_sw_ignore_release) {
+            /* 唤醒时按的那一下只负责叫醒设备，不该当成点击 */
+            s_sw_ignore_release = false;
+            s_sw_long_fired = false;
+            return HAL_OK;
+        }
         const uint32_t held = now - s_sw_down_ms;
         if (!blind && held >= JOY_DEBOUNCE_MS) {
             if (s_sw_long_fired) {
@@ -236,4 +243,29 @@ hal_status_t hal_joystick_poll(void)
     }
 
     return HAL_OK;
+}
+
+/* 休眠唤醒后调用：清空事件队列，并丢弃“唤醒用的那一下按压”。
+ * GPIO0 既是摇杆按键也是唤醒源 —— 不处理的话，每次唤醒都会被当成一次点击，
+ * 落到首页第 0 格（拍题导学）直接跳进拍照页。 */
+void hal_joystick_flush_after_wake(void)
+{
+    QueueHandle_t q = hal_joystick_queue();
+    if (q != NULL) {
+        joystick_event_t ev;
+        while (xQueueReceive(q, &ev, 0) == pdTRUE) {
+        }
+    }
+    s_dir = DIR_NONE;
+    if (digitalRead(JOY_PIN_SW) == LOW) {
+        s_sw_pressed = true;
+        s_sw_down_ms = millis();
+        s_sw_long_fired = true;      /* 不触发长按 */
+        s_sw_ignore_release = true;  /* 松手也不触发点击 */
+    } else {
+        s_sw_pressed = false;
+        s_sw_long_fired = false;
+        s_sw_ignore_release = false;
+    }
+    Serial.println("[hal_joy] flush after wake");
 }
