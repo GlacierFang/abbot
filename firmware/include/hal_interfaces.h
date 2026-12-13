@@ -105,6 +105,8 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
 hal_status_t hal_display_flush(void);
 hal_status_t hal_display_set_backlight(uint8_t level);             // 0~5 档
 uint8_t     hal_display_get_backlight(void);
+/* 背光诊断（临时）：1=BL 拉 GPIO 高，-1=恢复 LEDC，0=空操作 */
+void        hal_display_backlight_diag(int mode);
 /**
  * 背光从当前 PWM 占空比**平滑淡出**到 0（关机流程用）。
  * steps 为渐暗步数，每步延时 5ms（例如 30 步 ≈ 150ms）。

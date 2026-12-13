@@ -232,6 +232,29 @@ static void bl_pwm_write(uint8_t duty)
 #endif
 }
 
+/* 背光诊断：开机把 BL 拉成普通 GPIO 输出高电平，直接看屏幕亮不亮。
+ * PWM 无效而 GPIO 高电平有效 = LEDC 通道/定时器配置问题；
+ * 两者都无效 = 引脚不对或屏模块 BL 悬空。 */
+void hal_display_backlight_diag(int mode)
+{
+    if (mode == 0) {
+        return;
+    }
+    /* 先彻底释放 LEDC，避免与 GPIO 打架 */
+    ledcDetachPin(LCD_PIN_BL);
+    if (mode < 0) {
+        /* 恢复 LEDC 模式：重新配置通道并绑回引脚 */
+        bl_pwm_setup();
+        bl_pwm_write(0);
+        Serial.printf("[bl-diag] pin=%d back to LEDC (duty=0)\n", (int)LCD_PIN_BL);
+        return;
+    }
+    pinMode(LCD_PIN_BL, OUTPUT);
+    digitalWrite(LCD_PIN_BL, mode > 0 ? HIGH : LOW);
+    Serial.printf("[bl-diag] pin=%d set to %s (GPIO mode, LEDC detached)\n",
+                  (int)LCD_PIN_BL, mode > 0 ? "HIGH" : "LOW");
+}
+
 hal_status_t hal_display_set_freq(uint32_t hz)
 {
     lcd_bus_down();
