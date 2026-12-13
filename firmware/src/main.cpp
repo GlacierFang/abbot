@@ -66,6 +66,23 @@ void setup()
     hal_shared_init();
 
     /* 2. 屏幕 */
+    if (LCD_SPI_PROBE) {
+        /* 一刀切开「LovyanGFX 配置」与「SPI2 在 GPIO45/46 上是否可用」：
+         *   红 = 位翻转对照组（已知可用）
+         *   绿 = esp-idf spi_master 在 SPI2 上成功
+         *   蓝 = esp-idf spi_master 在 SPI3 上成功
+         * 哪个颜色出现，就说明那条路径通。 */
+        Serial.printf("[%s] SPI PROBE: bitbang RED -> SPI2 GREEN -> SPI3 BLUE\n", TAG);
+        hal_display_bitbang_begin();
+        hal_display_bitbang_fill_rgb565(0xF800);
+        Serial.printf("[%s] control: bitbang RED\n", TAG);
+        delay(2500);
+        hal_display_spi_probe(1, 0x07E0); /* 1 = SPI2_HOST */
+        delay(3500);
+        hal_display_spi_probe(2, 0x001F); /* 2 = SPI3_HOST */
+        Serial.printf("[%s] SPI PROBE done\n", TAG);
+        return;
+    }
     if (LCD_BITBANG_TEST) {
         /* 位翻转诊断：完全绕开 LovyanGFX / SPI2 外设，验证「接线 + 面板」这一层 */
         Serial.printf("[%s] BITBANG test mode: 不初始化 LovyanGFX\n", TAG);

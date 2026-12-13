@@ -45,11 +45,19 @@
 #define LCD_BITBANG_TEST 0
 
 /*
+ * SPI 外设直测：1 = 开机位翻转填红（对照）→ esp-idf spi_master 在 SPI2 填绿 →
+ * 在 SPI3 填蓝，并把每个 esp_err_t 打到串口。
+ * 位翻转能点亮而 LovyanGFX 1MHz 也白屏，说明问题在 SPI 外设这一层；
+ * 这个实验切分「LovyanGFX 配置」与「SPI2 在 GPIO45/46 上是否可用」。测完改回 0。
+ */
+#define LCD_SPI_PROBE 1
+
+/*
  * SPI 频率阶梯自测：1 = 开机按 1/2/4/8/16MHz 逐档初始化并整屏填色，
  * 屏上最后停住的颜色就代表能正常工作的最高频率（位翻转已证明面板与接线都没问题，
  * 白屏只出在 SPI2 外设路径，最可能是时钟太高）。测完改回 0。
  */
-#define LCD_FREQ_LADDER 1
+#define LCD_FREQ_LADDER 0
 #define LCD_PIN_BL     48   /* 背光 PWM */
 #define LCD_WIDTH      320
 #define LCD_HEIGHT     480

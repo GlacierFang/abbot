@@ -399,6 +399,155 @@ void hal_display_bitbang_blit_rgb565(int x, int y, int w, int h, const uint16_t 
 {
     bb_blit_rgb565(x, y, w, h, pixels);
 }
+/* ------------------------------------------------------------------
+ * SPI 外设直测（esp-idf spi_master，绕过 LovyanGFX）
+ *
+ * 事实基础：位翻转（纯 GPIO）能点亮整屏，而 LovyanGFX 哪怕 1MHz 也白屏。
+ * 说明问题不在频率、不在信号质量、不在接线，而在「SPI 外设这一层」。
+ * 这里直接调 esp-idf 的 spi_master：不开 DMA、轮询发送，把每个 esp_err_t 打出来。
+ *   SPI2 出绿 → LovyanGFX 的封装/配置有坑，换驱动层即可
+ *   SPI3 出蓝 → 这颗片子的 SPI2 在这组引脚上不可用，改用 SPI3
+ *   都不出    → 这组引脚跑不了硬件 SPI
+ * ------------------------------------------------------------------ */
+#include <driver/spi_master.h>
+#include <esp_err.h>
+
+static spi_device_handle_t s_probe_dev = NULL;
+
+static void probe_tx(const uint8_t *buf, size_t len)
+{
+    if (s_probe_dev == NULL || len == 0) {
+        return;
+    }
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length = len * 8;
+    t.tx_buffer = buf;
+    (void)spi_device_polling_transmit(s_probe_dev, &t);
+}
+
+static void probe_cmd(uint8_t c)
+{
+    digitalWrite(LCD_PIN_DC, LOW);
+    probe_tx(&c, 1);
+}
+
+static void probe_dat(const uint8_t *d, size_t n)
+{
+    digitalWrite(LCD_PIN_DC, HIGH);
+    probe_tx(d, n);
+}
+
+static void probe_dat8(uint8_t d) { probe_dat(&d, 1); }
+
+static void probe_dat16(uint16_t v)
+{
+    uint8_t b[2];
+    b[0] = (uint8_t)(v >> 8);
+    b[1] = (uint8_t)(v & 0xFF);
+    probe_dat(b, 2);
+}
+
+static void probe_vendor_init(void)
+{
+    probe_cmd(0x11); delay(120);
+    probe_cmd(0xF0); probe_dat8(0xC3);
+    probe_cmd(0xF0); probe_dat8(0x96);
+    probe_cmd(0x36); probe_dat8(LCD_MADCTL);
+    probe_cmd(0x3A); probe_dat8(0x05);
+    {
+        static const uint8_t d[8] = {0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33};
+        probe_cmd(0xE8);
+        for (int i = 0; i < 8; i++) { probe_dat8(d[i]); }
+    }
+    probe_cmd(0xC5); probe_dat8(0x27);
+    probe_cmd(0xC2); probe_dat8(0xA7);
+    {
+        static const uint8_t p[14] = {0xF0, 0x01, 0x06, 0x0F, 0x12, 0x1D, 0x36, 0x54,
+                                      0x44, 0x0C, 0x18, 0x16, 0x13, 0x15};
+        probe_cmd(0xE0);
+        for (int i = 0; i < 14; i++) { probe_dat8(p[i]); }
+    }
+    {
+        static const uint8_t n[14] = {0xF0, 0x01, 0x05, 0x0A, 0x0B, 0x07, 0x32, 0x44,
+                                      0x44, 0x0C, 0x18, 0x17, 0x13, 0x16};
+        probe_cmd(0xE1);
+        for (int i = 0; i < 14; i++) { probe_dat8(n[i]); }
+    }
+    probe_cmd(0xF0); probe_dat8(0x3C);
+    probe_cmd(0xF0); probe_dat8(0x69);
+    probe_cmd(0x29);
+}
+
+static void probe_fill(uint16_t color)
+{
+    uint8_t chunk[256]; /* 128 像素 */
+    for (int i = 0; i < 128; i++) {
+        chunk[i * 2] = (uint8_t)(color >> 8);
+        chunk[i * 2 + 1] = (uint8_t)(color & 0xFF);
+    }
+    probe_cmd(0x2A); probe_dat16(0); probe_dat16((uint16_t)(LCD_WIDTH - 1));
+    probe_cmd(0x2B); probe_dat16(0); probe_dat16((uint16_t)(LCD_HEIGHT - 1));
+    probe_cmd(0x2C);
+    uint32_t total = (uint32_t)LCD_WIDTH * (uint32_t)LCD_HEIGHT;
+    digitalWrite(LCD_PIN_DC, HIGH);
+    while (total > 0) {
+        uint32_t n = (total > 128) ? 128 : total;
+        probe_tx(chunk, (size_t)n * 2);
+        total -= n;
+    }
+}
+
+bool hal_display_spi_probe(int host_id, uint16_t color)
+{
+    pinMode(LCD_PIN_CS, OUTPUT);
+    pinMode(LCD_PIN_DC, OUTPUT);
+    pinMode(LCD_PIN_RST, OUTPUT);
+    pinMode(LCD_PIN_BL, OUTPUT);
+    digitalWrite(LCD_PIN_CS, HIGH);
+    digitalWrite(LCD_PIN_BL, HIGH);
+
+    spi_bus_config_t buscfg;
+    memset(&buscfg, 0, sizeof(buscfg));
+    buscfg.mosi_io_num = LCD_PIN_MOSI;
+    buscfg.miso_io_num = -1;
+    buscfg.sclk_io_num = LCD_PIN_SCLK;
+    buscfg.quadwp_io_num = -1;
+    buscfg.quadhd_io_num = -1;
+    buscfg.max_transfer_sz = 512;
+
+    esp_err_t e1 = spi_bus_initialize((spi_host_device_t)host_id, &buscfg, SPI_DMA_DISABLED);
+    Serial.printf("[spi-probe] host=%d mosi=%d sclk=%d cs=%d dc=%d bus_init=%d(%s)\n",
+                  host_id, (int)LCD_PIN_MOSI, (int)LCD_PIN_SCLK, (int)LCD_PIN_CS,
+                  (int)LCD_PIN_DC, (int)e1, esp_err_to_name(e1));
+    if (e1 != ESP_OK) {
+        return false;
+    }
+
+    spi_device_interface_config_t devcfg;
+    memset(&devcfg, 0, sizeof(devcfg));
+    devcfg.clock_speed_hz = 1000000;
+    devcfg.mode = 0;
+    devcfg.spics_io_num = LCD_PIN_CS;
+    devcfg.queue_size = 1;
+
+    s_probe_dev = NULL;
+    esp_err_t e2 = spi_bus_add_device((spi_host_device_t)host_id, &devcfg, &s_probe_dev);
+    Serial.printf("[spi-probe] host=%d add_device=%d(%s)\n", host_id, (int)e2, esp_err_to_name(e2));
+    if (e2 != ESP_OK) {
+        return false;
+    }
+
+    digitalWrite(LCD_PIN_RST, LOW);
+    delay(100);
+    digitalWrite(LCD_PIN_RST, HIGH);
+    delay(200);
+    probe_vendor_init();
+    Serial.printf("[spi-probe] host=%d init sent -> filling 0x%04X\n", host_id, color);
+    probe_fill(color);
+    Serial.printf("[spi-probe] host=%d fill done\n", host_id);
+    return true;
+}
 hal_status_t hal_display_init(void)
 {
     /* LovyanGFX 的 init() 负责发 ST7796S 的初始化序列（0x3A/0x36/0x11/0x29…）。
