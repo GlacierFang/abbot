@@ -81,6 +81,41 @@ static const char *entry_basename(const char *raw)
     return (slash != NULL) ? (slash + 1) : raw;
 }
 
+/* TF 卡读写回环自检 —— 挂载后立刻验「这张卡到底能不能读」。
+ *
+ * 为什么必须有：SD_MMC.begin() 的频率参数默认是 BOARD_MAX_SDMMC_FREQ（ESP32-S3 上 40MHz），
+ * 1bit 总线上这是超速运行。症状极具迷惑性：卡能认出来（card=30GB）、scaffold 写得进去，
+ * 但之后所有读都报 sdmmc_read_blocks failed (0x101 地址错)，连 FAT 表都读不出来 →
+ * open() 报 no permits for creation。所以「能挂上」不等于「能用」，必须写一段再读回来比对。
+ */
+static bool hal_storage_sd_rw_probe(void)
+{
+    const char *probe = "/.sdprobe";
+    uint8_t wbuf[64];
+    uint8_t rbuf[64];
+    for (size_t i = 0; i < sizeof(wbuf); i++) {
+        wbuf[i] = (uint8_t)(0xA5 ^ i);
+    }
+    File f = SD_MMC.open(probe, FILE_WRITE);
+    if (!f) {
+        return false;
+    }
+    size_t w = f.write(wbuf, sizeof(wbuf));
+    f.close();
+    if (w != sizeof(wbuf)) {
+        SD_MMC.remove(probe);
+        return false;
+    }
+    File r = SD_MMC.open(probe, FILE_READ);
+    if (!r) {
+        return false;
+    }
+    size_t n = r.read(rbuf, sizeof(rbuf));
+    r.close();
+    SD_MMC.remove(probe);
+    return n == sizeof(rbuf) && memcmp(wbuf, rbuf, sizeof(wbuf)) == 0;
+}
+
 static bool path_exists(const char *path)
 {
     File f = SD_MMC.open(path);
@@ -148,12 +183,35 @@ static uint64_t dir_usage(const char *dir_path, int depth)
 hal_status_t hal_storage_init_and_scaffold(void)
 {
     /* 引脚顺序：CLK 在前，CMD 在后（doc/02 §3.5） */
+    /* 引脚顺序：CLK 在前，CMD 在后（doc/02 §3.5） */
     SD_MMC.setPins(TF_PIN_CLK, TF_PIN_CMD, TF_PIN_D0);
-    if (!SD_MMC.begin("/sdcard", /* mode1bit = */ true)) {
-        Serial.printf("[%s] SD_MMC mount FAILED —— 切纯在线阅后即焚模式\n", TAG);
+    /* Arduino-ESP32 2.0.x 的签名：
+     *   begin(mountpoint, mode1bit, format_if_mount_failed, sdmmc_frequency, maxOpenFiles)
+     * 之前只传了前两个 → 频率走默认 BOARD_MAX_SDMMC_FREQ（ESP32-S3 上 40MHz），
+     * 1bit 总线超速 → 卡认得到、写得进去、之后读全挂（0x101 地址错）。
+     * 现在按 20 → 10 → 4MHz 逐级试，用读写回环自检挑出真能用的那个。
+     * （硬件侧建议：CMD/DATA 各加 10k 上拉 —— 板载 SD 槽常常没有。） */
+    static const int kSdFreqs[3] = {20000000, 10000000, 4000000};
+    bool mounted = false;
+    for (int i = 0; i < 3; i++) {
+        if (!SD_MMC.begin("/sdcard", /* mode1bit = */ true,
+                          /* format_if_mount_failed = */ false, kSdFreqs[i])) {
+            Serial.printf("[%s] SD_MMC mount FAILED @ %dMHz\n", TAG, kSdFreqs[i]);
+            continue;
+        }
+        if (hal_storage_sd_rw_probe()) {
+            Serial.printf("[%s] mounted, card=%uMB, sdclk=%dMHz (读写自检通过)\n",
+                         TAG, (unsigned)(SD_MMC.cardSize() / (1024 * 1024)), kSdFreqs[i]);
+            mounted = true;
+            break;
+        }
+        Serial.printf("[%s] SD_MMC @ %dMHz 读写自检失败，降频重试\n", TAG, kSdFreqs[i]);
+        SD_MMC.end();
+    }
+    if (!mounted) {
+        Serial.printf("[%s] SD_MMC 挂载失败 —— 切纯在线阅后即焚模式\n", TAG);
         return HAL_ERR_UNSUPPORTED;
     }
-    Serial.printf("[%s] mounted, card=%uMB\n", TAG, (unsigned)(SD_MMC.cardSize() / (1024 * 1024)));
 
     for (size_t i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); i++) {
         ensure_dir(kDirs[i]);
@@ -751,7 +809,7 @@ hal_status_t hal_storage_format_card(void)
     /* 第三参数 format_if_mount_failed=true：挂载失败且错误是
      * FR_NO_FILESYSTEM / FR_INT_ERR 时，IDF 会写分区表 + f_mkfs。 */
     if (!SD_MMC.begin("/sdcard", /* mode1bit = */ true,
-                      /* format_if_mount_failed = */ true)) {
+                      /* format_if_mount_failed = */ true, 20000000)) {
         Serial.printf("[%s] 格式化失败 —— 卡读不到（物理问题？）\n", TAG);
         g_card_maintenance = false;
         return HAL_ERR_UNSUPPORTED;
