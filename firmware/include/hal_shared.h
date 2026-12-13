@@ -34,6 +34,8 @@ extern "C" {
  * 调用方自己拿锁。AF 触发 + 状态轮询必须整段持锁，否则电量读会插进对焦序列中间。
  */
 SemaphoreHandle_t hal_i2c_mutex(void);
+void hal_display_request_redraw(void);
+bool hal_display_take_redraw_request(void);
 bool hal_i2c_acquire(void);
 void hal_i2c_release(void);
 #define HAL_I2C_LOCK_TIMEOUT_MS 100

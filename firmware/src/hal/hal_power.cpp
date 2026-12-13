@@ -201,6 +201,8 @@ hal_status_t hal_recover_after_sleep(void)
     } else {
         uint8_t restore = (s_pre_sleep_level > 0) ? s_pre_sleep_level : 3;
         hal_display_set_backlight(restore);
+        /* 面板刚重新初始化、GRAM 是白的；让 UI 核补画一帧整屏。 */
+        hal_display_request_redraw();
     }
 
     hal_audio_init();

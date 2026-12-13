@@ -447,7 +447,9 @@ async def api_download(req: Request, token: str = ""):
     target = (storage.root / rel_path).resolve()
     root = storage.root.resolve()
     # 路径白名单防穿越（verify_token 已查一层，这里再查一层实际落盘路径）
-    if not str(target).startswith(str(root)) or not target.is_file():
+    # 用公共前缀判断包含关系：startswith 会把 /data/storage_evil
+    # 误判为 /data/storage 的子路径（前缀相同但实际是兄弟目录）。
+    if not target.is_file() or os.path.commonpath([str(root), str(target)]) != str(root):
         return err(CODE_SIGN, f"资源不存在或路径非法：{rel_path}")
 
     sha = hashlib.sha256(target.read_bytes()).hexdigest()

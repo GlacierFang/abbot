@@ -75,20 +75,33 @@ hal_status_t hal_joystick_init(void)
 
     s_boot_ms = millis();
 
-    /* 动态中点校准：开机 300ms 内连采 20 次取均值。
-     * 此时摇杆处于静止归中状态，均值即本次运行的零点基准。 */
+    /* 动态中点校准：开机 300ms 内连采 20 次，取**中位数**。
+     * 用中位数而不是均值：开机瞬间若手指搭在摇杆上，均值会被明显带偏，
+     * 中位数只受少量异常样本影响。同时把离散度打出来，
+     * 离散过大说明校准时摇杆没静止，下次开机建议松手。 */
     const uint32_t t0 = millis();
-    long sum_x = 0, sum_y = 0;
+    int sx[20];
+    int sy[20];
     int n = 0;
     while (millis() - t0 < 300 && n < 20) {
-        sum_x += analogRead(JOY_PIN_VRX);
-        sum_y += analogRead(JOY_PIN_VRY);
+        sx[n] = analogRead(JOY_PIN_VRX);
+        sy[n] = analogRead(JOY_PIN_VRY);
         n++;
         delay(10);
     }
     if (n > 0) {
-        s_center_x = (int)(sum_x / n);
-        s_center_y = (int)(sum_y / n);
+        for (int i = 1; i < n; i++) {          /* 插入排序：n<=20，够用且无额外内存 */
+            int v = sx[i];
+            int j = i - 1;
+            while (j >= 0 && sx[j] > v) { sx[j + 1] = sx[j]; j--; }
+            sx[j + 1] = v;
+            v = sy[i];
+            j = i - 1;
+            while (j >= 0 && sy[j] > v) { sy[j + 1] = sy[j]; j--; }
+            sy[j + 1] = v;
+        }
+        s_center_x = sx[n / 2];
+        s_center_y = sy[n / 2];
         s_calibrated = true;
     } else {
         s_center_x = JOY_ADC_CENTER;
@@ -96,7 +109,11 @@ hal_status_t hal_joystick_init(void)
         s_calibrated = false;
     }
 
-    Serial.printf("[%s] center=(%d,%d) samples=%d\n", TAG, s_center_x, s_center_y, n);
+    const int spread_x = (n > 0) ? (sx[n - 1] - sx[0]) : 0;
+    const int spread_y = (n > 0) ? (sy[n - 1] - sy[0]) : 0;
+    Serial.printf("[%s] center=(%d,%d) samples=%d spread=(%d,%d)%s\n", TAG,
+                  s_center_x, s_center_y, n, spread_x, spread_y,
+                  (spread_x > 300 || spread_y > 300) ? "  <- 校准期间摇杆未静止" : "");
 
     s_dir = DIR_NONE;
     s_sw_pressed = false;

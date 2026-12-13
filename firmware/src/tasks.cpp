@@ -126,6 +126,11 @@ static void task_ui_fsm(void *arg)
 
         lv_tick_inc(5);
         lv_timer_handler();
+        /* 休眠唤醒：面板被重新初始化、GRAM 变白，而 LVGL 认为画面没变。
+         * 这里补一次整屏 invalidate，让下一帧把界面重新画满。 */
+        if (hal_display_take_redraw_request()) {
+            lv_obj_invalidate(lv_scr_act());
+        }
         /* 番茄钟等需要持续推进的界面状态（毫秒计数） */
         ui_router_tick();
         /* 升级自检心跳（doc/04）：界面核每转一圈打一个点。

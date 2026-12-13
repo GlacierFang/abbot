@@ -330,3 +330,24 @@ bool hal_i2c_read_reg8_raw(uint8_t dev, uint8_t reg, uint8_t *out, size_t len)
     /* 写一字节寄存器号 + 重复起始读 —— MAX17043 的读寄存器时序 */
     return hal_i2c_write_read_raw(dev, &reg, 1, out, len);
 }
+
+/* ---------- 唤醒后强制整屏重绘请求
+ * 浅休眠唤醒时面板被重新初始化、GRAM 回到默认白，
+ * 而 LVGL 认为画面没变、不会主动重画 —— 结果就是白屏。
+ * HAL 侧置位，UI 核取走并 lv_obj_invalidate(lv_scr_act())。
+ * HAL 不直接依赖 LVGL，用这个单向标志解耦。 ---------- */
+static volatile bool s_display_redraw_req = false;
+
+void hal_display_request_redraw(void)
+{
+    s_display_redraw_req = true;
+}
+
+bool hal_display_take_redraw_request(void)
+{
+    if (!s_display_redraw_req) {
+        return false;
+    }
+    s_display_redraw_req = false;
+    return true;
+}
