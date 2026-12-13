@@ -13,6 +13,17 @@
 #define LCD_PIN_MOSI   45   /* SDA  纯高阻输入脚, 无上拉 */
 #define LCD_PIN_SCLK   46   /* SCL  纯高阻输入脚, 无上拉 */
 #define LCD_PIN_CS     44   /* 片选, 低有效 */
+/*
+ * CS 的两种接法 —— 用哪个由 LCD_USE_HARDWARE_CS 决定：
+ *   1 = 软件控制 CS（引脚 44）；0 = CS 直接接地（硬件常选中，固件 pin_cs 置 -1）。
+ *
+ * 为什么留这个开关：GOOUUU ESP32-S3-CAM 板载 USB-UART 的 **TX 接在 GPIO44(U0RXD)** 上，
+ * 空闲时被外部驱动拉高 —— 与 CS 争用同一根线，CS 可能拉不低，
+ * 面板始终不被选中 → 表现为「背光亮但白屏」。
+ * ZJY350S0800TG22 是单 SPI 从设备，规格允许 CS 直接接地。
+ * **若把 CS 挪到任意 GND，这里改成 0。**
+ */
+#define LCD_USE_HARDWARE_CS 1
 #define LCD_PIN_DC     47   /* 数据/命令 */
 #define LCD_PIN_RST    21   /* 硬件复位 */
 #define LCD_PIN_BL     48   /* 背光 PWM */

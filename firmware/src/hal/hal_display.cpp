@@ -83,7 +83,8 @@ public:
         }
         {
             auto cfg = panel_.config();
-            cfg.pin_cs = LCD_PIN_CS;
+            /* CS 接地方案: pin_cs=-1 = 硬件常选中（配合 board_config.h 的 LCD_USE_HARDWARE_CS） */
+            cfg.pin_cs = LCD_USE_HARDWARE_CS ? LCD_PIN_CS : -1;
             cfg.pin_rst = LCD_PIN_RST;
             cfg.pin_busy = -1;
             cfg.panel_width = LCD_WIDTH;
@@ -95,7 +96,8 @@ public:
             cfg.offset_rotation = 0;
             cfg.dummy_read_pixel = 8;
             cfg.dummy_read_bits = 1;
-            cfg.readable = true;
+            /* 这块模组**没有 MISO**（pin_miso=-1），不可读 → 必须 false。 */
+            cfg.readable = false;
             cfg.dlen_16bit = false;
             cfg.bus_shared = false;
             panel_.config(cfg);
@@ -178,7 +180,7 @@ void hal_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
      * 先开写事务 -> 设窗口 -> 送像素 -> 等 DMA 收尾。 */
     s_display.startWrite();
     s_display.setAddrWindow(x, y, w, h);
-    s_display.writePixels((const uint8_t *)pixels, (size_t)w * (size_t)h * sizeof(uint16_t), true);
+    /* 第三参是 **swap**（LovyanGFX 1.1.16 LGFXBase.hpp:335 `writePixels(const void*, int32_t, bool swap)`），
     s_display.endWrite();
 }
 
