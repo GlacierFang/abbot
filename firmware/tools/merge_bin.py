@@ -72,6 +72,12 @@ def main():
     ap.add_argument("--partitions-csv", required=True)
     ap.add_argument("--flash-params", default="keep", choices=["keep", "qio", "qout", "dio", "dout"],
                     help="是否改写镜像头的 flash 模式；默认 keep（不动构建产物自带的值）")
+    # 旧参数（esptool 时代的习惯用法）保留为**废弃的 no-op**：
+    # 脚本重写后 CI 里若还传这些参数，不该把整条流水线打挂 ——
+    # 但必须打印告警，免得有人以为 flash 模式真的被改了。
+    ap.add_argument("--flash-mode", dest="legacy_flash_mode", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--flash-size", dest="legacy_flash_size", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--flash-freq", dest="legacy_flash_freq", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--flash-args", default=None, help="烧录参数表输出路径")
     a = ap.parse_args()
 
@@ -90,6 +96,10 @@ def main():
     if boot_params is not None and app_params is not None and boot_params != app_params:
         print("merge_bin: 致命 —— bootloader 与 app 的 flash 参数不一致，不产出", file=sys.stderr)
         return 1
+
+    if a.legacy_flash_mode or a.legacy_flash_size or a.legacy_flash_freq:
+        print("警告: --flash-mode/--flash-size/--flash-freq 已废弃 —— "
+              "flash 模式由构建产物决定，本脚本默认不动它（keep）")
 
     if a.flash_params != "keep":
         mode = {"qio": 0, "qout": 1, "dio": 2, "dout": 3}[a.flash_params]

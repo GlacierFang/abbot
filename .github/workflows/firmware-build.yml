@@ -619,7 +619,6 @@ jobs:
             --partitions-bin "$B/partitions.bin" \
             --app "$B/firmware.bin" \
             --partitions-csv ota_partitions.csv \
-            --flash-mode qio --flash-size 16MB --flash-freq 40m \
             --flash-args dist/flash_args.txt
           echo "  merged-firmware.bin  $(wc -c < dist/merged-firmware.bin) 字节（整包，烧录地址 0x0）" >> dist/manifest.txt
           echo "  flash_args.txt  $(wc -c < dist/flash_args.txt) 字节" >> dist/manifest.txt
