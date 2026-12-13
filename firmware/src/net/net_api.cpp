@@ -461,6 +461,8 @@ static bool net_register_proof(const char *device_id, char out[NC_SIGNATURE_HEX_
                               strlen(device_id), out) == NC_OK;
 }
 
+void net_wifi_selfcheck(void);   /* 定义在文件末尾，连上 WiFi 后调用 */
+
 static void net_gateway(char *host, size_t host_cap, char *mount, size_t mount_cap)
 {
     nvs_get_str(NVS_NS_AUTH, NVS_KEY_HOST, host, host_cap, DEFAULT_GATEWAY_HOST);
@@ -686,6 +688,7 @@ int net_wifi_connect_poll(void)
         nvs_set_str(NVS_NS_WIFI, "ssid", g_conn_ssid_cur);
         nvs_set_str(NVS_NS_WIFI, "pass", g_conn_pass_cur);
         Serial.printf("[%s] wifi connected: %s\n", NET_TAG, g_conn_ssid_cur);
+        net_wifi_selfcheck();   /* 连上就自检一次：IP/网关/DNS/解析/连接 */
         g_conn_result = 1;
         g_conn_result_seq++;
         return 1;
@@ -2084,4 +2087,40 @@ bool net_study_voice(const char *context_page, const char *pack_id, const char *
     bool ok = net_post_encrypted_json(NR_PATH_VOICE, plain, out_biz_code, out_resp_json);
     free(plain);
     return ok;
+}
+
+/* --------------------------------------------------------------- 网络自检
+ * 排查"设备连不上网关"：把 IP / 网关 / DNS / 域名解析 / TCP 连接
+ * 四个环节分别打印出来，一眼看出是 DNS 还是路由。
+ * 只在开机后调用一次，不进热路径。 */
+void net_wifi_selfcheck(void)
+{
+    if (WiFi.status() != WL_CONNECTED) {
+        Serial.printf("[%s] selfcheck: wifi not connected\n", NET_TAG);
+        return;
+    }
+    IPAddress ip = WiFi.localIP();
+    IPAddress gw = WiFi.gatewayIP();
+    IPAddress dns = WiFi.dnsIP();
+    Serial.printf("[%s] selfcheck: ip=%u.%u.%u.%u gw=%u.%u.%u.%u dns=%u.%u.%u.%u\n", NET_TAG,
+                  ip[0], ip[1], ip[2], ip[3], gw[0], gw[1], gw[2], gw[3],
+                  dns[0], dns[1], dns[2], dns[3]);
+
+    char host[128] = {0};
+    char mount[64] = {0};
+    net_gateway(host, sizeof host, mount, sizeof mount);
+    IPAddress resolved;
+    bool ok = WiFi.hostByName(host, resolved);
+    if (!ok) {
+        Serial.printf("[%s] selfcheck: DNS FAILED for %s\n", NET_TAG, host);
+        return;
+    }
+    Serial.printf("[%s] selfcheck: %s -> %u.%u.%u.%u:%d\n", NET_TAG, host,
+                  resolved[0], resolved[1], resolved[2], resolved[3], (int)GATEWAY_PORT);
+    WiFiClient probe;
+    bool conn = probe.connect(resolved, GATEWAY_PORT, 3000);
+    Serial.printf("[%s] selfcheck: tcp connect %s\n", NET_TAG, conn ? "OK" : "FAILED");
+    if (conn) {
+        probe.stop();
+    }
 }

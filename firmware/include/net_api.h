@@ -442,6 +442,9 @@ audio_fetch_result_t net_fetch_audio_asset(const char *audio_url, const char *sa
 int net_dispatch(const net_request_t *req, char **out_resp_json);
 
 #ifdef __cplusplus
+
+/* 网络自检（排查设备连不上网关：IP/网关/DNS/解析/连接） */
+void net_wifi_selfcheck(void);
 }
 #endif
 
