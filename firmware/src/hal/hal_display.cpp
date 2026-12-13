@@ -268,6 +268,12 @@ static void lcd_bus_down(void)
 
 static void lcd_set_window(int x, int y, int w, int h)
 {
+    /* 关键：DC 是普通 GPIO，不是 SPI 事务的一部分。
+     * 若上一块像素还在异步发送中就去发窗口命令，DC 会被拉低，
+     * 正在传输的剩余像素字节就会被面板当成命令解析 —— 画面全花。
+     * 所以改 DC 之前必须先收干在途传输。
+     * （LVGL 渲染下一块与本次发送仍然重叠：渲染发生在 drain 之前。） */
+    lcd_drain();
     lcd_cmd(0x2A); lcd_dat16((uint16_t)x); lcd_dat16((uint16_t)(x + w - 1));
     lcd_cmd(0x2B); lcd_dat16((uint16_t)y); lcd_dat16((uint16_t)(y + h - 1));
     lcd_cmd(0x2C);
