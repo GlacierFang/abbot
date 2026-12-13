@@ -180,7 +180,14 @@ void hal_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
      * 先开写事务 -> 设窗口 -> 送像素 -> 等 DMA 收尾。 */
     s_display.startWrite();
     s_display.setAddrWindow(x, y, w, h);
-    /* 第三参是 **swap**（LovyanGFX 1.1.16 LGFXBase.hpp:335 `writePixels(const void*, int32_t, bool swap)`），
+    /* 第三参是 **swap**（LovyanGFX 1.1.16 LGFXBase.hpp:335
+     * `writePixels(const void*, int32_t, bool swap)`），不是 DMA 开关（DMA 走 writePixelsDMA）。
+     *
+     * 这条链路的字节序约定：lv_conf.h 的 LV_COLOR_16_SWAP=1 → LVGL 帧缓冲与
+     * boot_image.c / wifi_bg.c 等静态图都按**大端（MSB 先行）**存放 —— 那正是
+     * ST7796S 要的顺序。若这里再传 swap=true 就是交换两次 = 净效果等于没交换
+     * → 全部偏色。故必须传 false：按内存原样送出，MSB 先行。 */
+    s_display.writePixels((const uint8_t *)pixels, (size_t)w * (size_t)h * sizeof(uint16_t), false);
     s_display.endWrite();
 }
 
