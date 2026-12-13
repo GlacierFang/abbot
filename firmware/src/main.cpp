@@ -56,40 +56,6 @@ void setup()
      */
     bool peripherals_ok = true;
 
-    /* 0. 引脚探针（诊断用，LCD_PIN_PROBE=1 时开）
-     *
-     * 目的：**验证「核心板的某个 GPIO」与「面板的哪根针」是不是同一根线**
-     *（排线插错位时，线看着全接好了，但信号全错位 —— 面板一个像素都不动）。
-     *
-     * 用法：万用表**直流档**，表笔搭在面板某一根针脚上，看着串口播报；
-     * 串口说「GPIO45 HIGH」时，电压就应该是 3.3V —— 说明面板这根针确实是 GPIO45。
-     * 每档保持 8 秒（静态电平，万用表读数稳定，不用盯瞬时摆动），整轮两遍。
-     * 屏幕接线: 探针 GPIO 与面板针脚对应关系见每行提示。
-     */
-    if (LCD_PIN_PROBE) {
-        const uint8_t kProbePins[6] = {LCD_PIN_BL, LCD_PIN_CS, LCD_PIN_MOSI, LCD_PIN_SCLK, LCD_PIN_DC, LCD_PIN_RST};
-        const char *kProbeNames[6] = {"BLK(背光)", "CS(片选)", "SDA(MOSI)", "SCL(SCLK)", "DC(数据/命令)", "RES(复位)"};
-        for (int round = 0; round < 2; round++) {
-            Serial.printf("[%s] ===== PROBE 第 %d/2 轮 =====
-", TAG, round + 1);
-            for (int i = 0; i < 6; i++) {
-                pinMode(kProbePins[i], OUTPUT);
-                Serial.printf("[%s] PROBE GPIO%u = %s -> HIGH 8s（表笔搭面板 %s 脚，应读 3.3V）
-",
-                             TAG, (unsigned)kProbePins[i], kProbeNames[i], kProbeNames[i]);
-                digitalWrite(kProbePins[i], HIGH);
-                delay(8000);
-                Serial.printf("[%s] PROBE GPIO%u = %s -> LOW 8s（同一根脚，应读 0V）
-",
-                             TAG, (unsigned)kProbePins[i], kProbeNames[i]);
-                digitalWrite(kProbePins[i], LOW);
-                delay(8000);
-            }
-        }
-        Serial.printf("[%s] PROBE done, entering normal boot
-", TAG);
-    }
-
     /* 1. 共享设施：总线锁 + 队列 + I2C 总线 */
     hal_shared_init();
 
