@@ -41,6 +41,7 @@ typedef enum {
     CALL_ENQUEUE,
     CALL_ENQUEUE_VOICE,
     CALL_CITY,
+    CALL_IDENTIFY,
 } call_t;
 
 static call_t g_last_call = CALL_NONE;
@@ -74,6 +75,20 @@ static char *make_resp(void)
     return p;
 }
 
+bool net_study_identify(const uint8_t *jpg_data, size_t jpg_len,
+                        int *out_biz_code, char **out_resp_json)
+{
+    (void)jpg_data;
+    g_last_call = CALL_IDENTIFY;
+    g_last_jpg_len = jpg_len;
+    if (out_biz_code != NULL) {
+        *out_biz_code = 0;
+    }
+    if (out_resp_json != NULL) {
+        *out_resp_json = make_resp();
+    }
+    return g_solve_ok;
+}
 bool net_study_solve(const char *session_id, const char *pack_id, const char *card_id,
                      const uint8_t *jpg_data, size_t jpg_len,
                      const uint8_t *pcm_data, size_t pcm_len, uint8_t hint_level,
@@ -264,6 +279,19 @@ int main(void)
     CHECK(g_last_jpg_len == 8, "图片长度原样传下去");
     CHECK(g_last_hint == 2, "hint_level 原样传下去");
     CHECK(resp != NULL && strcmp(resp, "{\"ok\":1}") == 0, "业务明文原样返回");
+    free(resp);
+    resp = NULL;
+
+    /* 1b. 识物：走同一个拍照入口，但路由到 study/identify */
+    reset();
+    memset(&req, 0, sizeof req);
+    req.op = NET_OP_IDENTIFY;
+    req.jpg = (uint8_t *)"JPEGDATA";
+    req.jpg_len = 8;
+    rc = net_dispatch(&req, &resp);
+    CHECK(g_last_call == CALL_IDENTIFY, "op=识物 路由到 study/identify");
+    CHECK(rc == 0, "识物返回业务码 0");
+    CHECK(g_last_jpg_len == 8, "识物图片长度原样传下去");
     free(resp);
     resp = NULL;
 
