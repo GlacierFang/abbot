@@ -191,6 +191,26 @@ def _parse_identify_payload(raw: str) -> Dict[str, Any]:
     return data
 
 
+# 语音播报要念的文本里不能有 Markdown 标记：屏幕渲染靠它们，朗读不需要。
+# 实测 **植物"吃"二氧化碳** 这种会原样进 TTS，念出来是怪停顿或「星号」。
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_MD_INLINE_RE = re.compile(r"[*_`~]+")
+_MD_LINE_RE = re.compile(r"^\s*(#{1,6}\s*|>\s*|[-+*]\s+|\d+[.)]\s+)", re.M)
+
+
+def _plain_for_speech(text: str) -> str:
+    """把一段 Markdown 变成适合朗读的纯文本（不动用于显示的原字段）。"""
+    t = str(text or "")
+    t = _MD_LINK_RE.sub(r"\1", t)
+    t = t.replace("```", " ")
+    t = _MD_INLINE_RE.sub("", t)
+    t = _MD_LINE_RE.sub("", t)
+    t = re.sub(r"\s*\n\s*", "，", t)
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    t = re.sub(r"[，。]{2,}", "。", t)
+    return t.strip(" ，")
+
+
 class Router:
     """AI 路由（进程级单例由 get_router() 提供）。"""
 
@@ -782,7 +802,10 @@ class Router:
     # ------------------------------------------------------------ 语音播报
     def _attach_audio(self, device_id: str, result: Dict[str, Any]) -> None:
         """把 speech_text 合成成音频并挂上签名下载地址（失败不拖垮主流程）。"""
-        text = str(result.get("speech_text") or "").strip()
+        # 播报用纯文本：显示字段 display_markdown 保留 Markdown，
+        # 但念出来的东西不该带 ** 和 #。
+        text = _plain_for_speech(result.get("speech_text"))
+        result["speech_text"] = text  # 一并回给设备，状态行显示也干净
         if not text:
             result.setdefault("has_audio", False)
             return
