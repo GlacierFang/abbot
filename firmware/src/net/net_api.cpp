@@ -254,6 +254,16 @@ static void nvs_set_str(const char *ns, const char *key, const char *value)
     prefs.putString(key, value);
     prefs.end();
 }
+
+static void nvs_remove_key(const char *ns, const char *key)
+{
+    Preferences prefs;
+    if (!prefs.begin(ns, false)) {
+        return;
+    }
+    prefs.remove(key);
+    prefs.end();
+}
 static uint64_t nvs_get_u64(const char *ns, const char *key, uint64_t fallback)
 {
     char buf[32];
@@ -966,6 +976,15 @@ bool net_is_paired(void)
 {
     uint8_t secret[NC_SECRET_LEN];
     return net_load_secret(secret);
+}
+
+/* 管理台把设备删了以后：本机 NVS 里的旧密钥还在 → 以为已配对 →
+ * 永远不再走登记接口 → 服务端一直回「设备未登记（4001）」死锁。
+ * 收到 4001 时清掉旧密钥，让自动登记流程重新跑一遍（Wi-Fi 等其它 NVS 不动）。 */
+void net_clear_secret(void)
+{
+    nvs_remove_key(NVS_NS_AUTH, NVS_KEY_SECRET);
+    Serial.printf("[%s] 旧设备密钥已清除\n", NET_TAG);
 }
 
 bool net_auto_register(void)

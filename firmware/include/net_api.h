@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.11"  /* 相机任务唤醒修复 + 录音电平条 */
+#define NET_FW_VERSION "1.0.12"  /* 被服务端判定未登记时自动清旧密钥并重新登记 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
@@ -318,6 +318,7 @@ bool net_auto_register(void);
 
 /** 本机是否已持有设备密钥（NVS 里有 `device_secret`）。 */
 bool net_is_paired(void);
+void net_clear_secret(void);
 
 /* ===================== 端云加密通信 ===================== */
 /**
