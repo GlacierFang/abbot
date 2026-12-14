@@ -690,7 +690,14 @@ async def admin_login(req: Request):
 
 @app.post("/admin/api/logout")
 async def admin_logout(req: Request):
-    """退出登录（清除 Session Cookie）。"""
+    """退出登录（清除 Session Cookie）。
+
+    这里**故意不要求有效会话**：会话过期时用户也得能把残留 cookie 清掉，
+    否则会卡在「已失效但还是登不出去」。但 CSRF 头要查 —— 否则第三方页面
+    可以悄悄把你踢下线（配合 SameSite=Strict 这是第二道闸）。
+    """
+    if (fail := _require_csrf(req)):
+        return fail
     token = req.cookies.get(SESSION_COOKIE, "") or req.headers.get("X-Session", "")
     _SESSIONS.pop(token, None)
     _sessions_save()
