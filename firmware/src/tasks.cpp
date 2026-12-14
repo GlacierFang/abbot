@@ -766,16 +766,19 @@ static void task_net_worker(void *arg)
             cmd.payload_len = resp ? (uint32_t)strlen(resp) : 0;
             xQueueSend(hal_ui_command_queue(), &cmd, 0);
 
-            /* 服务端说「设备未登记」（管理台把设备删了）：本机还留着旧密钥，
-             * 会永远以为已配对 → 永不重新登记 → 死锁。清掉旧密钥，下一轮自动登记。 */
-            if (biz == 4001 && paired) {
-                Serial.printf("[tasks] 服务端说设备未登记 → 清旧密钥，准备重新登记\n");
-                net_clear_secret();
-                paired = false;
-            }
             if (!paired) {
                 paired = net_is_paired();
             }
+        }
+
+        /* 服务端回 4002「设备未登记」（管理台删了设备）：本机还留着旧密钥 →
+         * 以为已配对 → 永不重新登记 → 死锁。清旧密钥，让它重新自动登记。
+         * 标志可能由任意加密请求置位（bootstrap / 时钟上报都走那条路），
+         * 所以放在循环级检查，不放在某个请求分支里。 */
+        if (net_take_unregistered() && paired) {
+            Serial.printf("[tasks] 服务端说设备未登记 → 清旧密钥，准备重新登记\n");
+            net_clear_secret();
+            paired = false;
         }
 
         if (!paired) {

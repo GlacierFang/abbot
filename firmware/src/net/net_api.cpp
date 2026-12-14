@@ -110,6 +110,8 @@ static char g_city_code[16] = { 0 };
 
 /* 共享响应缓冲：只由 net 任务串行使用，不做重入保护 */
 static char g_resp[NET_RESP_BUF_SIZE];
+/* 服务端返回 4002「设备未登记」时置位（见 net_post_encrypted_json） */
+static bool s_unregistered_seen = false;
 
 /* ===================== 小工具 ===================== */
 
@@ -987,6 +989,13 @@ void net_clear_secret(void)
     Serial.printf("[%s] 旧设备密钥已清除\n", NET_TAG);
 }
 
+bool net_take_unregistered(void)
+{
+    bool v = s_unregistered_seen;
+    s_unregistered_seen = false;
+    return v;
+}
+
 bool net_auto_register(void)
 {
     /* 自动登记：设备自报身份，网关幂等签发密钥（doc/04 §1.2）。
@@ -1834,6 +1843,12 @@ bool net_post_encrypted_json(const char *api_path, const char *plain_req_json,
         if (parsed.resp_signature[0] == '\0') {
             /* 没签名头 = 网关在鉴权阶段就拒了（那时 payload 必为空，不解密） */
             Serial.printf("[%s] 响应无签名（鉴权阶段被拒？）code=%d\n", NET_TAG, biz_code);
+            /* 4002 = 服务端「设备未登记」（管理台把设备删了）。
+             * 这个码要传给上层：本机还留着旧密钥 → 以为已配对 → 永不重新登记。
+             * 置个标志，由任务循环清密钥 + 重新走自动登记。 */
+            if (biz_code == 4002) {
+                s_unregistered_seen = true;
+            }
         } else if (nc_verify_response(ts, (const uint8_t *)parsed.body, parsed.body_len,
                                       parsed.resp_signature, secret) != NC_OK) {
             Serial.printf("[%s] 响应验签失败\n", NET_TAG);

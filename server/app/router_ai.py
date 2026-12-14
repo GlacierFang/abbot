@@ -40,6 +40,7 @@ from app.storage import get_storage
 # ---------------------------------------------------------------- 业务码
 CODE_OK = 0
 CODE_SIGN = 4001
+CODE_UNREGISTERED = 4002   # 设备被管理台删了：换一个独立码，固件据此清旧密钥重登记
 CODE_ASR = 4003
 CODE_PROFILE = 4004
 CODE_QUOTA = 4291

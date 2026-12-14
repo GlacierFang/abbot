@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.12"  /* 被服务端判定未登记时自动清旧密钥并重新登记 */
+#define NET_FW_VERSION "1.0.13"  /* 4002 未登记码 → 清旧密钥重新登记（上一版的 4001 判断抓不到） */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
@@ -319,6 +319,8 @@ bool net_auto_register(void);
 /** 本机是否已持有设备密钥（NVS 里有 `device_secret`）。 */
 bool net_is_paired(void);
 void net_clear_secret(void);
+/** 取走并清除「服务端说未登记(4002)」标志。 */
+bool net_take_unregistered(void);
 
 /* ===================== 端云加密通信 ===================== */
 /**

@@ -49,6 +49,7 @@ from app.router_ai import (
     CODE_PROFILE,
     CODE_QUOTA,
     CODE_SIGN,
+    CODE_UNREGISTERED,
     CODE_UPSTREAM,
     RouterError,
     derive_grade_anchor,
@@ -164,7 +165,7 @@ def _authenticate(req: Request, raw_body: bytes) -> Tuple[str, str, Optional[JSO
         return "", "", err(CODE_SIGN, "缺少设备标识")
     secret = _device_secret(device_id)
     if not secret:
-        return "", "", err(CODE_SIGN, f"设备未登记：{device_id}")
+        return "", "", err(CODE_UNREGISTERED, f"设备未登记：{device_id}")
     path = req.url.path  # 不含域名的纯路径
     try:
         security.verify_request(req.method, path, timestamp, raw_body, signature, secret)
@@ -425,7 +426,7 @@ async def api_device_clock(req: Request):
         "updated_at": _now_iso(),
     }
     if not get_storage().set_device_clock(device_id, clock):
-        return err(CODE_PROFILE, f"设备未登记：{device_id}", secret, ts,
+        return err(CODE_UNREGISTERED, f"设备未登记：{device_id}", secret, ts,
                    "学习助手未连接，正在自动重试")
 
     print(f"[api] 设备上报时钟：{device_id} {local_time} ({source})")
@@ -443,7 +444,7 @@ async def api_download(req: Request, token: str = ""):
         return err(CODE_SIGN, "缺少设备标识")
     secret = _device_secret(device_id)
     if not secret:
-        return err(CODE_SIGN, f"设备未登记：{device_id}")
+        return err(CODE_UNREGISTERED, f"设备未登记：{device_id}")
     try:
         rel_path = security.verify_token(token, device_id, secret)
     except security.SecurityError as exc:
@@ -589,7 +590,7 @@ async def api_ota_check(req: Request, device_id: str = "", current_ver: str = ""
     signature = req.headers.get("X-Signature", "")
     secret = _device_secret(device_id) if device_id else None
     if not secret:
-        return err(CODE_SIGN, "设备未登记")
+        return err(CODE_UNREGISTERED, "设备未登记")
     try:
         security.verify_request(req.method, req.url.path, timestamp, raw, signature, secret)
     except security.SecurityError as exc:
