@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.9"  /* 摇杆 ADC 诊断重挂 + 重挂成功则修正中点 */
+#define NET_FW_VERSION "1.0.10"  /* 启动第一行打版本号，便于确认到底跑的是哪一版 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。

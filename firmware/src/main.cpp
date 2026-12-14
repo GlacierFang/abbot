@@ -20,6 +20,7 @@
 #include "board_config.h"
 #include "hal_interfaces.h"
 #include "hal_shared.h"
+#include "net_api.h"
 #include "ota_client.h"
 #include "ui_boot_screen.h"
 
@@ -36,6 +37,8 @@ void setup()
     Serial.println();
     Serial.printf("[%s] boot, chip=%s rev=%d\n", TAG,
                   ESP.getChipModel(), ESP.getChipRevision());
+    /* 版本号第一行就打出来：今晚已经两次分不清设备跑的是哪一版了 */
+    Serial.printf("[%s] fw=%s\n", TAG, NET_FW_VERSION);
     Serial.printf("[%s] flash=%dMB psram=%dMB\n", TAG,
                   (int)(ESP.getFlashChipSize() / (1024 * 1024)),
                   (int)(ESP.getPsramSize() / (1024 * 1024)));
