@@ -38,9 +38,13 @@ from PIL import Image
 SCREEN_W, SCREEN_H = 320, 480
 
 # ===================== 网格几何（页面坐标，y=0 是屏幕顶） =====================
-ICON_SIZE = 96
-COL_X = (8, 112, 216)          # 3 列，96 宽 + 8 间距，左右各留 8
-ROW_Y = (160, 286)            # 2 行图标顶边
+# 4 列 x 2 行 = 8 格，用 7 格（2026-12-14 加入「识物」）。
+# 4 列放不下 96 宽（4*96=384 > 320），图标缩到 72：
+#   4*72 = 288，左右各留 8，三处间距 (320-288-16)/3 取 5/5/6。
+ICON_SIZE = 72
+HOME_COLS = 4
+COL_X = (8, 85, 162, 239)
+ROW_Y = (158, 262)            # 2 行图标顶边
 LABEL_GAP = 4                 # 图标底边到名称顶边的间距
 
 # 图标文件 → 格子序号（row-major 0..5）
@@ -50,7 +54,8 @@ ICONS = (
     ("ic_cards.png", 2),      # 学科卡片
     ("ic_books.png", 3),      # 电子书架
     ("ic_pomodoro.png", 4),   # 专注番茄
-    ("ic_settings.png", 5),   # 系统设置
+    ("ic_identify.png", 5),   # 识物
+    ("ic_settings.png", 6),   # 系统设置
 )
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # firmware/
@@ -149,8 +154,8 @@ def gen_icons():
         icon = Image.open(os.path.join(UI_DIR, "icons", fname)).convert("RGBA")
         if icon.size != (ICON_SIZE, ICON_SIZE):
             icon = icon.resize((ICON_SIZE, ICON_SIZE), Image.LANCZOS)
-        col = idx % 3
-        row = idx // 3
+        col = idx % HOME_COLS
+        row = idx // HOME_COLS
         x0 = COL_X[col]
         y0 = ROW_Y[row]
         # 底图 = 壁纸对应区域；图标按 alpha 合成上去
@@ -163,7 +168,7 @@ def gen_icons():
     h_path = os.path.join(ROOT, "include", "ui_home_icons.h")
 
     with open(c_path, "w", encoding="utf-8") as f:
-        f.write("/* 首页 6 个功能图标 (96x96 RGB565)\n")
+        f.write("/* 首页 %d 个功能图标 (%dx%d RGB565)\n" % (len(ICONS), ICON_SIZE, ICON_SIZE))
         f.write(" *\n")
         f.write(" * 由 tools/gen_home_assets.py 自动生成, **不要手改**。\n")
         f.write(" *\n")
@@ -181,51 +186,49 @@ def gen_icons():
                 f.write(",\n" if i + 12 < len(values) else "\n")
             f.write("};\n\n")
 
+    hdr = []
+    a = hdr.append
+    a("/*")
+    a(" * ui_home_icons.h —— 首页 %d 个功能图标" % len(ICONS))
+    a(" *")
+    a(" * 由 tools/gen_home_assets.py 自动生成 —— 不要手改。")
+    a(" * 改网格位置要改 tools/gen_home_assets.py 里的 COL_X / ROW_Y 后重跑脚本。")
+    a(" *")
+    a(" * 图标数组是 RGB565、LVGL 原生 16 位色内存布局（与 wifi_bg.c 同一约定），")
+    a(" * 可直接作为 lv_img_dsc_t (LV_IMG_CF_TRUE_COLOR) 的数据源。")
+    a(" * 每张图标已在构建期合成到背景图上对应的区域，故为不透明图。")
+    a(" */")
+    a("#pragma once")
+    a("")
+    a("#include <stdint.h>")
+    a("")
+    a("#ifdef __cplusplus")
+    a("extern " + chr(34) + "C" + chr(34) + " {")
+    a("#endif")
+    a("")
+    a("#define UI_HOME_ICON_W %d" % ICON_SIZE)
+    a("#define UI_HOME_ICON_H %d" % ICON_SIZE)
+    a("#define UI_HOME_ICON_PIXELS (UI_HOME_ICON_W * UI_HOME_ICON_H)")
+    a("#define UI_HOME_ICON_COUNT %d" % len(ICONS))
+    a("")
+    a("/* 网格几何（页面坐标，y=0 是屏幕顶） */")
+    for _i, _x in enumerate(COL_X):
+        a("#define UI_HOME_COL_X%d %d" % (_i, _x))
+    for _i, _y in enumerate(ROW_Y):
+        a("#define UI_HOME_ROW_Y%d %d" % (_i, _y))
+    a("#define UI_HOME_GRID_COLS %d" % HOME_COLS)
+    a("#define UI_HOME_GRID_ROWS %d" % len(ROW_Y))
+    a("/* 图标底边到名称顶边的间距 */")
+    a("#define UI_HOME_LABEL_GAP %d" % LABEL_GAP)
+    a("")
+    for _i in range(len(ICONS)):
+        a("extern const uint16_t ui_home_icon_%d[UI_HOME_ICON_PIXELS];" % _i)
+    a("")
+    a("#ifdef __cplusplus")
+    a("}")
+    a("#endif")
     with open(h_path, "w", encoding="utf-8") as f:
-        f.write("""/*
- * ui_home_icons.h —— 首页 6 个功能图标
- *
- * 由 tools/gen_home_assets.py 自动生成 —— **不要手改**。
- * 改网格位置要改 tools/gen_home_assets.py 里的 COL_X / ROW_Y 后重跑脚本。
- *
- * 图标数组是 RGB565、LVGL 原生 16 位色内存布局（与 src/ui/wifi_bg.c 同一约定），
- * 可直接作为 lv_img_dsc_t (LV_IMG_CF_TRUE_COLOR) 的数据源。
- * 每张图标已在构建期合成到背景图上对应的区域，故为不透明图。
- */
-#pragma once
-
-#include <stdint.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-#define UI_HOME_ICON_W %d
-#define UI_HOME_ICON_H %d
-#define UI_HOME_ICON_PIXELS (UI_HOME_ICON_W * UI_HOME_ICON_H)
-#define UI_HOME_ICON_COUNT 6
-
-/* 网格几何（页面坐标，y=0 是屏幕顶） */
-#define UI_HOME_COL_X0 %d
-#define UI_HOME_COL_X1 %d
-#define UI_HOME_COL_X2 %d
-#define UI_HOME_ROW_Y0 %d
-#define UI_HOME_ROW_Y1 %d
-/* 图标底边到名称顶边的间距 */
-#define UI_HOME_LABEL_GAP %d
-
-extern const uint16_t ui_home_icon_0[UI_HOME_ICON_PIXELS];
-extern const uint16_t ui_home_icon_1[UI_HOME_ICON_PIXELS];
-extern const uint16_t ui_home_icon_2[UI_HOME_ICON_PIXELS];
-extern const uint16_t ui_home_icon_3[UI_HOME_ICON_PIXELS];
-extern const uint16_t ui_home_icon_4[UI_HOME_ICON_PIXELS];
-extern const uint16_t ui_home_icon_5[UI_HOME_ICON_PIXELS];
-
-#ifdef __cplusplus
-}
-#endif
-""" % (ICON_SIZE, ICON_SIZE,
-       COL_X[0], COL_X[1], COL_X[2], ROW_Y[0], ROW_Y[1], LABEL_GAP))
+        f.write(chr(10).join(hdr) + chr(10))
     print("home_icons.c %d 张 x %d px" % (len(arrays), ICON_SIZE * ICON_SIZE))
 
 

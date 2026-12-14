@@ -347,6 +347,9 @@ void ui_pages_keyboard_leave(void);
  */
 void ui_pages_set_status(const char *weather, const char *wifi, int battery_pct);
 
+/* 顶栏时钟（24 小时制）：UI 任务每轮调一次，内部只在分钟变化时重绘。 */
+void ui_pages_clock_refresh(void);
+
 /* ---------- 学科卡片（doc/04 §四） ---------- */
 /** 刷新学科包列表（读卡上 /subjects 下的真实学科包）。 */
 void ui_pages_refresh_subject_list(void);

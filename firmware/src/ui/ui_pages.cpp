@@ -962,11 +962,11 @@ void ui_pages_set_pair_state(int state)
 }
 
 /* 1. 主仪表盘 (PAGE_HOME) */
-#define HOME_GRID_COLS 3
-#define HOME_GRID_ROWS 2
+#define HOME_GRID_COLS UI_HOME_GRID_COLS
+#define HOME_GRID_ROWS UI_HOME_GRID_ROWS
 
 static const char *s_home_item_names[UI_HOME_ICON_COUNT] = {
-    "拍题导学", "语音提问", "学科卡片", "电子书架", "专注番茄", "系统设置"
+    "拍题导学", "语音提问", "学科卡片", "电子书架", "专注番茄", "识物", "系统设置"
 };
 
 static lv_img_dsc_t s_home_icon_dsc[UI_HOME_ICON_COUNT];
@@ -974,8 +974,8 @@ static lv_img_dsc_t s_home_icon_dsc[UI_HOME_ICON_COUNT];
 static void ui_home_icons_init(void)
 {
     static const uint16_t *data[UI_HOME_ICON_COUNT] = {
-        ui_home_icon_0, ui_home_icon_1, ui_home_icon_2,
-        ui_home_icon_3, ui_home_icon_4, ui_home_icon_5
+        ui_home_icon_0, ui_home_icon_1, ui_home_icon_2, ui_home_icon_3,
+        ui_home_icon_4, ui_home_icon_5, ui_home_icon_6
     };
     int i;
     for (i = 0; i < UI_HOME_ICON_COUNT; i++) {
@@ -990,7 +990,7 @@ static void ui_home_icons_init(void)
 static void ui_home_grid_pos(int idx, lv_coord_t *x, lv_coord_t *y)
 {
     static const lv_coord_t col_x[HOME_GRID_COLS] = {
-        UI_HOME_COL_X0, UI_HOME_COL_X1, UI_HOME_COL_X2
+        UI_HOME_COL_X0, UI_HOME_COL_X1, UI_HOME_COL_X2, UI_HOME_COL_X3
     };
     static const lv_coord_t row_y[HOME_GRID_ROWS] = {
         UI_HOME_ROW_Y0, UI_HOME_ROW_Y1
@@ -1038,6 +1038,11 @@ int ui_pages_home_move(int dx, int dy)
         }
     }
     s_home_sel = row * HOME_GRID_COLS + col;
+    /* 最后一格是空的（8 格只用 7 格）：光标不许停在空格上，
+     * 否则用户选中一片空白、按下去什么都不会发生。 */
+    if (s_home_sel >= UI_HOME_ICON_COUNT) {
+        s_home_sel = UI_HOME_ICON_COUNT - 1;
+    }
     ui_home_render();
     return s_home_sel;
 }
@@ -2809,8 +2814,16 @@ static void ui_build_overlays(lv_obj_t *parent)
 
 /* ===================== 对外接口 ===================== */
 
+static void ui_clock_timer_cb(lv_timer_t *timer);
+
 void ui_pages_init(lv_obj_t *parent)
 {
+    /* 顶栏时钟：LVGL 定时器每秒刷一次（内部只在分钟变化时重绘）。
+     * 挂在 LVGL 上而不是任务循环里 —— 真机和 host 渲染器都会执行到。 */
+    static lv_timer_t *clock_timer = NULL;
+    if (clock_timer == NULL) {
+        clock_timer = lv_timer_create(ui_clock_timer_cb, 1000, NULL);
+    }
     ui_styles_init();
     ui_oobe_bg_init();
     ui_unibg_bg_init();
@@ -2852,6 +2865,9 @@ void ui_pages_init(lv_obj_t *parent)
     }
 
     ui_build_overlays(parent);
+
+    /* 立刻画一次：LVGL 定时器 1 秒才跑第一轮，首屏若在 1 秒内出图会看不到时间。 */
+    ui_pages_clock_refresh();
 }
 
 /* ===================== 列表光标 ===================== */
@@ -4457,6 +4473,25 @@ static char s_status_weather[64];
 static char s_status_wifi[48];
 static char s_status_battery[16];
 static bool s_status_battery_warn = false;
+/* 顶栏时钟（24 小时制 HH:MM）。空串 = 未校时，不显示。 */
+static char s_status_clock[8];
+
+/* 右侧那一格 = 时钟 + 电量。两块都在才用空格分开，缺一个就只显示另一个。 */
+static void ui_status_repaint_all(void);
+
+static void ui_status_right_text(char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    if (s_status_clock[0] != '\0' && s_status_battery[0] != '\0') {
+        snprintf(out, cap, "%s %s", s_status_clock, s_status_battery);
+    } else if (s_status_clock[0] != '\0') {
+        snprintf(out, cap, "%s", s_status_clock);
+    } else {
+        snprintf(out, cap, "%s", s_status_battery);
+    }
+}
 
 static void ui_status_write(ui_page_widgets_t *w)
 {
@@ -4469,7 +4504,9 @@ static void ui_status_write(ui_page_widgets_t *w)
         lv_obj_set_style_text_color(w->status_mid_label, UI_C_TEXT, 0);
     }
     if (w->status_right_label != NULL) {
-        lv_label_set_text(w->status_right_label, s_status_battery);
+        char right[32];
+        ui_status_right_text(right, sizeof right);
+        lv_label_set_text(w->status_right_label, right);
         lv_obj_set_style_text_color(w->status_right_label,
                                     s_status_battery_warn ? UI_C_WARN : UI_C_TEXT, 0);
     }
@@ -4508,6 +4545,11 @@ void ui_pages_set_status(const char *weather, const char *wifi, int battery_pct)
         lv_label_set_text(s_battery_value_label, b2);
     }
 
+    ui_status_repaint_all();
+}
+
+static void ui_status_repaint_all(void)
+{
     int i;
     for (i = 0; i < PAGE_COUNT; i++) {
         if (i == PAGE_OOBE) {
@@ -4518,6 +4560,37 @@ void ui_pages_set_status(const char *weather, const char *wifi, int battery_pct)
     for (i = 0; i < PAGE_BOOK_COUNT - PAGE_BOOKSHELF; i++) {
         ui_status_write(&s_book_pages[i]);
     }
+}
+
+/*
+ * 顶栏时钟：UI 任务每轮调一次，内部只在**分钟变化**时重绘。
+ *
+ * 只显示 HH:MM（没有秒），所以 1 秒一次调用不会造成任何可见重绘；
+ * 未校时（ui_data_local_minutes 返回错误）时显示为空 —— 宁可空着，
+ * 也不要显示一个 1970 年的假时间。
+ */
+/* 时钟由 LVGL 定时器驱动（每秒一次）：任何跑 lv_timer_handler 的环境都生效，
+ * 包括真机和 host 渲染器，不依赖 FreeRTOS 任务循环。 */
+static void ui_clock_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    ui_pages_clock_refresh();
+}
+
+void ui_pages_clock_refresh(void)
+{
+    char buf[8] = "";
+    int minutes = 0;
+    if (ui_data_local_minutes(&minutes) == UI_DATA_OK && minutes >= 0 && minutes < 1440) {
+        snprintf(buf, sizeof buf, "%02d:%02d", minutes / 60, minutes % 60);
+    }
+    static bool painted_once = false;
+    if (painted_once && strcmp(s_status_clock, buf) == 0) {
+        return;
+    }
+    painted_once = true;
+    snprintf(s_status_clock, sizeof s_status_clock, "%s", buf);
+    ui_status_repaint_all();
 }
 
 /* ===================== 解析结果页 ===================== */
