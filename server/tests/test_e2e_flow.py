@@ -397,6 +397,29 @@ def main() -> int:
     check("未登记设备被拒", env.get("code") == 4001, str(env.get("code")))
     check("拒绝文案温和", "再试一次" in env.get("msg", "") or "不稳" in env.get("msg", ""), env.get("msg", ""))
 
+    # **自清理**：这台测试设备是脚本自己登记的，跑完就解绑，
+    # 否则每跑一次就在管理台的设备列表里多留一台假设备。
+    try:
+        _pw = args.password or _read_admin_password()
+        if _pw:
+            _h = {"X-Requested-With": "XMLHttpRequest"}
+            _r = httpx.post(
+                f"{args.base.rstrip(chr(47))}/admin/api/login",
+                json={"password": _pw},
+                headers=_h,
+            )
+            _tok = _r.json().get("token", "")
+            if _tok:
+                _h["X-Session"] = _tok
+                httpx.post(
+                    f"{args.base.rstrip(chr(47))}/admin/api/device/unbind",
+                    json={"device_id": sim.device_id},
+                    headers=_h,
+                )
+                print(f"  - 已解绑测试设备 {sim.device_id}")
+    except Exception as exc:  # noqa: BLE001  清理失败不影响测试结论
+        print(f"  ! 清理测试设备失败：{exc}")
+
     print("\n" + "=" * 60)
     if FAILED:
         print(f"RESULT: FAIL — {len(FAILED)}/{len(PASSED) + len(FAILED)} 项未通过：")

@@ -725,6 +725,7 @@ async def admin_status(req: Request):
         device_list.append(
             {
                 "device_id": did,
+                "name": str(dev.get("name") or ""),
                 "last_seen": dev.get("last_seen", ""),
                 "registered_at": dev.get("registered_at", ""),
                 # **只有状态，没有密钥** —— 密钥绝不回传浏览器（doc/04 §1.2）
@@ -753,6 +754,29 @@ async def admin_status(req: Request):
 
 
 
+
+@app.post("/admin/api/device/rename")
+async def admin_device_rename(req: Request):
+    """给设备起名字（管理台显示用；留空 = 清掉名字）。
+
+    名字只影响显示，不参与鉴权。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    device_id = str(data.get("device_id") or "").strip()
+    name = str(data.get("name") or "").strip()
+    if not device_id:
+        return JSONResponse({"ok": False, "msg": "没指定设备"}, status_code=400)
+    if len(name) > 32:
+        return JSONResponse({"ok": False, "msg": "名字最多 32 个字"}, status_code=400)
+    if not get_storage().set_device_name(device_id, name):
+        return JSONResponse({"ok": False, "msg": f"设备没登记：{device_id}"}, status_code=404)
+    return JSONResponse(
+        {"ok": True, "msg": (f"已命名为「{name}」" if name else "已清除名字")}
+    )
 
 @app.post("/admin/api/device/unbind")
 async def admin_unbind(req: Request):
@@ -1437,143 +1461,6 @@ def clean_book_data(raw: bytes, suffix: str, book_id: str, title: str) -> Dict[s
 
 
 # ================================================================ 全局异常 & 静态页
-# ================================================================ 管理台 · 文档中心
-"""
-把 abbot 相关的 Markdown 文档在管理台里直接读。
-
-**只走白名单**（`ADMIN_DOCS`）—— 不像 `/admin/api/memory/<path>` 那样开放任意路径，
-避免把服务端目录结构变成可遍历的资源。
-"""
-
-# abbot 仓库根：`server/app/main.py` → 上两级
-ABBOT_ROOT = Path(__file__).resolve().parents[2]
-# 项目文档区（USER.md 约定：项目 Markdown 一律放 /mnt/openclaw/docs/）
-PROJECT_DOCS_ROOT = Path(os.environ.get("ABBOT_DOCS_DIR") or "/mnt/openclaw/docs")
-
-ADMIN_DOCS: list[Dict[str, Any]] = [
-    {
-        "id": "abbot-service",
-        "group": "项目文档",
-        "title": "abbot 服务总览",
-        "desc": "ESP32-S3 学科盒子固件 + FastAPI 后台：端口 18843、公网 /abbot/、8 个模块重建状态",
-        "path": PROJECT_DOCS_ROOT / "services" / "abbot.md",
-    },
-    {
-        "id": "abbot-echo",
-        "group": "项目文档",
-        "title": "abbot 固件回显调试台",
-        "desc": "管理台「真机画面」这一屏：host 渲染固件 UI 源码，逐像素等于真机屏",
-        "path": PROJECT_DOCS_ROOT / "abbot-固件回显调试台.md",
-    },
-    {
-        "id": "repo-readme",
-        "group": "仓库文档",
-        "title": "README · 学科盒子",
-        "desc": "本地优先、云端增强的随身学习终端：ESP32-S3-CAM + 树莓派 4B 网关",
-        "path": ABBOT_ROOT / "README.md",
-    },
-    {
-        "id": "repo-recovery",
-        "group": "仓库文档",
-        "title": "abbot 恢复说明",
-        "desc": "2026-12-03 数据恢复作业：firmware 来自 GitHub，server 来自 PC 盘 carve",
-        "path": ABBOT_ROOT / "README-恢复说明.md",
-    },
-    {
-        "id": "repo-rebuild-spec",
-        "group": "仓库文档",
-        "title": "服务端重建规格 REBUILD-SPEC",
-        "desc": "8 个后端模块重建的唯一口径，逐字对齐 main.py 调用面与固件解析契约",
-        "path": ABBOT_ROOT / "server" / "REBUILD-SPEC.md",
-    },
-    {
-        "id": "repo-cloud-contract",
-        "group": "仓库文档",
-        "title": "云端接口与 AI 推理引擎契约",
-        "desc": "云端接口 + AI 推理协议：依 main.py / 测试 / 固件解析器重建",
-        "path": ABBOT_ROOT / "server" / "doc" / "05-云端接口与AI推理引擎契约.md",
-    },
-    {
-        "id": "repo-ui-plan",
-        "group": "仓库文档",
-        "title": "固件 UI 层实现计划",
-        "desc": "UI 层实现计划与已修的分页偏移 bug（真页起点反推）",
-        "path": ABBOT_ROOT / "firmware" / "PLAN-ui-layer.md",
-    },
-    {
-        "id": "hardware-audit",
-        "group": "核查报告",
-        "title": "硬件使用现状核查",
-        "desc": "逐件核查麦克风/喇叭/摄像头/摇杆的实际接线完成度，定位两条断链",
-        "path": PROJECT_DOCS_ROOT / "abbot-硬件使用现状核查.md",
-    },
-    {
-        "id": "hw-modules",
-        "group": "核查报告",
-        "title": "硬件接线补齐 · 模块拆分清单",
-        "desc": "按功能域重组为 10 个功能段 + 4 个公共基础块 + 2 条全局横切规则，含依赖与执行批次",
-        "path": PROJECT_DOCS_ROOT / "abbot-硬件接线补齐-模块拆分.md",
-    },
-]
-
-_ADMIN_DOCS_BY_ID = {d["id"]: d for d in ADMIN_DOCS}
-
-
-@app.get("/admin/api/docs")
-async def admin_docs(req: Request):
-    """文档清单：标题 / 分组 / 行数 / 大小 / 更新时间。"""
-    if (fail := _require_session(req)):
-        return fail
-    items = []
-    for d in ADMIN_DOCS:
-        p: Path = d["path"]
-        entry: Dict[str, Any] = {
-            "id": d["id"],
-            "group": d["group"],
-            "title": d["title"],
-            "desc": d["desc"],
-            "path": str(p),
-            "exists": p.exists(),
-            "size": 0,
-            "lines": 0,
-            "mtime": "",
-        }
-        if p.exists():
-            try:
-                st = p.stat()
-                entry["size"] = st.st_size
-                entry["mtime"] = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
-                with open(p, "r", encoding="utf-8", errors="replace") as f:
-                    entry["lines"] = sum(1 for _ in f)
-            except OSError:
-                pass
-        items.append(entry)
-    groups: list[str] = []
-    for it in items:
-        if it["group"] not in groups:
-            groups.append(it["group"])
-    return JSONResponse({"ok": True, "msg": "ok", "data": {"docs": items, "groups": groups}})
-
-
-@app.get("/admin/api/docs/{doc_id}")
-async def admin_doc_content(req: Request, doc_id: str):
-    """单篇文档的 Markdown 原文（只允许白名单里的 .md）。"""
-    if (fail := _require_session(req)):
-        return fail
-    d = _ADMIN_DOCS_BY_ID.get(doc_id)
-    if not d:
-        return JSONResponse({"ok": False, "msg": "没有这篇文档"}, status_code=404)
-    p: Path = d["path"]
-    if p.suffix != ".md" or not p.exists():
-        return JSONResponse({"ok": False, "msg": "文档还没找到"}, status_code=404)
-    try:
-        content = p.read_text(encoding="utf-8", errors="replace")
-    except OSError as e:
-        print(f"[admin] 读取文档失败 {p}: {e}")
-        return JSONResponse({"ok": False, "msg": "文档读不出来"}, status_code=500)
-    return JSONResponse({"ok": True, "msg": "ok", "data": {"id": doc_id, "title": d["title"], "content": content}})
-
-
 @app.exception_handler(Exception)
 async def global_exception_handler(req: Request, exc: Exception):
     """全局兜底 —— 异常不泄到设备端，只记服务端日志。"""
@@ -1621,7 +1508,7 @@ async def ui_asset(name: str):
 
 @app.get("/web/{name}")
 async def web_asset(name: str):
-    """管理台静态资源（目前只有 markdown 渲染器 marked.min.js）。
+    """管理台静态资源（`web/` 下的 `.js`）。
 
     只放行 `web/` 目录下的 `.js`，别的一律不给 —— 目录穿越和任意文件下载都堵掉。
     """

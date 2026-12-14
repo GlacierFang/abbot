@@ -229,6 +229,29 @@ class Storage:
             self.write_devices(devices)
             return secret_hex, True, False
 
+    def set_device_name(self, device_id: str, name: str) -> bool:
+        """给设备起个人看得懂的名字（管理台显示用；空串 = 清掉）。
+
+        名字只影响显示，不参与鉴权 —— 设备身份始终是 `device_id`。
+        """
+        if not self.get_device(device_id):
+            return False
+        name = (name or "").strip()
+        if len(name) > 32:
+            name = name[:32]
+
+        def _mut(devices: Dict[str, Dict[str, Any]]) -> bool:
+            dev = devices.get(device_id)
+            if dev is None:
+                return False
+            if name:
+                dev["name"] = name
+            else:
+                dev.pop("name", None)
+            return True
+
+        return self.update_devices(_mut)
+
     def touch_device(self, device_id: str) -> bool:
         """更新设备的 `last_seen`（设备不存在则 False）。"""
         device_id = str(device_id or "").strip()

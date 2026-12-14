@@ -50,29 +50,8 @@
   .hide{display:none}
   code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:12.5px}
   /* ===== 文档中心 ===== */
-  .doclist{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
-  .docitem{border:1px solid var(--line);border-radius:9px;padding:10px 12px;cursor:pointer;background:#fbfcfd;transition:all .15s}
-  .docitem:hover{border-color:var(--pri);background:#f4f8f5}
-  .docitem.on{border-color:var(--pri);background:#eef6f0}
-  .docitem .dt{font-size:14px;font-weight:600;margin-bottom:3px}
-  .docitem .dd{font-size:12.5px;color:var(--mut);line-height:1.6}
-  .docitem .dm{font-size:11.5px;color:#9aa1a9;margin-top:5px}
-  .docgrp{font-size:12.5px;color:var(--mut);font-weight:600;margin:10px 0 2px}
-  .docbody{font-size:14px;line-height:1.75;color:var(--fg);word-break:break-word}
-  .docbody h1{font-size:20px;margin:4px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line)}
-  .docbody h2{font-size:17px;margin:20px 0 10px}
-  .docbody h3{font-size:15px;margin:16px 0 8px}
-  .docbody p{margin:10px 0}
-  .docbody ul,.docbody ol{margin:10px 0;padding-left:22px}
-  .docbody li{margin:4px 0}
-  .docbody pre{background:#1e2227;color:#d6dae0;padding:12px;border-radius:7px;overflow:auto;font-size:12.5px;margin:12px 0;max-height:none}
-  .docbody pre code{background:none;color:inherit;padding:0}
-  .docbody code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:12.5px}
-  .docbody blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid var(--line);background:#f7f8fa;color:var(--mut)}
-  .docbody table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13px;display:block;overflow-x:auto}
-  .docbody th,.docbody td{border:1px solid var(--line);padding:7px 9px;text-align:left}
-  .docbody th{background:#f7f8fa;font-weight:600}
-  .docbody hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+  .devname{width:130px;padding:4px 7px;font-size:13px;border:1px solid var(--line);border-radius:7px;background:#fff}
+  .devname:focus{outline:none;border-color:var(--pri)}
 </style>
 </head>
 <body>
@@ -107,7 +86,6 @@
       <div class="tab" data-t="packs">学科包</div>
       <div class="tab" data-t="books">电子书</div>
       <div class="tab" data-t="ota">固件</div>
-      <div class="tab" data-t="docs">文档</div>
     </div>
 
     <div class="msg" id="globalMsg"></div>
@@ -127,7 +105,7 @@
     <div class="card pane hide" data-p="device">
       <h2>设备管理</h2>
       <label style="margin-top:16px">设备列表</label>
-      <table id="devTable"><thead><tr><th>设备</th><th>状态</th><th>已用</th><th>剩余</th><th>操作</th></tr></thead><tbody></tbody></table>
+      <table id="devTable"><thead><tr><th>名称</th><th>设备编号</th><th>状态</th><th>已用</th><th>剩余</th><th>操作</th></tr></thead><tbody></tbody></table>
     </div>
 
     <!-- 配置 -->
@@ -231,18 +209,9 @@
       <table id="otaTable"><thead><tr><th>版本</th><th>大小</th><th>时间</th></tr></thead><tbody></tbody></table>
     </div>
 
-    <!-- 文档中心 -->
-    <div class="card pane hide" data-p="docs">
-      <h2>项目文档</h2>
-      <p class="sub" style="margin:0 0 12px">abbot 的服务文档、恢复说明与重建规格，都在这儿直接读。</p>
-      <div class="doclist" id="docList"><div class="sub">加载中…</div></div>
-      <div class="docbody" id="docBody"><div class="sub">选一篇文档查看内容</div></div>
-    </div>
-
   </div>
 </div>
 
-<script src="web/marked.min.js"></script>
 <script>
 // ---- 基础工具 ----
 const $ = id => document.getElementById(id);
@@ -347,39 +316,7 @@ $('tabs').addEventListener('click', e => {
   /* 切到「学科包」→ 拉已打包学科包清单 */
   if(t.dataset.t==='packs') loadPacks();
   if(t.dataset.t==='ota') loadStatus();
-  /* 切到「文档」→ 拉文档清单 */
-  if(t.dataset.t==='docs') loadDocs();
 });
-
-// ---- 文档中心 ----
-let _docs = [];
-async function loadDocs(){
-  const box = $('docList');
-  const r = await api('/admin/api/docs');
-  if(!r.j.ok){ box.innerHTML = `<div class="sub">${esc(r.j.msg||'加载失败')}</div>`; return; }
-  _docs = (r.j.data && r.j.data.docs) || [];
-  if(!_docs.length){ box.innerHTML = '<div class="sub">还没有文档</div>'; return; }
-  let html = '', cur = null;
-  _docs.forEach((d, i) => {
-    if(d.group !== cur){ cur = d.group; html += `<div class="docgrp">${esc(cur)}</div>`; }
-    html += `<div class="docitem" data-i="${i}" onclick="openDoc(${i})">` +
-      `<div class="dt">${d.exists ? '' : '⚠️ '}${esc(d.title)}</div>` +
-      `<div class="dd">${esc(d.desc||'')}</div>` +
-      `<div class="dm">${d.lines||0} 行 · ${Math.round((d.size||0)/1024)} KB${d.mtime ? ' · '+d.mtime : ''}</div></div>`;
-  });
-  box.innerHTML = html;
-  openDoc(0);
-}
-async function openDoc(i){
-  const d = _docs[i]; if(!d) return;
-  document.querySelectorAll('.docitem').forEach(el => el.classList.toggle('on', +el.dataset.i === i));
-  const body = $('docBody');
-  body.innerHTML = '<div class="sub">加载中…</div>';
-  const r = await api('/admin/api/docs/' + encodeURIComponent(d.id));
-  if(!r.j.ok){ body.innerHTML = `<div class="sub">${esc(r.j.msg||'读取失败')}</div>`; return; }
-  const md = (r.j.data && r.j.data.content) || '';
-  body.innerHTML = (window.marked && marked.parse) ? marked.parse(md) : esc(md);
-}
 
 // ---- 状态 ----
 async function loadStatus(){
@@ -395,8 +332,8 @@ async function loadStatus(){
     kv('学科包', (d.packs||[]).length + ' 个') + kv('电子书', (d.books||[]).length + ' 本') +
     kv('固件版本', (d.ota_versions||[]).join('、') || '—');
   const tb = $('devTable').querySelector('tbody');
-  tb.innerHTML = (d.devices||[]).map(x=>`<tr><td><code>${esc(x.device_id)}</code></td><td>${esc(x.status||'已接入')}</td><td>${x.used_count}</td><td>${x.remaining}</td><td><button class="sec" onclick="resetQuota('${esc(x.device_id)}')">重置配额</button> <button class="sec" onclick="unbind('${esc(x.device_id)}')">解绑</button></td></tr>`).join('')
-    || '<tr><td colspan="5" style="color:var(--mut)">还没有设备接入</td></tr>';
+  tb.innerHTML = (d.devices||[]).map(x=>`<tr><td><input class="devname" value="${esc(x.name||'')}" placeholder="未命名" onchange="renameDevice('${esc(x.device_id)}', this.value)"></td><td><code>${esc(x.device_id)}</code></td><td>${esc(x.status||'已接入')}</td><td>${x.used_count}</td><td>${x.remaining}</td><td><button class="sec" onclick="resetQuota('${esc(x.device_id)}')">重置配额</button> <button class="sec" onclick="unbind('${esc(x.device_id)}')">解绑</button></td></tr>`).join('')
+    || '<tr><td colspan="6" style="color:var(--mut)">还没有设备接入</td></tr>';
   const ot = $('otaTable').querySelector('tbody');
   ot.innerHTML = (d.ota_versions||[]).map(v=>`<tr><td>${esc(v)}</td><td></td><td></td></tr>`).join('');
 }
@@ -405,7 +342,8 @@ var _devList = [];
 function deviceOptions(cur){
   let h = '<option value="">所有设备（公共）</option>';
   for (const d of _devList){
-    h += '<option value="' + esc(d.device_id) + '"' + (d.device_id===cur?' selected':'') + '>' + esc(d.device_id) + '</option>';
+    const label = d.name ? (d.name + '（' + d.device_id + '）') : d.device_id;
+    h += '<option value="' + esc(d.device_id) + '"' + (d.device_id===cur?' selected':'') + '>' + esc(label) + '</option>';
   }
   return h;
 }
@@ -432,6 +370,12 @@ async function assignChange(kind, key, dev, msgEl){
 
 function kv(k,v){ return `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`; }
 function fmtDur(s){ const h=Math.floor(s/3600), m=Math.floor(s%3600/60); return h? h+' 小时 '+m+' 分' : m+' 分'; }
+
+async function renameDevice(id, name){
+  const r = await api('/admin/api/device/rename', {method:'POST', body:{device_id:id, name:name}});
+  show($('globalMsg'), r.j.msg || (r.j.ok ? '已保存' : '保存失败'), r.j.ok ? 'ok' : 'err');
+  loadStatus();
+}
 
 async function resetQuota(id){ if(!confirm('重置这台设备的今日配额？')) return; const r=await api('/admin/api/quota/reset',{method:'POST',body:{device_id:id}}); show($('globalMsg'), r.j.msg||'已重置', r.j.ok?'ok':'err'); loadStatus(); }
 async function unbind(id){ if(!confirm('解绑后这台设备需要重新登记，确定？')) return; const r=await api('/admin/api/device/unbind',{method:'POST',body:{device_id:id}}); show($('globalMsg'), r.j.msg||'已解绑', r.j.ok?'ok':'err'); loadStatus(); }
