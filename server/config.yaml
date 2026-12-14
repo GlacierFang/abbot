@@ -16,7 +16,7 @@ speech:
   api_key: ''
   asr_model: asr-1.0
   tts_model: speech-02-hd
-  tts_voice: male-qn-qingse
+  tts_voice: "Chinese (Mandarin)_Warm_Girl"
   asr_language: zh
 books:
   max_upload_mb: 80

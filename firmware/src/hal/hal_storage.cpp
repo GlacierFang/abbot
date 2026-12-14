@@ -739,8 +739,29 @@ static uint64_t hal_storage_reclaim(uint64_t need_bytes)
  * ③ 正式文件存在则先删旧 .bak，再把正式文件改名为 .bak
  * ④ .tmp 改名为正式文件
  */
+/** 父目录不存在则逐级创建（学科包 /subjects/<pack_id>/ 需要）。 */
+static void ensure_parent_dirs(const char *path)
+{
+    if (path == NULL) {
+        return;
+    }
+    for (const char *p = path + 1; *p != '\0'; p++) {
+        if (*p != '/') {
+            continue;
+        }
+        String dir(path, (size_t)(p - path));
+        if (dir.length() == 0) {
+            continue;
+        }
+        if (!SD_MMC.exists(dir.c_str())) {
+            SD_MMC.mkdir(dir.c_str());
+        }
+    }
+}
+
 static hal_status_t atomic_write(const char *path, const uint8_t *data, uint32_t len)
 {
+    ensure_parent_dirs(path);
     String tmp = String(path) + ".tmp";
     String bak = String(path) + ".bak";
 

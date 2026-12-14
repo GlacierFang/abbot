@@ -388,6 +388,10 @@ void ui_router_go(ui_page_t page)
     if (s_current == PAGE_CAMERA && page != PAGE_CAMERA) {
         ui_pages_camera_leave();
     }
+    /* 语音问答退出即清历史：下次进来是全新对话（也避免旧上下文串进新问题）。 */
+    if (s_current == PAGE_VOICE && page != PAGE_VOICE) {
+        ui_voice_chat_clear();
+    }
     if (page != PAGE_SOLVE_RESULT) {
         s_solve_from_card = false;
     }

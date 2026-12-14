@@ -236,6 +236,19 @@ static void task_camera(void *arg)
                         }
                     } else {
                         preview_pool_give_back(idx);
+                        static uint32_t fail_cnt = 0;
+                        fail_cnt++;
+                        if (fail_cnt <= 3 || (fail_cnt % 60u) == 0u) {
+                            Serial.printf("[%s] preview grab FAILED #%u\n", TAG,
+                                          (unsigned)fail_cnt);
+                        }
+                    }
+                } else {
+                    static uint32_t full_cnt = 0;
+                    full_cnt++;
+                    if (full_cnt <= 3 || (full_cnt % 60u) == 0u) {
+                        Serial.printf("[%s] preview pool empty (no free buffer) #%u\n", TAG,
+                                      (unsigned)full_cnt);
                     }
                 }
             }

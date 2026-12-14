@@ -385,7 +385,9 @@ hal_status_t hal_camera_init(void)
     config.pin_sccb_sda = -1;
     config.pin_sccb_scl = -1;
     config.sccb_i2c_port = I2C_NUM_0;
-    config.pixel_format = PIXFORMAT_JPEG;
+    /* OV5640 走 RGB565 初始化（参考官方例程：2640 用 JPEG，564/国产用 RGB565）。
+       之前 JPEG 初始化再运行时切 RGB565，预览一直取不到帧。 */
+    config.pixel_format = PIXFORMAT_RGB565;
     config.frame_size = FRAMESIZE_HVGA;
     config.jpeg_quality = 10;
     config.fb_count = 1;

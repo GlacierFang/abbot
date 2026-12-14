@@ -18,7 +18,9 @@ _MAX_ENTRIES = 64
 
 
 def _key_for(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    from app.speech_engine import tts_cache_key
+
+    return tts_cache_key(text)
 
 
 def register(text: str) -> str:

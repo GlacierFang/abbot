@@ -98,6 +98,13 @@ def _section(raw: Dict[str, Any], name: str) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def tts_cache_key(text: str) -> str:
+    """缓存键含音色：换音色后不会命中旧音色的缓存。"""
+    cfg = _config()
+    voice = str(cfg.get("tts_voice") or "")
+    return hashlib.sha256((voice + "\n" + str(text or "")).encode("utf-8")).hexdigest()
+
+
 def _config() -> Dict[str, Any]:
     """把 speech / ai 两段配置合成一份运行期配置（每次调用都重读，支持热更新）。"""
     raw = _raw_config()
@@ -368,7 +375,7 @@ class SpeechEngine:
             raise SpeechError("语音合成依赖缺失（requests）", 5001)
 
         directory = Path(cache_dir)
-        key = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        key = tts_cache_key(content)
         target = directory / f"{key}.wav"
 
         with self._synth_lock:
