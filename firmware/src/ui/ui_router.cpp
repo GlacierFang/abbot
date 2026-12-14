@@ -542,7 +542,7 @@ static void ui_page_action(ui_page_t page)
         case 5:
             /* 识物：首页入口先接上，拍照→识别链路还没做（服务端接口未定）。
              * 先明确告诉用户，不要做成按下去没反应的空格子。 */
-            ui_toast("识物功能马上就好");
+            ui_toast("识物功能稍后开放");
             break;
         default: break;
         }
