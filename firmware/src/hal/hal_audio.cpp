@@ -36,6 +36,22 @@ static const char *TAG = "hal_audio";
 #define MIC_I2S_CHANNEL I2S_CHANNEL_FMT_ONLY_LEFT
 #endif
 
+/* 录音（RX）槽格式：ICS43434 的 L/R 脚决定数据落在哪个槽，
+ * 二合一模块一般把 L/R 接 GND，所以默认只取左槽。 */
+#ifndef AUDIO_RX_CHANNEL
+#define AUDIO_RX_CHANNEL MIC_I2S_CHANNEL
+#endif
+
+/* 播放（TX）槽格式：**两个槽都送同一份数据**。
+ *
+ * 为什么不用 ONLY_LEFT：MAX98357 的 SD_MODE 脚决定它播左还是播右，
+ * 二合一模块上这个脚被板厂拉死，我们控制不了。若它被拉成"右声道"，
+ * 而只往左槽送数据，右槽全 0 → **功放完全不出声，而且日志一切正常**。
+ * 两个槽都送，选左选右都能出声，与模块接线无关。 */
+#ifndef AUDIO_TX_CHANNEL
+#define AUDIO_TX_CHANNEL I2S_CHANNEL_FMT_ALL_LEFT
+#endif
+
 /* 录音缓冲：10 秒 @16kHz/16bit 单声道 = 320000 字节 */
 #define AUDIO_REC_BUF_BYTES (AUDIO_SAMPLE_RATE * AUDIO_BITS / 8 * 10)
 
@@ -86,13 +102,14 @@ static size_t s_rec_count = 0; /* 有效采样点数 */
 /* 一次 DMA 读的最大采样点 */
 #define AUDIO_CHUNK_MAX 320
 
-static void audio_fill_config(i2s_config_t *cfg, i2s_mode_t mode, i2s_bits_per_sample_t bits)
+static void audio_fill_config(i2s_config_t *cfg, i2s_mode_t mode, i2s_bits_per_sample_t bits,
+                               i2s_channel_fmt_t chan)
 {
     memset(cfg, 0, sizeof(*cfg));
     cfg->mode = mode;
     cfg->sample_rate = AUDIO_SAMPLE_RATE;
     cfg->bits_per_sample = bits;
-    cfg->channel_format = MIC_I2S_CHANNEL;
+    cfg->channel_format = chan;
     cfg->communication_format = I2S_COMM_FORMAT_STAND_I2S;
     cfg->intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
     cfg->dma_buf_count = 6;
@@ -151,7 +168,8 @@ hal_status_t hal_audio_start_record(void)
     s_rec_count = 0;
 
     i2s_config_t cfg;
-    audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX), I2S_BITS_PER_SAMPLE_32BIT);
+    audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
+                       I2S_BITS_PER_SAMPLE_32BIT, AUDIO_RX_CHANNEL);
     i2s_pin_config_t pins;
     audio_fill_pins(&pins, false);
 
@@ -242,6 +260,50 @@ hal_status_t hal_audio_stop_record(void)
  * 播放一个 WAV 文件（16kHz/16bit/Mono）。
  * 校验 RIFF 头并跳过 44 字节头，只把 PCM 负载送进功放。
  */
+/**
+ * 找到 WAV 的 data 块起点与长度。
+ *
+ * 不能假设"PCM 从第 44 字节开始"：44 字节只是**最简** WAV 头。
+ * TTS 服务商回来的 WAV 常带 LIST/INFO 等块，头可能 60~200 字节；
+ * 直接 seek(44) 会从元数据中间开始播 —— 听着是"咔"一声，然后要么没声、
+ * 要么一串噪声。服务端 pcm_to_wav() 对已是 WAV 的响应是**原样透传**的，
+ * 所以这种头一定会遇到。
+ *
+ * 这里按 RIFF 规范逐块跳过，直到 data（块长度按 2 字节对齐）。
+ */
+static bool wav_find_data(File &f, uint32_t *offset, uint32_t *length)
+{
+    if (!f.seek(0)) {
+        return false;
+    }
+    uint8_t hdr[12];
+    if (f.read(hdr, sizeof(hdr)) != (int)sizeof(hdr)) {
+        return false;
+    }
+    if (hdr[0] != 'R' || hdr[1] != 'I' || hdr[2] != 'F' || hdr[3] != 'F' ||
+        hdr[8] != 'W' || hdr[9] != 'A' || hdr[10] != 'V' || hdr[11] != 'E') {
+        return false;
+    }
+    for (int guard = 0; guard < 32; guard++) {
+        uint8_t ch[8];
+        if (f.read(ch, sizeof(ch)) != (int)sizeof(ch)) {
+            return false;
+        }
+        uint32_t size = (uint32_t)ch[4] | ((uint32_t)ch[5] << 8) |
+                        ((uint32_t)ch[6] << 16) | ((uint32_t)ch[7] << 24);
+        if (ch[0] == 'd' && ch[1] == 'a' && ch[2] == 't' && ch[3] == 'a') {
+            *offset = (uint32_t)f.position();
+            *length = size;
+            return true;
+        }
+        uint32_t skip = size + (size & 1u); /* 块按 2 字节对齐 */
+        if (!f.seek(f.position() + skip)) {
+            return false;
+        }
+    }
+    return false;
+}
+
 hal_status_t hal_audio_play_wav_file(const char *path)
 {
     if (path == NULL || s_state != AUDIO_IDLE) {
@@ -271,16 +333,21 @@ hal_status_t hal_audio_play_wav_file(const char *path)
         Serial.printf("[%s] %s is not a RIFF/WAVE file\n", TAG, path);
         return HAL_ERR_INVALID;
     }
-    /* 标准 44 字节 WAV 头之后才是 PCM 负载 */
-    if (!f.seek(44)) {
+    /* 按 RIFF 块定位 PCM 起点 —— 头不一定是 44 字节（见 wav_find_data 注释） */
+    uint32_t data_off = 0;
+    uint32_t data_len = 0;
+    if (!wav_find_data(f, &data_off, &data_len)) {
         f.close();
-        return HAL_ERR_IO;
+        Serial.printf("[%s] %s: 找不到 WAV data 块\n", TAG, path);
+        return HAL_ERR_INVALID;
     }
+    Serial.printf("[%s] wav data @%u, %u bytes\n", TAG, (unsigned)data_off, (unsigned)data_len);
 
     /* 半双工纪律：先彻底释放可能存在的 RX，再装 TX */
     i2s_driver_uninstall(I2S_NUM_0);
     i2s_config_t cfg;
-    audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX), I2S_BITS_PER_SAMPLE_16BIT);
+    audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
+                       I2S_BITS_PER_SAMPLE_16BIT, AUDIO_TX_CHANNEL);
     i2s_pin_config_t pins;
     audio_fill_pins(&pins, true);
     esp_err_t err = i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
@@ -357,7 +424,7 @@ hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples)
         i2s_driver_uninstall(I2S_NUM_0);
         i2s_config_t cfg;
         audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
-                          I2S_BITS_PER_SAMPLE_16BIT);
+                          I2S_BITS_PER_SAMPLE_16BIT, AUDIO_TX_CHANNEL);
         i2s_pin_config_t pins;
         audio_fill_pins(&pins, true);
         esp_err_t err = i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
@@ -446,7 +513,8 @@ hal_status_t hal_audio_play_tone(uint16_t freq_hz, uint16_t duration_ms)
     /* 半双工纪律：先彻底释放可能存在的 RX，再装 TX */
     i2s_driver_uninstall(I2S_NUM_0);
     i2s_config_t cfg;
-    audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX), I2S_BITS_PER_SAMPLE_16BIT);
+    audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
+                       I2S_BITS_PER_SAMPLE_16BIT, AUDIO_TX_CHANNEL);
     i2s_pin_config_t pins;
     audio_fill_pins(&pins, true);
     esp_err_t err = i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);

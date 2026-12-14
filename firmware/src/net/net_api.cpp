@@ -83,6 +83,12 @@ extern "C" void configTime(long gmtOffset_sec, int daylightOffset_sec,
 #define NET_RESP_BUF_SIZE 12288
 #define NET_HTTP_TIMEOUT_MS 20000
 
+/* 单次资产下载的体积上限。
+ * 语音音频正常 1~3 秒（约 30~100KB），给到 2MB 已经很宽松；
+ * 没有上限时会照着 Content-Length 去 malloc —— 一个异常的响应头
+ * 就能把 PSRAM 一次吃光，连累预览缓冲和录音缓冲。 */
+#define NET_ASSET_MAX_BYTES (2 * 1024 * 1024)
+
 /* ===================== 内部状态 ===================== */
 
 static WifiConnState g_wifi_state = WIFI_STATE_DISCONNECTED;
@@ -1360,6 +1366,12 @@ static bool net_http_get(const char *url, uint8_t **out_body, uint32_t *out_len,
         client.stop();
         return false;
     }
+    if (content_length > (long)NET_ASSET_MAX_BYTES) {
+        client.stop();
+        Serial.printf("[net] 资产过大 %ld 字节（上限 %u），放弃\n", content_length,
+                      (unsigned)NET_ASSET_MAX_BYTES);
+        return false;
+    }
     net_header_value(head, head_len, "X-File-Sha256", out_sha_hex, sha_cap);
 
     /* 读响应体到 PSRAM */
@@ -1368,17 +1380,23 @@ static bool net_http_get(const char *url, uint8_t **out_body, uint32_t *out_len,
         client.stop();
         return false;
     }
+    /* 分块读：逐字节 client.read() 每个字节都要过一次库，
+     * 几百 KB 的音频会慢到接近超时；按 1KB 批量读快一个数量级。 */
     uint32_t got = 0;
     while (got < (uint32_t)content_length) {
-        int c = client.read();
-        if (c < 0) {
+        uint32_t want = (uint32_t)content_length - got;
+        if (want > 1024) {
+            want = 1024;
+        }
+        int n = client.read(body + got, want);
+        if (n <= 0) {
             if (!client.connected()) {
                 break;
             }
             delay(2);
             continue;
         }
-        body[got++] = (uint8_t)c;
+        got += (uint32_t)n;
     }
     client.stop();
     if (got != (uint32_t)content_length) {
