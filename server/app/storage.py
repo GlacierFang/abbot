@@ -76,6 +76,8 @@ def _write_json(path: Path, data: Any) -> bool:
     return _atomic_write(path, blob)
 
 
+ASSIGNMENTS_FILE = "assignments.json"
+
 class Storage:
     """存储门面。所有路径都从 `settings.storage_root` 派生。"""
 
@@ -288,7 +290,17 @@ class Storage:
         return data if isinstance(data, dict) else None
 
     def write_schedule(self, schedule: Dict[str, Any]) -> bool:
-        """写课表到 `schedules/latest.json`。"""
+        """写课表到 `schedules/latest.json`（覆盖前留一份 .bak）。
+
+        留备份是因为课表是**人工/AI 解析**出来的，删了没有别的地方能还原；
+        写坏一次就等于丢一次。
+        """
+        try:
+            if self.schedule_path.is_file():
+                bak = self.schedule_path.with_suffix(".json.bak")
+                bak.write_bytes(self.schedule_path.read_bytes())
+        except OSError as exc:
+            print(f"[storage] 课表备份失败（继续写）：{exc}")
         return _write_json(self.schedule_path, schedule or {})
 
     @staticmethod
@@ -379,6 +391,7 @@ class Storage:
                 "card_count": int(meta.get("card_count") or 0),
                 "key_type": str(meta.get("key_type") or ""),
                 "bytes": total,
+                "assigned_to": self.get_assign("packs", pid),
             })
         return out
 
@@ -459,6 +472,73 @@ class Storage:
             return False
 
     # ------------------------------------------------------------ 城市（服务端权威源）
+    # ------------------------------------------------------------ 归属（定向下发）
+    #
+    # 一份内容（学科包 / 电子书 / 课表）可以指定只发给某一台设备：
+    #   assignments.json = {"packs": {pid: dev_id}, "books": {bid: dev_id}, "schedule": dev_id}
+    # **字段缺失或空串 = 公共**：所有设备都下发（管理台不选设备就是这种）。
+    # 放在单独文件里而不是塞进各内容目录，是为了改归属不必重写内容、也不必重建包。
+    @property
+    def assignments_path(self) -> Path:
+        return self.root / ASSIGNMENTS_FILE
+
+    def read_assignments(self) -> Dict[str, Any]:
+        data = _read_json(self.assignments_path, {})
+        if not isinstance(data, dict):
+            return {}
+        out: Dict[str, Any] = {"packs": {}, "books": {}, "schedule": ""}
+        for kind in ("packs", "books"):
+            sub = data.get(kind)
+            if isinstance(sub, dict):
+                out[kind] = {str(k): str(v or "") for k, v in sub.items()}
+        sch = data.get("schedule")
+        out["schedule"] = str(sch) if isinstance(sch, str) else ""
+        return out
+
+    def write_assignments(self, data: Dict[str, Any]) -> bool:
+        return _write_json(self.assignments_path, data or {})
+
+    def get_assign(self, kind: str, key: str = "") -> str:
+        """取归属设备编号；空串表示公共（发给所有设备）。"""
+        data = self.read_assignments()
+        if kind == "schedule":
+            return data.get("schedule", "")
+        return (data.get(kind) or {}).get(key, "")
+
+    def set_assign(self, kind: str, key: str, device_id: str) -> bool:
+        """设置归属；device_id 为空即恢复成公共。"""
+        with self._lock:
+            data = self.read_assignments()
+            device_id = (device_id or "").strip()
+            if kind == "schedule":
+                data["schedule"] = device_id
+            elif kind in ("packs", "books"):
+                sub = data.get(kind) or {}
+                if device_id:
+                    sub[key] = device_id
+                else:
+                    sub.pop(key, None)
+                data[kind] = sub
+            else:
+                return False
+            return self.write_assignments(data)
+
+    def visible_to(self, kind: str, key: str, device_id: str) -> bool:
+        """这份内容该不该发给这台设备。"""
+        owner = self.get_assign(kind, key)
+        return (not owner) or (owner == device_id)
+
+    def filter_visible(self, kind: str, keys: List[str], device_id: str) -> List[str]:
+        """按归属过滤 id 清单（顺序保持）。"""
+        data = self.read_assignments()
+        table = data.get(kind) or {}
+        out = []
+        for k in keys:
+            owner = table.get(k, "")
+            if (not owner) or (owner == device_id):
+                out.append(k)
+        return out
+
     def read_settings(self) -> Dict[str, Any]:
         """读 `settings.json`（城市表等）。"""
         data = _read_json(self.settings_path, {})

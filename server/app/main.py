@@ -297,8 +297,10 @@ async def api_bootstrap(req: Request):
     storage = get_storage()
     storage.touch_device(device_id)
 
-    # 课表
+    # 课表（按归属：公共 or 指定给本机才下发）
     schedule = storage.read_schedule()
+    if schedule and not storage.visible_to("schedule", "", device_id):
+        schedule = None
     schedule_download = None
     if schedule:
         schedule_download = {
@@ -313,8 +315,11 @@ async def api_bootstrap(req: Request):
     # 待更新学科包：**整个包**都要下发（meta.json / index.idx / cards.enc）。
     #   只给 meta.json 的话，设备端拿不到 cards.enc —— 卡片永远解密不出来
     #   （真机与模拟器同一条链路，这里漏了就是真机也翻不了卡）。
+    # **归属过滤**：指定给别的设备的包/书，不下发（设备端那份由 manifest 清掉）。
+    visible_packs = storage.filter_visible("packs", storage.list_pack_ids(), device_id)
+    visible_books = storage.filter_visible("books", storage.list_book_ids(), device_id)
     pending_packs = []
-    for pid in storage.list_pack_ids():
+    for pid in visible_packs:
         if pid in local_packs:
             continue
         for fname in storage.list_pack_files(pid):
@@ -323,7 +328,7 @@ async def api_bootstrap(req: Request):
     #   固件书架按同名 .toc 重建章节（doc/07 §2.2）——
     #   只给 .txt 的话，书能列出来，章节全是空的。
     pending_books = []
-    for bid in storage.list_book_ids():
+    for bid in visible_books:
         in_local = bid in local_books
         for fname in storage.list_book_files(bid):
             # 目录（`.toc`）**每次都重发**：它很小（几百字节），
@@ -355,9 +360,9 @@ async def api_bootstrap(req: Request):
         "pending_books": pending_books,
         # **完整书目清单** —— 设备端按它清理「服务端已删除」的书。
         # 没有清单的话，服务端删了书，设备上那份还在（设备不会自己删）。
-        "books_manifest": storage.list_book_ids(),
+        "books_manifest": visible_books,
         # **完整学科包清单** —— 同理：服务端删了包，设备上的包目录也要删。
-        "packs_manifest": storage.list_pack_ids(),
+        "packs_manifest": visible_packs,
         "effective_remaining_quota": get_router().effective_remaining(device_id),
         "server_time": int(time.time()),
     }
@@ -444,6 +449,16 @@ async def api_download(req: Request, token: str = ""):
         return err(CODE_SIGN, str(exc))
 
     storage = get_storage()
+    # 归属校验：即使设备拿着旧令牌，也不让它拿到指定给别人的内容。
+    if rel_path.startswith("packs/") or rel_path.startswith("books/"):
+        parts = rel_path.split("/")
+        if len(parts) >= 2:
+            kind = "packs" if parts[0] == "packs" else "books"
+            if not storage.visible_to(kind, parts[1], device_id):
+                return err(CODE_SIGN, "这份内容不属于本设备：" + parts[1])
+    elif rel_path == "schedules/latest.json":
+        if not storage.visible_to("schedule", "", device_id):
+            return err(CODE_SIGN, "课表不属于本设备")
     target = (storage.root / rel_path).resolve()
     root = storage.root.resolve()
     # 路径白名单防穿越（verify_token 已查一层，这里再查一层实际落盘路径）
@@ -927,9 +942,18 @@ async def admin_schedule_save(req: Request):
     sem = str(data.get("semester_start_date") or "").strip()
     if sem:
         schedule["semester_start_date"] = sem
-    if not get_storage().write_schedule(schedule):
+    storage = get_storage()
+    if not storage.write_schedule(schedule):
         return JSONResponse({"ok": False, "msg": "保存失败"}, status_code=500)
-    return JSONResponse({"ok": True, "msg": "课表已保存，设备下次心跳自动拉取"})
+    target = str(data.get("device_id") or "").strip()
+    if target and not storage.get_device(target):
+        return JSONResponse(
+            {"ok": False, "msg": f"这台设备还没登记：{target}"}, status_code=404
+        )
+    storage.set_assign("schedule", "", target)
+    msg = "课表已保存"
+    msg += f"，只发给 {target}" if target else "，所有设备下次心跳自动拉取"
+    return JSONResponse({"ok": True, "msg": msg})
 
 
 @app.post("/admin/api/packs/preview")
@@ -1040,8 +1064,12 @@ async def admin_packs_build(req: Request):
     #    meta.json 的字段名是 card_count（固件端也读它），
     #    但管理台前端历史上读的是 total_cards —— 不给就会显示「0 张卡片」。
     #    两个都给，前端读哪个都对。
+    # 记录归属：不选设备 = 公共（所有设备同步下发）。
+    storage.set_assign("packs", pack_id, device_id)
+
     meta_out = dict(built["meta"])
     meta_out["total_cards"] = meta_out.get("card_count", 0)
+    meta_out["assigned_to"] = device_id
     return JSONResponse({"ok": True, "msg": "打包完成", "data": meta_out})
 
 
@@ -1089,6 +1117,7 @@ async def admin_books_list(req: Request):
                 )
         items.append({
             "book_id": bid,
+            "assigned_to": storage.get_assign("books", bid),
             "chars": chars,
             "sections": toc_sections,
             "files": files,
@@ -1128,6 +1157,48 @@ async def admin_packs_list(req: Request):
     return JSONResponse({"ok": True, "data": get_storage().list_pack_infos()})
 
 
+@app.post("/admin/api/assign")
+async def admin_assign(req: Request):
+    """改一份内容（学科包 / 电子书 / 课表）的归属设备。
+
+    device_id 留空 = 公共（所有设备同步下发）。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    kind = str(data.get("kind") or "").strip()
+    key = str(data.get("key") or "").strip()
+    target = str(data.get("device_id") or "").strip()
+    if kind not in ("packs", "books", "schedule"):
+        return JSONResponse({"ok": False, "msg": "类型不对"}, status_code=400)
+    storage = get_storage()
+    if target and not storage.get_device(target):
+        return JSONResponse(
+            {"ok": False, "msg": "这台设备还没登记"}, status_code=404
+        )
+    if kind == "packs" and key:
+        meta = None
+        try:
+            meta = json.loads(storage.read_pack_file(key, "meta.json").decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            meta = None
+        if isinstance(meta, dict) and meta.get("key_type") == "device":
+            owner = storage.get_assign("packs", key)
+            if target and target != owner:
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "msg": "这个包用设备密钥加密，换设备后打不开 —— 请重新打包到这台设备",
+                    },
+                    status_code=400,
+                )
+    if not storage.set_assign(kind, key, target):
+        return JSONResponse({"ok": False, "msg": "保存失败"}, status_code=500)
+    msg = "已改为只发给这台设备" if target else "已改为所有设备"
+    return JSONResponse({"ok": True, "msg": msg})
+
 @app.post("/admin/api/packs/delete")
 async def admin_packs_delete(req: Request):
     """删掉一个已打包的学科包（`packs/<pack_id>/` 整个目录）。
@@ -1150,7 +1221,11 @@ async def admin_packs_delete(req: Request):
 
 
 @app.post("/admin/api/books/clean")
-async def admin_books_clean(req: Request, file: UploadFile = File(...)):
+async def admin_books_clean(
+    req: Request,
+    file: UploadFile = File(...),
+    device_id: str = Form(""),
+):
     """纯本地清洗电子书（**零 AI 调用**）→ `storage/books/`。
 
     清洗走线程池 + 大小/页数/超时三道闸 —— 一本厚书不会把面板拖死。
@@ -1199,6 +1274,14 @@ async def admin_books_clean(req: Request, file: UploadFile = File(...)):
     storage = get_storage()
     storage.write_book_file(result["book_id"], f"{result['book_id']}.txt", result["txt"])
     storage.write_book_file(result["book_id"], f"{result['book_id']}.toc", result["toc"])
+    # 记录归属：不选设备 = 公共。
+    target = (device_id or "").strip()
+    if target and not storage.get_device(target):
+        return JSONResponse(
+            {"ok": False, "msg": f"这台设备还没登记：{target}（书已入库，归属未设置）"},
+            status_code=404,
+        )
+    storage.set_assign("books", result["book_id"], target)
     return JSONResponse({"ok": True, "msg": "清洗完成", "data": result["info"]})
 
 

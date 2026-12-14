@@ -156,6 +156,11 @@
       <div class="msg" id="schMsg"></div>
       <label style="margin-top:14px">结构化 JSON（可手工微调后保存）</label>
       <textarea id="schJson" style="min-height:180px">{"days":{},"period_times":[]}</textarea>
+      <label style="margin-top:14px">目标设备</label>
+      <select id="schDev" data-devsel>
+        <option value="">所有设备（公共）</option>
+      </select>
+      <p class="sub" style="margin:6px 0 0">不选设备 = 所有设备同步下发。</p>
       <div class="row" style="margin-top:10px"><button id="schSaveBtn" onclick="saveSchedule()">确认保存</button></div>
     </div>
 
@@ -172,13 +177,11 @@
         <div><label>学科包编号</label><input id="pkId" placeholder="m7_geo"></div>
         <div><label>名称</label><input id="pkName" placeholder="七年级地理"></div>
       </div>
-      <label>加密方式</label>
-      <select id="pkKeyType">
-        <option value="">通用演示包（所有人可读）</option>
-        <option value="device">指定设备专用</option>
+      <label>目标设备</label>
+      <select id="pkDev" data-devsel>
+        <option value="">所有设备（公共）</option>
       </select>
-      <label id="pkDevWrap" class="hide">目标设备编号</label>
-      <input id="pkDev" class="hide" placeholder="esp32s3_xxx">
+      <p class="sub" style="margin:6px 0 0">不选设备 = 所有设备同步下发。</p>
       <div class="row" style="margin-top:12px"><button id="pkBuildBtn" onclick="buildPack()">加密打包</button></div>
       <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
         <h3 style="margin:0 0 4px;font-size:15px">已打包学科包</h3>
@@ -192,6 +195,11 @@
       <h2>电子书清洗</h2>
       <p class="sub" style="margin:0 0 10px">支持 epub / pdf / docx / txt。纯本地处理，不调用 AI。输出 UTF-8 纯文本 + 章节目录。</p>
       <input type="file" id="bkFile" accept=".epub,.pdf,.docx,.txt,.md">
+      <label>目标设备</label>
+      <select id="bkDev" data-devsel>
+        <option value="">所有设备（公共）</option>
+      </select>
+      <p class="sub" style="margin:6px 0 0">不选设备 = 所有设备同步下发。</p>
       <div class="msg" id="bkMsg"></div>
       <div class="row" style="margin-top:12px"><button id="bkCleanBtn" onclick="cleanBook()">上传并清洗</button></div>
       <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
@@ -378,6 +386,8 @@ async function loadStatus(){
   const r = await api('/admin/api/status');
   if(!r.j.ok){ show($('globalMsg'), r.j.msg||'加载失败','err'); return; }
   const d = r.j.data;
+  _devList = d.devices || [];
+  fillDeviceSelects();
   $('statLine').textContent = `在线设备 ${d.device_count} 台 · 今日配额 ${d.daily_quota} 次/台 · 语音缓存 ${d.tts_cache_mb} MB`;
   $('statusBox').innerHTML =
     kv('运行时长', fmtDur(d.uptime_seconds)) + kv('已接入设备', d.device_count + ' 台') +
@@ -390,6 +400,36 @@ async function loadStatus(){
   const ot = $('otaTable').querySelector('tbody');
   ot.innerHTML = (d.ota_versions||[]).map(v=>`<tr><td>${esc(v)}</td><td></td><td></td></tr>`).join('');
 }
+// ---- 归属（定向下发）----
+var _devList = [];
+function deviceOptions(cur){
+  let h = '<option value="">所有设备（公共）</option>';
+  for (const d of _devList){
+    h += '<option value="' + esc(d.device_id) + '"' + (d.device_id===cur?' selected':'') + '>' + esc(d.device_id) + '</option>';
+  }
+  return h;
+}
+function fillDeviceSelects(){
+  document.querySelectorAll('select[data-devsel]').forEach(sel => {
+    const cur = sel.value;
+    sel.innerHTML = deviceOptions(cur);
+    if (cur) sel.value = cur;
+  });
+}
+function assignSelect(kind, key, cur){
+  const sel = document.createElement('select');
+  sel.style.cssText = 'padding:3px 6px;font-size:12px;max-width:170px';
+  sel.innerHTML = deviceOptions(cur || '');
+  sel.onchange = () => assignChange(kind, key, sel.value);
+  return sel;
+}
+async function assignChange(kind, key, dev, msgEl){
+  const r = await api('/admin/api/assign', {method:'POST', body:{kind:kind, key:key, device_id:dev}});
+  const m = msgEl || null;
+  if (m) show(m, r.j.msg || (r.j.ok ? '已更新' : '更新失败'), r.j.ok ? 'ok' : 'err');
+  if (!r.j.ok) { if (kind==="books") loadBooks(); else loadPacks(); }
+}
+
 function kv(k,v){ return `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`; }
 function fmtDur(s){ const h=Math.floor(s/3600), m=Math.floor(s%3600/60); return h? h+' 小时 '+m+' 分' : m+' 分'; }
 
@@ -441,6 +481,7 @@ async function parseSchedule(){
 async function saveSchedule(){
   const btn = $('schSaveBtn');
   let d; try{ d = JSON.parse($('schJson').value); }catch(e){ btnErr(btn,'✗ JSON 格式不对'); show($('schMsg'),'JSON 格式不对','err'); return; }
+  d.device_id = ($('schDev') ? $('schDev').value : '').trim();
   await withBusyButton(btn, '⟳ 保存中…', async ()=>{
     const r = await api('/admin/api/schedule/save', {method:'POST', body:d});
     if(r.j.ok){ btnOk(btn,'✓ 已保存'); show($('schMsg'), r.j.msg||'已保存','ok'); }
@@ -468,11 +509,6 @@ async function previewPacks(){
     }
   }).catch(()=>{});
 }
-document.getElementById('pkKeyType').addEventListener('change', e=>{
-  const on = e.target.value==='device';
-  $('pkDevWrap').classList.toggle('hide', !on);
-  $('pkDev').classList.toggle('hide', !on);
-});
 async function buildPack(){
   const btn = $('pkBuildBtn');
   let cards=null; const t=$('pkJson').value.trim();
@@ -480,7 +516,7 @@ async function buildPack(){
   const packId = $('pkId').value.trim();
   if(!packId){ btnErr(btn,'✗ 缺少学科包编号'); show($('pkMsg'),'学科包编号不能为空','err'); return; }
   const body = {pack_id:packId, name:$('pkName').value.trim(), text:$('pkText').value, cards:cards};
-  if($('pkKeyType').value==='device') body.device_id = $('pkDev').value.trim();
+  body.device_id = ($('pkDev').value || '').trim();
   await withBusyButton(btn, '⟳ 正在打包…', async ()=>{
     const r = await api('/admin/api/packs/build', {method:'POST', body:body});
     if(r.j.ok){
@@ -519,7 +555,9 @@ async function loadBooks(){
     btn.textContent = '删除';
     btn.style.cssText = 'padding:4px 10px;font-size:12px';
     btn.onclick = () => deleteBook(b.book_id);
-    row.appendChild(name); row.appendChild(meta); row.appendChild(btn);
+    row.appendChild(name); row.appendChild(meta);
+    row.appendChild(assignSelect("books", b.book_id, b.assigned_to));
+    row.appendChild(btn);
     el.appendChild(row);
   }
 }
@@ -552,7 +590,9 @@ async function loadPacks(){
     btn.textContent = '删除';
     btn.style.cssText = 'padding:4px 10px;font-size:12px';
     btn.onclick = () => deletePack(p.pack_id, p.name);
-    row.appendChild(name); row.appendChild(meta); row.appendChild(btn);
+    row.appendChild(name); row.appendChild(meta);
+    row.appendChild(assignSelect("packs", p.pack_id, p.assigned_to));
+    row.appendChild(btn);
     el.appendChild(row);
   }
 }
@@ -568,6 +608,8 @@ async function cleanBook(){
   if(!f){ show($('bkMsg'),'先选一个文件','warn'); return; }
   const btn = $('bkCleanBtn');
   const fd = new FormData(); fd.append('file', f);
+  const _bkDev = ($('bkDev') ? $('bkDev').value : '').trim();
+  if (_bkDev) fd.append('device_id', _bkDev);
   /*
    * 上传 + 清洗是**长活**：厚书要几十秒到几分钟。
    * 以前这里没有状态、没有超时、没有 catch —— 期间界面毫无反馈，
