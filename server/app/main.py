@@ -22,6 +22,7 @@ import hmac
 import json
 import asyncio
 import os
+import re
 import secrets
 import struct
 import threading
@@ -924,7 +925,12 @@ async def admin_schedule_parse(req: Request):
     if not text:
         return JSONResponse({"ok": False, "msg": "没有可解析的内容"}, status_code=400)
 
-    router = get_router()
+    if len(text) > AI_INPUT_MAX_CHARS:
+        return JSONResponse(
+            {"ok": False, "msg": f"课表文本太长了（上限 {AI_INPUT_MAX_CHARS} 字）"},
+            status_code=400,
+        )
+
     system_prompt = (
         "你是课表结构化助手。请把输入的课表文本解析为严格 JSON："
         '{"days": {"周一": [{"period": 1, "subject": "语文", "teacher": ""}]}, '
@@ -932,13 +938,13 @@ async def admin_schedule_parse(req: Request):
         "只输出 JSON，不要解释。"
     )
     try:
-        raw = router._text_call(system_prompt, text)
+        parsed = await _ai_json_call(system_prompt, text, "课表解析")
     except RouterError as exc:
         return JSONResponse({"ok": False, "msg": f"解析失败：{exc}"}, status_code=502)
-    try:
-        parsed = json.loads(raw.strip().strip("`"))
-    except json.JSONDecodeError:
+    except ValueError:
         return JSONResponse({"ok": False, "msg": "解析结果不是合法 JSON"}, status_code=502)
+    if not isinstance(parsed, dict):
+        return JSONResponse({"ok": False, "msg": "解析结果格式不对"}, status_code=502)
     return JSONResponse({"ok": True, "msg": "ok", "data": parsed})
 
 
@@ -999,25 +1005,56 @@ async def admin_packs_preview(req: Request):
     if not text:
         return JSONResponse({"ok": False, "msg": "没有可拆解的内容"}, status_code=400)
 
-    router = get_router()
+    if len(text) > AI_INPUT_MAX_CHARS:
+        return JSONResponse(
+            {
+                "ok": False,
+                "msg": (
+                    f"讲义太长了（{len(text)} 字，上限 {AI_INPUT_MAX_CHARS} 字）—— "
+                    "请分几份再拆"
+                ),
+            },
+            status_code=400,
+        )
+
     system_prompt = (
         "你是讲义拆解助手。把输入讲义拆成阶梯教学卡片，输出严格 JSON 数组："
         '[{"id":"c001","q":"题干","h1":"第一层提示","h2":"第二层提示","ans":"答案"}]。'
-        "只输出 JSON。"
+        "要求：每张卡的 q（题干）与 ans（答案）都不能为空；只输出 JSON。"
     )
     try:
-        raw = router._text_call(system_prompt, text)
+        cards = await _ai_json_call(system_prompt, text, "讲义拆解")
     except RouterError as exc:
         return JSONResponse({"ok": False, "msg": f"拆解失败：{exc}"}, status_code=502)
-    try:
-        cards = json.loads(raw.strip().strip("`"))
-    except json.JSONDecodeError:
+    except ValueError:
         return JSONResponse({"ok": False, "msg": "拆解结果不是合法 JSON"}, status_code=502)
     if not isinstance(cards, list):
-        return JSONResponse({"ok": False, "msg": "拆解结果格式不对"}, status_code=502)
+        return JSONResponse({"ok": False, "msg": "拆解结果格式不对（应该是卡片数组）"}, status_code=502)
+
+    # 模型偶尔会夹带空卡 / 只有 id 的卡。这种卡打包进设备后**翻不开也学不了**
+    # （固件把 question 为空视为 CORRUPT），所以在这里就丢掉。
+    clean_cards = []
+    dropped = 0
     for idx, card in enumerate(cards):
+        if not isinstance(card, dict):
+            dropped += 1
+            continue
+        question = str(card.get("question") or card.get("q") or "").strip()
+        if not question:
+            dropped += 1
+            continue
         card.setdefault("id", f"c{idx + 1:03d}")
-    return JSONResponse({"ok": True, "msg": "ok", "data": cards})
+        clean_cards.append(card)
+    if dropped:
+        print(f"[admin] 讲义拆解：丢掉 {dropped} 张空卡")
+    if not clean_cards:
+        return JSONResponse(
+            {"ok": False, "msg": "模型没拆出有效卡片，换一段讲义再试"}, status_code=502
+        )
+    uniq = {c.get("id") or c.get("question") for c in clean_cards}
+    meta = {"cards": clean_cards, "dropped": dropped, "count": len(clean_cards)}
+    print(f"[admin] 讲义拆解：{len(clean_cards)} 张卡片，{len(uniq)} 个不同标识")
+    return JSONResponse({"ok": True, "msg": "ok", "data": clean_cards, "meta": meta})
 
 
 @app.post("/admin/api/packs/build")
@@ -1064,6 +1101,12 @@ async def admin_packs_build(req: Request):
         ]
     else:
         cards = parse_source_text(str(data.get("text", "")))
+    # 题干为空的卡打进去，设备上就是一张**翻不开的坏卡**
+    # （固件 cards_parse_item 把 question 为空视为 CORRUPT）。打包前统一剔掉。
+    before = len(cards)
+    cards = [c for c in cards if str(c.get("question") or "").strip()]
+    if before != len(cards):
+        print(f"[admin] 打包：剔除 {before - len(cards)} 张空题干卡片")
     if not cards:
         return JSONResponse({"ok": False, "msg": "没有可打包的卡片"}, status_code=400)
 
@@ -1281,7 +1324,10 @@ async def admin_books_clean(
     if not raw:
         return JSONResponse({"ok": False, "msg": "文件是空的"}, status_code=400)
     suffix = Path(file.filename or "").suffix.lower()
-    book_id = Path(file.filename or "book").stem
+    book_id = _safe_book_id(Path(file.filename or "book").stem)
+    if not book_id:
+        return JSONResponse({"ok": False, "msg": "文件名里没有可用的书名"}, status_code=400)
+    overwriting = book_id in get_storage().list_book_ids()
     try:
         # ② ③ 线程池 + 超时：清洗再慢也只占一个线程，事件循环始终能应答别的请求
         result = await asyncio.wait_for(
@@ -1313,7 +1359,10 @@ async def admin_books_clean(
             status_code=404,
         )
     storage.set_assign("books", result["book_id"], target)
-    return JSONResponse({"ok": True, "msg": "清洗完成", "data": result["info"]})
+    msg = "清洗完成"
+    if overwriting:
+        msg = f"清洗完成（覆盖了同名的《{result['book_id']}》）"
+    return JSONResponse({"ok": True, "msg": msg, "data": result["info"]})
 
 
 @app.post("/admin/api/ota/upload")
@@ -1434,10 +1483,87 @@ def _masked_config() -> Dict[str, Any]:
     return raw
 
 
+# ================================================================ AI 拆解公共件
+#
+# 管理台的两次「拆解」（讲义→卡片、课表→结构化）走同一条路，问题也一样：
+#
+#   1. 模型调用是**同步阻塞**的（httpx 直连，最长 60 秒）。在 async 处理函数里
+#      直接调 = 这 60 秒整个网关不响应别人（固件心跳、天气、别的页面全卡住）。
+#      所以统一丢进线程池，事件循环始终空着。
+#   2. 模型爱把 JSON 包在 ```json 围栏里。只 strip('`') 会把围栏里的
+#      "json\n" 留在开头 → json.loads 必然失败，用户看到「不是合法 JSON」。
+#
+# 两条都由 _ai_json_call 兜住，调用方只关心「拿到结构化结果 / 拿到温和的中文错误」。
+
+AI_INPUT_MAX_CHARS = 60000
+
+AI_TEXT_TIMEOUT_SECONDS = 120
+
+
+def _extract_json(raw: str) -> Any:
+    """从模型返回里抠出 JSON（容忍代码围栏、前后废话、数组/对象两种形态）。
+
+    解析失败抛 ValueError。
+    """
+    text = str(raw or "").strip()
+    # ① 原样
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    # ② 去 ``` 围栏（```json / ```JSON / ``` 都认）
+    fenced = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+    fenced = re.sub(r"```\s*$", "", fenced).strip()
+    try:
+        return json.loads(fenced)
+    except json.JSONDecodeError:
+        pass
+    # ③ 抠最外层的 [] 或 {}（模型常在 JSON 前后加一句解释）
+    for opener, closer in ((chr(91), chr(93)), (chr(123), chr(125))):
+        i, j = fenced.find(opener), fenced.rfind(closer)
+        if i >= 0 and j > i:
+            try:
+                return json.loads(fenced[i : j + 1])
+            except json.JSONDecodeError:
+                continue
+    raise ValueError("模型返回的不是 JSON")
+
+
+async def _ai_json_call(system_prompt: str, user_text: str, what: str) -> Any:
+    """调模型并解析 JSON（线程池执行，不堵事件循环）。
+
+    抛 RouterError → 调用方转成 502；抛 ValueError → 转成「结果格式不对」。
+    """
+    router = get_router()
+    started = time.time()
+    raw = await run_in_threadpool(router._text_call, system_prompt, user_text)
+    parsed = _extract_json(raw)
+    print(
+        f"[admin] {what} 完成：输入 {len(user_text)} 字，返回 {len(raw or str())} 字符，"
+        f"耗时 {time.time() - started:.1f}s"
+    )
+    return parsed
+
+
+# 书名同时是**目录名**和**文件名前缀**，所以必须是安全字符。
+# 以前直接用 Path(filename).stem：
+#   「..\..\x」这类名字能带出奇怪字符（Linux 上反斜杠不是分隔符，
+#   会原样进目录名），文件名里的引号/斜杠也可能让后续路径操作出错。
+# 统一收敛成「字母数字汉字 - _」，别的字符换成下划线。
+_BOOK_ID_BAD = re.compile(r"[^\w\u4e00-\u9fff-]+", re.UNICODE)
+
+
+def _safe_book_id(stem: str) -> str:
+    """把上传文件名收敛成安全的 book_id（空串表示不可用）。"""
+    name = _BOOK_ID_BAD.sub("_", str(stem or "").strip()).strip("_")
+    name = name[:60]
+    if name in ("", ".", ".."):
+        return ""
+    return name
+
+
 def clean_book_data(raw: bytes, suffix: str, book_id: str, title: str) -> Dict[str, Any]:
     """`book_cleaner.clean_book` 的内存版（管理台上传用，不落临时文件）。"""
-    import tempfile
-
     from app.book_cleaner import _build_toc, clean_content
 
     text = clean_content(raw, suffix)

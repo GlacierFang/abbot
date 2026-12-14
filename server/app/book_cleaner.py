@@ -12,6 +12,7 @@
 「纯文本 + 章节偏移表」这一种形态。
 """
 
+import io
 import json
 import re
 import zipfile
@@ -26,6 +27,9 @@ SUPPORTED_SUFFIXES = (".epub", ".pdf", ".docx", ".txt", ".md")
 # 一本 800 页的书能把一台小机器的 CPU 占满好几分钟。
 # 以前没有这道闸，超长 PDF 会把整个面板拖死（事件循环被同步解析堵住）。
 MAX_PDF_PAGES = 600
+
+# EPUB 解压总量上限（防 zip bomb / 异常包）
+MAX_EPUB_UNCOMPRESSED = 200 * 1024 * 1024
 
 # 常见中文章节标题：第一章 / 第1节 / 一、 / 1.1 / Chapter N
 _CHAPTER_PATTERNS = (
@@ -73,11 +77,21 @@ def _split_sections(text: str) -> List[Tuple[str, int]]:
 
 
 def _build_toc(text: str) -> List[Dict[str, Any]]:
-    """章节表：每项含标题与**字节偏移**（设备端按字节偏移定位）。"""
+    """章节表：每项含标题与**字节偏移**（设备端按字节偏移定位）。
+
+    偏移按**增量**累加，不是每章都重新编码一遍前缀：
+    旧写法 `len(text[:offset].encode())` 是 O(章节数 × 全书长度)，
+    一本 2MB / 2000 章的书要白搬 2GB 内存，上传时明显卡顿。
+    章节天然有序，扫一遍就够（O(n)）。
+    """
     toc: List[Dict[str, Any]] = []
+    char_cursor = 0      # 已经换算过的字符位置
+    byte_cursor = 0      # 对应的字节偏移
     for title, char_offset in _split_sections(text):
-        byte_offset = len(text[:char_offset].encode("utf-8"))
-        toc.append({"title": title, "offset": byte_offset})
+        if char_offset > char_cursor:
+            byte_cursor += len(text[char_cursor:char_offset].encode("utf-8"))
+            char_cursor = char_offset
+        toc.append({"title": title, "offset": byte_cursor})
     return toc
 
 
@@ -133,6 +147,17 @@ def _clean_epub(data: bytes) -> str:
         raise BookCleanError(f"文件不是有效的 EPUB：{exc}") from exc
 
     names = set(zf.namelist())
+    # 解压总量闸：单个条目已经卡了 8MB，但 EPUB 里可以塞**上万个**条目。
+    # 声明大小（file_size）先算一遍，超了直接拒，不等到解压时把内存吃满。
+    try:
+        declared = sum(int(i.file_size) for i in zf.infolist())
+    except (ValueError, OSError):
+        declared = 0
+    if declared > MAX_EPUB_UNCOMPRESSED:
+        raise BookCleanError(
+            f"这本 EPUB 解压后约 {declared // (1024 * 1024)}MB，超过上限 "
+            f"{MAX_EPUB_UNCOMPRESSED // (1024 * 1024)}MB —— 可能损坏或异常"
+        )
     opf_path = ""
     if "META-INF/container.xml" in names:
         try:
@@ -154,10 +179,19 @@ def _clean_epub(data: bytes) -> str:
         raise BookCleanError(f"EPUB 缺少 OPF：{opf_path}") from exc
 
     base = opf_path.rsplit("/", 1)[0] if "/" in opf_path else ""
-    manifest = dict(
-        re.findall(r"<item\b[^>]*\bid=[\"']([^\"']+)[\"'][^>]*\bhref=[\"']([^\"']+)[\"']", opf)
-    )
-    order = re.findall(r"<itemref\b[^>]*\bidref=[\"']([^\"']+)[\"']", opf)
+    # manifest 解析**不能假设属性顺序**：
+    # 旧正则要求 `id` 出现在 `href` 之前，而 EPUB 规范并不要求顺序 ——
+    # 有的生成器写 `<item href="x.xhtml" id="c1"/>`，旧写法整本 manifest 全丢，
+    # 正文于是退化成「按文件名排序拼一遍」，spine 顺序（也就是真正的章节顺序）没了。
+    # 这里逐标签取属性，与顺序无关。
+    manifest: Dict[str, str] = {}
+    for m in re.finditer(r"<item\b([^>]*)>", opf):
+        attrs = m.group(1)
+        id_m = re.search(r"(?<![-\w])id\s*=\s*[\"']([^\"']+)[\"']", attrs)
+        href_m = re.search(r"(?<![-\w])href\s*=\s*[\"']([^\"']+)[\"']", attrs)
+        if id_m and href_m:
+            manifest[id_m.group(1)] = href_m.group(1)
+    order = re.findall(r"<itemref\b[^>]*\bidref\s*=\s*[\"']([^\"']+)[\"']", opf)
 
     chapters: List[str] = []
     for item_id in order:
@@ -198,8 +232,6 @@ def _html_to_text(html: str) -> str:
     text = "\n".join(line.rstrip() for line in text.split("\n"))
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
-
-import io
 
 def _clean_pdf(data: bytes) -> str:
     """PDF 清洗。零 AI 调用；无文字层的扫描件会得到空文本。
