@@ -179,7 +179,7 @@ af_state_t hal_camera_af_state(void)
 /* ---------- 取景预览（F4-1） ---------- */
 
 static bool s_preview_swap = false;
-static bool s_preview_format_warned = false; /* 帧格式异常只报一次，别刷屏 */
+static int s_preview_format_warned = 0; /* 帧格式异常只报前 5 次，别刷屏 */
 static bool s_preview_active = false;
 
 void hal_camera_preview_set_swap(bool enable)
@@ -222,6 +222,17 @@ hal_status_t hal_camera_preview_start(void)
     }
     /* 预览要 RGB565（LVGL 直接显示），驱动默认的 JPEG 不能直接显示。 */
     cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_HVGA);
+    /* 切完格式先把驱动里残留的旧帧（JPEG 格式）丢掉。
+     * 实测：切到 RGB565 后的第一帧还是 JPEG 数据（帧缓冲队列里还是旧格式的），
+     * 而 fb->format 已标成 RGB565 → 长度只有 11KB → 被判“意外帧格式”丢弃。
+     * 这里连丢 3 帧，让传感器按新格式重新出帧。 */
+    for (int i = 0; i < 3; i++) {
+        camera_fb_t *stale = esp_camera_fb_get();
+        if (stale != NULL) {
+            esp_camera_fb_return(stale);
+        }
+        delay(30);
+    }
 
     /*
      * 2026-12-13 摄像头发热修正（一）：压住自动增益。
@@ -301,8 +312,8 @@ hal_status_t hal_camera_preview_grab(uint8_t *dst, uint32_t dst_len)
     const uint32_t src_h = fb->height;
     if (fb->format != PIXFORMAT_RGB565 || src_w == 0 || src_h == 0 ||
         (uint32_t)fb->len < src_w * src_h * 2) {
-        if (s_preview_format_warned == false) {
-            s_preview_format_warned = true;
+        if (s_preview_format_warned < 5) {
+            s_preview_format_warned++;
             Serial.printf("[%s] preview: 意外的帧格式 fmt=%d %ux%u len=%u，预览放弃（检查 pixformat 切换）\n",
                           TAG, (int)fb->format, (unsigned)src_w, (unsigned)src_h, (unsigned)fb->len);
         }
