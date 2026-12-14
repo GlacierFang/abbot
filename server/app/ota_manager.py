@@ -7,8 +7,7 @@
 安全要点：
 * 固件**必须先过魔数校验**（防止把任意文件当固件发布）；
 * **必须过 SHA-256 校验**（manifest 与实际文件双向一致）；
-* 灰度白名单外的设备不下发新版本（`allowlist` 为空表示全量）；
-* 熔断：同一版本连续下发失败达阈值即停止下发，避免批量变砖。
+* 灰度白名单外的设备不下发新版本（`allowlist` 为空表示全量）。
 """
 
 import hashlib
@@ -29,8 +28,6 @@ class OtaManager:
         self.ota_dir = Path(ota_dir)
         self.magic = magic
         self.manifest_file = self.ota_dir / "manifest.json"
-        # 熔断状态（进程内）：版本 → 连续失败次数
-        self._fail_counts: Dict[str, int] = {}
 
     # ------------------------------------------------------------ 清单
     def load_manifest(self) -> Dict[str, Any]:
@@ -157,7 +154,6 @@ class OtaManager:
         current_ver: str,
         strategy: Optional[str] = None,
         canary_devices: Optional[List[str]] = None,
-        circuit_threshold: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         判定是否下发升级。返回 05 §5 约定的字段形状：
@@ -171,11 +167,6 @@ class OtaManager:
             canary_devices
             if canary_devices is not None
             else list(settings.ota.get("canary_devices", []) or [])
-        )
-        threshold = (
-            circuit_threshold
-            if circuit_threshold is not None
-            else int(settings.ota.get("circuit_breaker_threshold", 3))
         )
 
         manifest = self.load_manifest()
@@ -202,19 +193,6 @@ class OtaManager:
                 "size": 0,
                 "bin_url": "",
                 "changelog": "",
-            }
-
-        # 熔断：该版本连续失败超阈值则停止下发
-        if self._fail_counts.get(latest, 0) >= threshold:
-            print(f"[ota] 版本 {latest} 已熔断（连续失败 {self._fail_counts[latest]} 次），停止下发")
-            return {
-                "has_update": False,
-                "latest_ver": latest,
-                "force_update": False,
-                "sha256": info.get("sha256", ""),
-                "size": info.get("size", 0),
-                "bin_url": "",
-                "changelog": info.get("changelog", ""),
             }
 
         # 灰度：CANARY 策略下只有白名单内设备能拿到
@@ -259,13 +237,6 @@ class OtaManager:
             "bin_url": "",  # 由 main.py 用签名 token 填充
             "changelog": info.get("changelog", ""),
         }
-
-    def report_result(self, version: str, success: bool) -> None:
-        """设备上报升级结果 —— 成功清零计数，失败累加（用于熔断）。"""
-        if success:
-            self._fail_counts.pop(version, None)
-        else:
-            self._fail_counts[version] = self._fail_counts.get(version, 0) + 1
 
     def list_versions(self) -> List[Dict[str, Any]]:
         manifest = self.load_manifest()

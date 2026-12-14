@@ -562,8 +562,15 @@ static ota_result_t ota_run(void)
         ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
         return OTA_ERR_NO_UPDATE;
     }
-    if (!ota_should_update(NET_FW_VERSION, info.latest_ver)) {
-        ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
+    /* force_update：网关可以强推**同一版本号**（恢复 / 热修同号包）。
+     * 旧版这里无条件按版本号比较，同版本直接判「已是最新」——
+     * 服务端说 force、设备却不升，强推形同虚设。 */
+    if (!ota_should_update_ex(NET_FW_VERSION, info.latest_ver, info.force_update != 0)) {
+        if (info.force_update != 0 && ota_version_compare(NET_FW_VERSION, info.latest_ver) > 0) {
+            ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "不需要升级到更旧的版本");
+        } else {
+            ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
+        }
         return OTA_ERR_NO_UPDATE;
     }
     if (info.size == 0u || info.sha256[0] == '\0' || info.bin_url[0] == '\0') {

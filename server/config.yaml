@@ -24,7 +24,6 @@ books:
 ota:
   strategy: ALL
   canary_devices: []
-  circuit_breaker_threshold: 3
   max_size_mb: 3.9
   keep_versions: 5
   magic: e9

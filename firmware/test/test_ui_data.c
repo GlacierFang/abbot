@@ -1062,6 +1062,59 @@ static void test_focus_presets(void)
     CHECK(ui_data_focus_next_preset(30, 0) == 30, "delta=0 应原样返回");
 }
 
+static void test_toc_real_book(void)
+{
+    /* 《浮生六记》真实目录（server 侧 _build_toc 产出），正文 451294 字节。
+     * 这本书整本用的是「【卷一】　闺房记乐」+「闺房记乐白话版」的中式分卷写法，
+     * 旧规则一条都认不出来（整本退化成一个「正文」）。这份样本锁住识别结果。 */
+    static const char *lines[] = {
+        "序|0",
+        "序|6834",
+        "【卷一】　闺房记乐|7145",
+        "闺房记乐白话版|36689",
+        "【卷二】　闲情记趣|75509",
+        "闲情记趣白话版|90422",
+        "【卷三】　坎坷记愁|111849",
+        "坎坷记愁白话版|138938",
+        "【卷四】　浪游记快|176642",
+        "浪游记快白话版|221839",
+        "【五】　中山记历|284466",
+        "中山记历白话版|328389",
+        "【卷六】　养生记道|395225",
+        "养生记道白话版|418399",
+    };
+    static const unsigned offsets[] = {
+        0, 6834, 7145, 36689, 75509, 90422, 111849, 138938,
+        176642, 221839, 284466, 328389, 395225, 418399,
+    };
+    const unsigned file_size = 451294;
+    ui_data_toc_item_t it;
+    int i;
+    int ok_count = 0;
+
+    printf("[toc] 《浮生六记》真实目录（%d 行）\n",
+           (int)(sizeof(lines) / sizeof(lines[0])));
+
+    for (i = 0; i < (int)(sizeof(lines) / sizeof(lines[0])); i++) {
+        memset(&it, 0, sizeof it);
+        if (ui_data_parse_toc(lines[i], (uint32_t)strlen(lines[i]), file_size, &it) == 1 &&
+            it.offset == offsets[i] && it.title[0] != '\0') {
+            ok_count++;
+        } else {
+            printf("       ✘ 第 %d 行解析失败：%s\n", i + 1, lines[i]);
+        }
+    }
+    CHECK(ok_count == 14, "14 行目录全部解析成功（实际 %d）", ok_count);
+
+    /* 抽查：中式分卷标题要原样进缓冲（含全角空格），末尾不切半个字 */
+    CHECK(strcmp(ui_data_parse_toc(lines[2], (uint32_t)strlen(lines[2]), file_size, &it) == 1 ?
+                 it.title : "", "【卷一】　闺房记乐") == 0,
+          "【卷一】标题原样保留（含全角空格）");
+    CHECK(ui_data_parse_toc(lines[10], (uint32_t)strlen(lines[10]), file_size, &it) == 1 &&
+          it.offset == 284466, "【五】中山记历 偏移 = 284466");
+    CHECK(ui_data_parse_toc(lines[13], (uint32_t)strlen(lines[13]), file_size, &it) == 1 &&
+          it.offset == 418399, "最后一章偏移 = 418399（小于正文 451294）");
+}
 int main(void)
 {
     test_utf8_align();
@@ -1076,6 +1129,7 @@ int main(void)
     test_date();
     test_percent_jump();
     test_toc_parse();
+    test_toc_real_book();
 
     /* ---------- 请求/应答通道（假存储任务） ---------- */
     {

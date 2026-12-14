@@ -163,6 +163,14 @@ bool ota_header_value(const char *head, const char *name, char *out, size_t cap)
 bool ota_should_update(const char *cur, const char *latest);
 
 /**
+ * 带 force 的版本判定（`ota_should_update` 的严格版）：
+ *   - latest > cur  → 升级；
+ *   - latest == cur → 只有 force 为真才重装（网关强推同号包）；
+ *   - latest < cur  → **永不降级**，force 也不认。
+ */
+bool ota_should_update_ex(const char *cur, const char *latest, bool force);
+
+/**
  * 升级前置条件：平均电压 >= OTA_MIN_BATTERY_MV 且 RSSI >= OTA_MIN_RSSI_DBM。
  * 不满足时 UI 给温和中文提示，不启动 OTA。
  */

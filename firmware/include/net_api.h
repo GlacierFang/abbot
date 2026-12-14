@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.1"  /* 抬号：这一版才含 Wi-Fi 真扫描 + OTA 客户端 + 阅读护栏 + 天气 */
+#define NET_FW_VERSION "1.0.2"  /* 抬号：OTA 响应头大小写修复 + force_update 强推 + 卡片题干 384 字节 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。

@@ -619,6 +619,57 @@ static void test_parse_item_truncate(void)
     }
 }
 
+static void test_question_capacity(void)
+{
+    card_item_t item;
+    char blob[1024];
+    char json[2048];
+    int i, pos;
+    size_t qlen;
+
+    printf("[8] 题干容量（CARD_QUESTION_MAX = %d 字节）\n", CARD_QUESTION_MAX);
+
+    /* 实测：四选项选择题「题干 + A/B/C/D」约 46~60 汉字 = 140~180 字节。
+     * 旧上限 128 字节（42 汉字）会把它们腰斩成「… C.棱柱」这种半句话。 */
+    pos = 0;
+    for (i = 0; i < 60; i++) {
+        memcpy(blob + pos, "\xe6\xb1\x89", 3);   /* 「汉」 */
+        pos += 3;
+    }
+    blob[pos] = '\0';
+    snprintf(json, sizeof(json),
+             "{\"id\":\"c1\",\"question\":\"%s\",\"answer\":\"a\"}", blob);
+    CHECK(cards_parse_item(json, strlen(json), &item) == 0, "60 汉字题干解析成功");
+    qlen = strlen(item.question);
+    CHECK(qlen == 180, "60 汉字（180 字节）一字不丢，实际 %u", (unsigned)qlen);
+
+    /* 旧上限 127 字节 = 42 汉字：这个长度现在必须原样保留 */
+    pos = 0;
+    for (i = 0; i < 42; i++) {
+        memcpy(blob + pos, "\xe6\xb1\x89", 3);
+        pos += 3;
+    }
+    blob[pos] = '\0';
+    snprintf(json, sizeof(json),
+             "{\"id\":\"c2\",\"question\":\"%s\",\"answer\":\"a\"}", blob);
+    CHECK(cards_parse_item(json, strlen(json), &item) == 0, "42 汉字题干解析成功");
+    CHECK(strlen(item.question) == 126, "旧上限下会被截的 42 汉字现在完整保留");
+
+    /* 超过新上限：截断但落在字符边界，不清空不崩 */
+    pos = 0;
+    for (i = 0; i < 300; i++) {
+        memcpy(blob + pos, "\xe6\xb1\x89", 3);
+        pos += 3;
+    }
+    blob[pos] = '\0';
+    snprintf(json, sizeof(json),
+             "{\"id\":\"c3\",\"question\":\"%s\",\"answer\":\"a\"}", blob);
+    CHECK(cards_parse_item(json, strlen(json), &item) == 0, "超长题干不导致解析失败");
+    qlen = strlen(item.question);
+    CHECK(qlen > 0 && qlen < CARD_QUESTION_MAX,
+          "超长题干截到上限内（实际 %u < %d）", (unsigned)qlen, CARD_QUESTION_MAX);
+    CHECK(utf8_tail_ok(item.question, qlen), "截断落在 UTF-8 字符边界上");
+}
 int main(int argc, char **argv)
 {
     printf("=== abbot 学科卡片包测试（cards）===\n");
@@ -628,6 +679,7 @@ int main(int argc, char **argv)
     test_parse_item();
     test_parse_item_knowledge();
     test_parse_item_truncate();
+    test_question_capacity();
     test_item_length();
     test_cards_load_e2e();
     if (argc > 1) {

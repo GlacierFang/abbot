@@ -234,6 +234,23 @@ bool ota_should_update(const char *cur, const char *latest)
     return ota_version_compare(cur, latest) < 0;
 }
 
+bool ota_should_update_ex(const char *cur, const char *latest, bool force)
+{
+    /* force = 网关要求强制重装：**同一版本号也要重刷**（恢复 / 热修同号包）。
+     * 但绝不降级 —— latest 比当前旧时，force 也不认，避免把设备退回旧固件。 */
+    if (latest == NULL || latest[0] == '\0') {
+        return false;
+    }
+    int cmp = ota_version_compare(cur, latest);
+    if (cmp < 0) {
+        return true;
+    }
+    if (cmp == 0) {
+        return force;
+    }
+    return false;
+}
+
 /* ===================== 升级前置条件 ===================== */
 
 /* ===================== 响应头取值 ===================== */

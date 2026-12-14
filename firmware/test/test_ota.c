@@ -247,6 +247,20 @@ static void test_version(void)
     CHECK(ota_should_update("1.0.0", NULL) == false, "服务端版本号为空 -> 无更新");
     CHECK(ota_version_compare("1.0", "1.0.0") < 0, "1.0 比 1.0.0 旧");
     CHECK(ota_version_compare("1.0.0", "1.0") > 0, "1.0.0 比 1.0 新");
+
+    /* force_update：网关强推同一版本号（恢复 / 热修同号包） */
+    CHECK(ota_should_update_ex("1.0.6", "1.0.6", true) == true,
+          "同版本 + force -> 重装");
+    CHECK(ota_should_update_ex("1.0.6", "1.0.6", false) == false,
+          "同版本 + 不 force -> 不动");
+    CHECK(ota_should_update_ex("1.0.6", "1.0.7", true) == true,
+          "新版本 + force -> 升级");
+    CHECK(ota_should_update_ex("1.0.7", "1.0.6", true) == false,
+          "**旧版本 + force -> 也不降级**");
+    CHECK(ota_should_update_ex("1.0.7", "1.0.6", false) == false,
+          "旧版本不降级");
+    CHECK(ota_should_update_ex("1.0.6", "", true) == false,
+          "版本号为空时 force 也不动手");
 }
 
 /* ============================================================
