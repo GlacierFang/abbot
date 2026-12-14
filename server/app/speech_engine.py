@@ -102,7 +102,8 @@ def tts_cache_key(text: str) -> str:
     """缓存键含音色：换音色后不会命中旧音色的缓存。"""
     cfg = _config()
     voice = str(cfg.get("tts_voice") or "")
-    return hashlib.sha256((voice + "\n" + str(text or "")).encode("utf-8")).hexdigest()
+    speed = str(cfg.get("tts_speed") or "")
+    return hashlib.sha256((voice + "|" + speed + "\n" + str(text or "")).encode("utf-8")).hexdigest()
 
 
 def _config() -> Dict[str, Any]:
@@ -134,6 +135,7 @@ def _config() -> Dict[str, Any]:
         "asr_model": str(speech.get("asr_model") or DEFAULT_ASR_MODEL).strip(),
         "tts_model": str(speech.get("tts_model") or DEFAULT_TTS_MODEL).strip(),
         "tts_voice": str(speech.get("tts_voice") or DEFAULT_TTS_VOICE).strip(),
+        "tts_speed": float(speech.get("tts_speed") or 1.0),
         "asr_language": str(speech.get("asr_language") or DEFAULT_ASR_LANGUAGE).strip(),
         "timeout": timeout,
     }
@@ -396,7 +398,7 @@ class SpeechEngine:
                 "stream": False,
                 "voice_setting": {
                     "voice_id": cfg["tts_voice"],
-                    "speed": 1,
+                    "speed": cfg.get("tts_speed", 1.0),
                     "vol": 1,
                     "pitch": 0,
                 },

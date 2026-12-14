@@ -594,11 +594,8 @@ static void ui_page_action(ui_page_t page)
             ui_router_go(PAGE_STORAGE);
             break;
         case 7:
-            if (ui_shutdown_armed()) {
-                ui_shutdown_cancel();
-            } else {
-                ui_shutdown_request();
-            }
+            /* 单击 → 弹出确认框（确定/取消），不再要求长按。 */
+            ui_pages_settings_shutdown_confirm();
             break;
         case 6: {
             /* 休眠时长：1/3/5/10/30/60 分钟 → 关闭，循环。 */
@@ -1042,8 +1039,14 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
         case GESTURE_CLICK: {
             int choice = ui_confirm_select();
             if (choice == UI_CONFIRM_CHOICE_OK) {
-                /* 确定：执行待办操作（存储卡页的格式化 / 恢复出厂） */
-                ui_pages_storage_commit(ui_confirm_pending_action());
+                int pending = ui_confirm_pending_action();
+                if (pending == 100) {
+                    ui_shutdown_request();
+                    ui_shutdown_confirm();
+                } else {
+                    /* 确定：执行待办操作（存储卡页的格式化 / 恢复出厂） */
+                    ui_pages_storage_commit(pending);
+                }
             }
             break;
         }
@@ -1450,7 +1453,17 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
     nr_solve_result_t res;
     if (nr_parse_solve_result(s_last_reply, s_last_reply_len, &res) == 0 &&
         res.status[0] != '\0') {
-        if (strcmp(res.context_page, "voice") == 0) {
+        bool from_card = s_voice_is_card || (strcmp(res.context_page, "card") == 0);
+        if (strcmp(res.context_page, "voice") == 0 || from_card) {
+            /* 卡片追问也用气泡对话页展示（不再塞进粗糙的解题结果页）。 */
+            if (from_card && res.correct && s_voice_card_id[0] != '\0') {
+                ui_pages_mark_card_learned(s_voice_card_id);
+            }
+            if (from_card) {
+                s_voice_is_card = false;
+                s_voice_card_id[0] = '\0';
+                ui_voice_chat_clear();
+            }
             if (res.transcript[0] != '\0') {
                 ui_voice_chat_add_question(res.transcript);
             }
@@ -1460,15 +1473,9 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
                 ui_router_go(PAGE_VOICE);
             }
         } else {
-            bool from_card = s_voice_is_card || (strcmp(res.context_page, "card") == 0);
-            if (s_voice_is_card && res.correct && s_voice_card_id[0] != '\0') {
-                ui_pages_mark_card_learned(s_voice_card_id);
-            }
-            s_voice_is_card = false;
-            s_voice_card_id[0] = '\0';
             ui_pages_set_solve_result(res.display_markdown, res.feynman_question);
             ui_router_go(PAGE_SOLVE_RESULT);
-            s_solve_from_card = from_card;
+            s_solve_from_card = false;
         }
 
         if (res.has_audio && res.audio_url[0] != '\0') {

@@ -2965,6 +2965,14 @@ void ui_pages_settings_shutdown_armed(bool armed)
     ui_settings_shutdown_set_text(armed ? "关机（长按确认）" : "关机");
 }
 
+#define UI_ACTION_SHUTDOWN 100
+
+void ui_pages_settings_shutdown_confirm(void)
+{
+    ui_confirm_open("关机？", "设备将进入休眠；按摇杆中心键可唤醒。", "关机", "取消",
+                    UI_ACTION_SHUTDOWN);
+}
+
 
 /* 设置页「休眠时间」显示：0 显示「关闭」，其余显示「N 分钟」 */
 void ui_pages_settings_sleep_text(int minutes)
@@ -3560,7 +3568,7 @@ void ui_pages_refresh_home(void)
     size_t pos = 0;
     uint32_t i;
     int n;
-    for (i = 0; i < count && i < 4 && pos < sizeof(buf); i++) {
+    for (i = 0; i < count && i < 6 && pos < sizeof(buf); i++) {
         unsigned per = (lessons[i].period > 0) ? lessons[i].period : (i + 1);
         n = snprintf(buf + pos, sizeof(buf) - pos, "%s第%u节 %s",
                      (i == 0) ? "" : "\n", per, lessons[i].subject);
@@ -3569,7 +3577,7 @@ void ui_pages_refresh_home(void)
         }
         pos += (size_t)n;
     }
-    if (count > 4 && pos < sizeof(buf)) {
+    if (count > 6 && pos < sizeof(buf)) {
         snprintf(buf + pos, sizeof(buf) - pos, "\n……");
     }
     lv_label_set_text(s_home_sched_body, buf);

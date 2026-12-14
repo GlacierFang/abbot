@@ -21,6 +21,7 @@
 #include <driver/ledc.h>
 #include <driver/i2c.h>
 #include <esp_camera.h>
+#include <img_converters.h>
 #include <esp_heap_caps.h>
 #include <sensor.h>
 #include <string.h>
@@ -194,7 +195,7 @@ static void cam_restore_after_capture(void)
 {
     /* 联合检查实时预览开关：若抓拍期间用户已退出拍题页，直接切回 JPEG 待机 */
     if (s_preview_active && preview_pool_is_active()) {
-        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_HVGA);
+        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_QVGA);
     } else {
         s_preview_active = false;
         cam_set_format(PIXFORMAT_JPEG, FRAMESIZE_HVGA);
@@ -220,11 +221,13 @@ hal_status_t hal_camera_preview_start(void)
     if (!s_initialized) {
         return HAL_ERR_INVALID;
     }
-    /* 预览要 RGB565（LVGL 直接显示），驱动默认的 JPEG 不能直接显示。 */
-    cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_HVGA);
+    /* 预览要 RGB565（LVGL 直接显示），驱动默认的 JPEG 不能直接显示。
+       用 QVGA（320x240）出图：预览目标 304x228，数据量更小、刷新更快、发热更低。 */
+    cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_QVGA);
     /* LV_COLOR_16_SWAP=1（面板按高字节先发）：相机 RGB565 是小端输入，
        逐像素换一次字节，否则颜色不对。 */
-    hal_camera_preview_set_swap(true);
+    /* 关掉逐像素换字节：之前打开后画面颜色反了。 */
+    hal_camera_preview_set_swap(false);
     /* 切完格式先把驱动里残留的旧帧（JPEG 格式）丢掉。
      * 实测：切到 RGB565 后的第一帧还是 JPEG 数据（帧缓冲队列里还是旧格式的），
      * 而 fb->format 已标成 RGB565 → 长度只有 11KB → 被判“意外帧格式”丢弃。
@@ -247,7 +250,7 @@ hal_status_t hal_camera_preview_start(void)
     sensor_t *s = esp_camera_sensor_get();
     if (s != NULL) {
         if (s->set_gainceiling != NULL) {
-            s->set_gainceiling(s, GAINCEILING_4X);
+            s->set_gainceiling(s, GAINCEILING_8X);
         }
         if (s->set_ae_level != NULL) {
             s->set_ae_level(s, 0); /* 曝光补偿取中性，别让它自己往高曝光推 */
@@ -262,8 +265,8 @@ hal_status_t hal_camera_preview_stop(void)
     if (!s_initialized) {
         return HAL_ERR_INVALID;
     }
-    /* 回 JPEG —— 抓拍必须走 JPEG（压缩位由 pixformat 决定，doc §五 B0 ③）。 */
-    cam_set_format(PIXFORMAT_JPEG, FRAMESIZE_HVGA);
+    /* 不再切回 JPEG：初始化就是 RGB565；抓拍时自己会处理。避免退出时做笨重的
+       寄存器表切换（也让退出不再栈溢出/发热）。 */
 
     /*
      * 2026-12-13 摄像头发热修正（二）：退出拍摄页就真正降速。
@@ -388,7 +391,8 @@ hal_status_t hal_camera_init(void)
     /* OV5640 走 RGB565 初始化（参考官方例程：2640 用 JPEG，564/国产用 RGB565）。
        之前 JPEG 初始化再运行时切 RGB565，预览一直取不到帧。 */
     config.pixel_format = PIXFORMAT_RGB565;
-    config.frame_size = FRAMESIZE_HVGA;
+    /* 缓冲按 SVGA 分配（抓拍 800x600），预览时再降到 QVGA。 */
+    config.frame_size = FRAMESIZE_SVGA;
     config.jpeg_quality = 10;
     config.fb_count = 1;
     config.fb_location = CAMERA_FB_IN_PSRAM;
@@ -448,7 +452,7 @@ hal_status_t hal_camera_start_preview(void)
     if (s == NULL || s->set_framesize == NULL) {
         return HAL_ERR_IO;
     }
-    s->set_framesize(s, FRAMESIZE_HVGA);
+    s->set_framesize(s, FRAMESIZE_QVGA);
     return HAL_OK;
 }
 
@@ -480,17 +484,11 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
         hal_i2c_release();
     }
 
-    /* 切 UXGA 高清分辨率。
-       ⚠️ 必须先 set_pixformat(JPEG)：压缩位由 pixformat 决定（doc §五 B0 ③）——
-       预览期间格式是 RGB565，不切回来的话抓出来是一坨未压缩的裸数据。
-       顺序不能反：set_pixformat → set_framesize。 */
-    if (s->set_pixformat != NULL) {
-        s->set_pixformat(s, PIXFORMAT_JPEG);
-    }
-    s->set_framesize(s, FRAMESIZE_UXGA);
+    /* 全程保持 RGB565（初始化格式），只把分辨率升到 SVGA，再用 fmt2jpg 压成 JPEG。
+       之前运行时切 PIXFORMAT_JPEG 在 OV5640 上不可靠，而且会再次破坏预览。 */
+    s->set_framesize(s, FRAMESIZE_SVGA);
 
-    /* 丢弃前 2 帧缓冲，等自动曝光/白平衡稳定；抓第 3 帧。
-     * 取帧有上限 —— 驱动异常时不能无限重试卡死任务。 */
+    /* 丢弃前 2 帧缓冲，等自动曝光/白平衡稳定；抓第 3 帧。 */
     camera_fb_t *fb = NULL;
     int frame_no = 0;
     for (int attempt = 0; attempt < 30 && frame_no < 3; attempt++) {
@@ -513,16 +511,30 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
         return HAL_ERR_TIMEOUT;
     }
 
-    /* 帧缓冲在 PSRAM，但归驱动所有 —— 拷进自有 PSRAM 缓冲再归还 */
-    uint8_t *copy = (uint8_t *)heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM);
-    if (copy == NULL) {
+    uint8_t *copy = NULL;
+    size_t len = 0;
+    if (fb->format == PIXFORMAT_RGB565) {
+        if (!fmt2jpg(fb->buf, fb->len, fb->width, fb->height, PIXFORMAT_RGB565, 10,
+                     &copy, &len) || copy == NULL) {
+            Serial.printf("[%s] fmt2jpg failed (%ux%u)\n", TAG, (unsigned)fb->width,
+                          (unsigned)fb->height);
+            esp_camera_fb_return(fb);
+            cam_restore_after_capture();
+            return HAL_ERR_IO;
+        }
         esp_camera_fb_return(fb);
-        cam_restore_after_capture();
-        return HAL_ERR_NO_SPACE;
+    } else {
+        /* 兼容驱动直接给 JPEG 的情况 */
+        copy = (uint8_t *)heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM);
+        if (copy == NULL) {
+            esp_camera_fb_return(fb);
+            cam_restore_after_capture();
+            return HAL_ERR_NO_SPACE;
+        }
+        memcpy(copy, fb->buf, fb->len);
+        len = fb->len;
+        esp_camera_fb_return(fb);
     }
-    memcpy(copy, fb->buf, fb->len);
-    size_t len = fb->len;
-    esp_camera_fb_return(fb);
 
     /* 切回预览分辨率（格式也跟着回去：预览是 RGB565，否则抓拍是裸数据） */
     cam_restore_after_capture();

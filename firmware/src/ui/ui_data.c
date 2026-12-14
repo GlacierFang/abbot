@@ -1409,6 +1409,17 @@ int ui_data_parse_schedule(const char *json, size_t len, const ui_data_date_t *d
         count++;
     }
 
+    /* 按节次升序排好：服务端条目顺序不保证，首页直接按数组顺序列会乱。 */
+    for (uint32_t i = 1; i < count; i++) {
+        ui_data_lesson_t key = out[i];
+        int j = (int)i - 1;
+        while (j >= 0 && out[j].period > key.period) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = key;
+    }
+
     *out_count = count;
     return UI_DATA_OK;
 }

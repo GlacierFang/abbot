@@ -828,7 +828,7 @@ void abbot_tasks_start(void)
      * task_ui_fsm 扩容至 8192 字节，安全容纳 2KB 解析正文结构体与 LVGL 布局调用栈 */
     xTaskCreatePinnedToCore(task_joystick, "t_joystick", 3072, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(task_ui_fsm, "t_ui_fsm", 8192, NULL, 1, NULL, 1);
-    xTaskCreatePinnedToCore(task_camera, "t_camera", 6144, NULL, 3, NULL, 0);
+    xTaskCreatePinnedToCore(task_camera, "t_camera", 12288, NULL, 3, NULL, 0);
     /* t_audio 原 4096：播报 WAV 时栈上叠 audio_msg_t(~720B) + hal_audio_play_wav_file
      * 的 pcm[320](640B) + SD/File 对象与 printf —— 真机实测 Stack canary watchpoint
      * triggered (t_audio)，正在取 TTS 音频时重启。提到 8192。 */

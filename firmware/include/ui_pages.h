@@ -417,6 +417,8 @@ void ui_pages_set_pair_state(int state);
 #define UI_SETTINGS_SHUTDOWN_ITEM 6   /* 「存储卡」插在关机前面后，关机项是第 6 项 */
 /** 设置页「关机」项进入待确认态：文案切成「关机（长按确认）」；false 时还原成「关机」。 */
 void ui_pages_settings_shutdown_armed(bool armed);
+/** 打开关机确认对话框（确定/取消，默认取消）。 */
+void ui_pages_settings_shutdown_confirm(void);
 /** 设置页「关机」项的状态文案（如「正在关机…」）。 */
 void ui_pages_settings_shutdown_status(const char *text);
 void ui_pages_settings_sleep_text(int minutes);

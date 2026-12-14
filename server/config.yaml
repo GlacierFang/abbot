@@ -17,6 +17,7 @@ speech:
   asr_model: asr-1.0
   tts_model: speech-02-hd
   tts_voice: "Chinese (Mandarin)_Warm_Girl"
+  tts_speed: 0.8
   asr_language: zh
 books:
   max_upload_mb: 80

@@ -49,7 +49,7 @@ static const char *TAG = "hal_audio";
  * 而只往左槽送数据，右槽全 0 → **功放完全不出声，而且日志一切正常**。
  * 两个槽都送，选左选右都能出声，与模块接线无关。 */
 #ifndef AUDIO_TX_CHANNEL
-#define AUDIO_TX_CHANNEL I2S_CHANNEL_FMT_ALL_LEFT
+#define AUDIO_TX_CHANNEL I2S_CHANNEL_FMT_RIGHT_LEFT
 #endif
 
 /* 录音缓冲：10 秒 @16kHz/16bit 单声道 = 320000 字节 */
@@ -140,6 +140,22 @@ static void audio_fill_pins(i2s_pin_config_t *pins, bool tx)
 static inline int16_t audio_to_pcm16(int32_t raw)
 {
     return (int16_t)(raw >> 16);
+}
+
+/* TX 走 16-bit 立体声帧：每个单声道采样复制到左、右两个槽。
+ * 之前直接按单声道送进 ALL_LEFT，实测播放速度是 2 倍（每个帧吃掉两个采样）。 */
+static void audio_tx_write_mono(const int16_t *mono, size_t n)
+{
+    int16_t st[AUDIO_CHUNK_MAX * 2];
+    if (n > AUDIO_CHUNK_MAX) {
+        n = AUDIO_CHUNK_MAX;
+    }
+    for (size_t i = 0; i < n; i++) {
+        st[i * 2] = mono[i];
+        st[i * 2 + 1] = mono[i];
+    }
+    size_t written = 0;
+    i2s_write(I2S_NUM_0, st, n * 2 * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
 }
 
 hal_status_t hal_audio_init(void)
@@ -419,8 +435,7 @@ hal_status_t hal_audio_play_wav_file(const char *path)
             }
         }
         sample_pos += (uint32_t)samples;
-        size_t written = 0;
-        i2s_write(I2S_NUM_0, pcm, samples * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
+        audio_tx_write_mono(pcm, samples);
     }
     f.close();
 
@@ -498,8 +513,7 @@ hal_status_t hal_audio_play_wav_mem(const uint8_t *wav, size_t len)
             v = (v * (int32_t)f) / (int32_t)AUDIO_FADE_SAMPLES;
             buf[i] = (int16_t)v;
         }
-        size_t written = 0;
-        i2s_write(I2S_NUM_0, buf, n * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
+        audio_tx_write_mono(buf, n);
         pos += n;
     }
     i2s_driver_uninstall(I2S_NUM_0);
@@ -556,8 +570,7 @@ hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples)
         int32_t v = s_muted ? 0 : (int32_t)pcm[i];
         scaled[i] = (int16_t)((v * gain) / 5);
     }
-    size_t written = 0;
-    i2s_write(I2S_NUM_0, scaled, samples * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
+    audio_tx_write_mono(scaled, samples);
     return HAL_OK;
 }
 
