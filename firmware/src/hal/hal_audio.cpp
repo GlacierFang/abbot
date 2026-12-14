@@ -252,7 +252,22 @@ hal_status_t hal_audio_stop_record(void)
     /* 半双工纪律：释放 RX 通道后才能切 PLAYING */
     i2s_driver_uninstall(I2S_NUM_0);
     s_state = AUDIO_IDLE;
-    Serial.printf("[%s] record stopped, %u samples buffered\n", TAG, (unsigned)s_rec_count);
+    /* 麦克风诊断：录完统计峰值。
+     *   peak = 0 / 个位数  → 麦克风根本没进来（线序错 / 声道选错 / 供电没给）；
+     *   peak 上千            → 有声音（具体灵敏度看现场）。
+     * 旧版只有「多少次采样」这一句，分不清「录到了」还是「录到一片静音」。 */
+    int32_t peak = 0;
+    if (s_rec_buf != NULL) {
+        for (size_t i = 0; i < s_rec_count; i++) {
+            int32_t v = (int32_t)s_rec_buf[i];
+            int32_t a = (v < 0) ? -v : v;
+            if (a > peak) {
+                peak = a;
+            }
+        }
+    }
+    Serial.printf("[%s] record stopped, %u samples buffered, mic peak=%d\n", TAG,
+                  (unsigned)s_rec_count, (int)peak);
     return HAL_OK;
 }
 

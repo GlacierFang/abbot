@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.6"  /* OTA 真机验证目标版：与 1.0.5 同源，仅抬版本号 */
+#define NET_FW_VERSION "1.0.7"  /* 录音结束打 mic peak 峰值（麦克风链路诊断） */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
