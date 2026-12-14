@@ -269,6 +269,7 @@ void ui_pages_apply_saved_levels(void);
 void ui_pages_camera_enter(void);
 /* 拍照后的状态：busy=1 显示「正在识别题目…」并禁止重复拍照。 */
 void ui_pages_camera_set_busy(int busy);
+void ui_pages_camera_set_identify(bool on);
 int ui_pages_camera_is_busy(void);
 /** 出拍题页：关掉预览（不再取帧，不耗电）。 */
 void ui_pages_camera_leave(void);

@@ -1612,6 +1612,7 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
         return false;
     }
     bool parsed = false;
+    Serial.printf("[%s] sync_pending: len=%u\n", NET_TAG, (unsigned)len);
 
     /* 课表是对象，不是数组 */
     const char *obj = NULL;
@@ -1622,8 +1623,13 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
         if (nr_json_get_string(obj, obj_len, "rel_path", rel, sizeof(rel)) > 0 &&
             nr_json_get_string(obj, obj_len, "token", token, sizeof(token)) > 0) {
             parsed = true;
+            Serial.printf("[%s] schedule 下载 %s\n", NET_TAG, rel);
             net_download_one(rel, token);
+        } else {
+            Serial.printf("[%s] schedule_download 字段解析失败\n", NET_TAG);
         }
+    } else {
+        Serial.printf("[%s] 无 schedule_download 字段\n", NET_TAG);
     }
 
     /* 学科包与电子书是数组 */
@@ -1760,6 +1766,9 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
     }
 
     static const char *kArrays[2] = { "pending_packs", "pending_books" };
+    Serial.printf("[%s] pending: packs=%d books=%d\n", NET_TAG,
+                  nr_array_count(bootstrap_json, len, "pending_packs"),
+                  nr_array_count(bootstrap_json, len, "pending_books"));
     for (int a = 0; a < 2; a++) {
         /* 流式取：**不建数组**。
            原来用 `nr_pending_t items[NR_MAX_PENDING]`（栈上 16×312 ≈ 5KB），

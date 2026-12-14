@@ -537,6 +537,7 @@ static void ui_page_action(ui_page_t page)
                 ui_toast("设备未联网，请先连接网络");
                 break;
             }
+            ui_pages_camera_set_identify(false);
             ui_router_go(PAGE_CAMERA);
             break;
         case 2: ui_router_go(PAGE_SUBJECT_LIST); break;
@@ -551,6 +552,7 @@ static void ui_page_action(ui_page_t page)
                 break;
             }
             s_identify_next = true;
+            ui_pages_camera_set_identify(true);
             ui_router_go(PAGE_CAMERA);
             break;
         default: break;

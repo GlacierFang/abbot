@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.15"  /* 相机预览：切 RGB565 后丢 3 帧旧帧（第一帧还是 JPEG → 预览不出） */
+#define NET_FW_VERSION "1.0.16"  /* 识物文案 + 录音时拉低功放脚 + 同步诊断日志 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。

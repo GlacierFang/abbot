@@ -166,6 +166,11 @@ hal_status_t hal_audio_start_record(void)
     }
     s_rec_head = 0;
     s_rec_count = 0;
+    /* 录音时把功放数据脚按住低电平：RX 期间 I2S 的 BCLK/WS 还在跑，
+     * DIN 悬空会被功放当噪声放大 → 喇叭一直“噼里啪啦”（用户实测）。
+     * 拉低 = 送静音；TX 开始时 i2s_set_pin 会重新接管这个脚。 */
+    pinMode(AUDIO_PIN_AMP_DIN, OUTPUT);
+    digitalWrite(AUDIO_PIN_AMP_DIN, LOW);
 
     i2s_config_t cfg;
     audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),

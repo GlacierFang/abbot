@@ -465,6 +465,7 @@ static lv_obj_t *s_brightness_value_label = NULL;
 
 static lv_obj_t *s_camera_img = NULL;
 static lv_obj_t *s_camera_tip = NULL;
+static bool s_camera_identify = false;   /* true = 拍照识物（不是拍题导学） */
 static lv_obj_t *s_camera_busy = NULL;
 static int s_camera_busy_flag = 0;
 static lv_img_dsc_t s_preview_dsc[2];
@@ -1156,6 +1157,18 @@ static void ui_build_camera(lv_obj_t *content)
     lv_obj_set_style_text_color(busy, UI_C_ACCENT, 0);
     lv_obj_add_flag(busy, LV_OBJ_FLAG_HIDDEN);
     s_camera_busy = busy;
+}
+
+/** 这次进拍照页是「识物」还是「拍题」—— 底部提示/忙碌文案跟着换。 */
+void ui_pages_camera_set_identify(bool on)
+{
+    s_camera_identify = on;
+    if (s_camera_tip != NULL) {
+        lv_label_set_text(s_camera_tip, on ? "把要认的东西放进取景框" : "把题目放进取景框，保持平稳");
+    }
+    if (s_camera_busy != NULL) {
+        lv_label_set_text(s_camera_busy, on ? "正在识别…" : "正在识别题目…");
+    }
 }
 
 void ui_pages_camera_set_busy(int busy)
