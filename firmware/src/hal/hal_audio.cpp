@@ -59,7 +59,7 @@ static const char *TAG = "hal_audio";
 /* 上限收到 4/5：喇叭瞬间电流拉太猛会把供电顶下去（播报/响铃时屏幕闪）。 */
 static const int kVolumeGain[6] = {0, 1, 2, 3, 3, 4};
 /* 淡入淡出采样点数（16ms @16kHz）：削掉开头结尾的冲击声，也减小电流突变。 */
-#define AUDIO_FADE_SAMPLES 256u
+#define AUDIO_FADE_SAMPLES 480u
 
 typedef enum {
     AUDIO_IDLE = 0,
