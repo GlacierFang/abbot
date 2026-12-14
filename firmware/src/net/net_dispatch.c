@@ -47,6 +47,9 @@ int net_dispatch(const net_request_t *req, char **out_resp_json)
                              &biz, &resp);
         /* 同上：不排队、不补传，录音用完即释放，用户重录一次即可。 */
         break;
+    case NET_OP_IDENTIFY:
+        ok = net_study_identify(req->jpg, (size_t)req->jpg_len, &biz, &resp);
+        break;
     case NET_OP_BOOTSTRAP:
         ok = net_sync_bootstrap_auto(&biz, &resp);
         if (ok && resp != NULL) {

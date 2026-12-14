@@ -105,7 +105,7 @@ bool hal_storage_post_async(uint8_t op)
  * 提交一次抓拍请求（UI 核 → 相机任务）。
  * 队列满不阻塞 UI：直接回 `HAL_ERR_NO_SPACE`，由 UI 层出温和提示。
  */
-hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t with_voice,
+hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t with_voice, uint8_t identify,
                                       const char *pack_id, const char *card_id)
 {
     if (s_q_photo == NULL) {
@@ -115,6 +115,7 @@ hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga,
     memset(&req, 0, sizeof(req));
     req.want_uxga = want_uxga;
     req.with_voice = with_voice;
+    req.identify = identify;
     if (session_id != NULL) {
         strncpy(req.session_id, session_id, sizeof(req.session_id) - 1);
     }

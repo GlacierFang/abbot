@@ -137,6 +137,37 @@ def _strip_json_fence(text: str) -> str:
     return raw
 
 
+# 识物提示词：只要三样，max_tokens 也跟着压下来（默认值远大于实际需要）。
+_IDENTIFY_PROMPT = (
+    "识别图片里的主体，只输出一个 JSON 对象："
+    "{\"name\": \"名称（只写名字，不加前缀，不超过 12 字）\", "
+    "\"category\": \"类型（如 植物/动物/花卉/水果/食物/建筑/器物/风景，不超过 6 字）\", "
+    "\"description\": \"一句话简介，不超过 40 字\"}" 
+    "只输出 JSON，不要解释。"
+)
+
+
+def _parse_identify_payload(raw: str) -> Dict[str, Any]:
+    """把模型输出解析成识物结果（容忍代码围栏与前后废话）。"""
+    text = _strip_json_fence(raw)
+    data: Any = None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                data = json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                data = None
+    if not isinstance(data, dict):
+        raise RouterError(
+            "识物结果不是 JSON", CODE_UPSTREAM, "云端有点忙，稍后再试一次"
+        )
+    return data
+
+
 class Router:
     """AI 路由（进程级单例由 get_router() 提供）。"""
 
@@ -253,6 +284,7 @@ class Router:
         user_text: str,
         image_b64: str = "",
         model: str = "",
+        max_tokens: Optional[int] = None,
     ) -> str:
         """调 /v1/text/chatcompletion_v2，返回原始文本。"""
         ai = settings.section("ai")
@@ -283,6 +315,9 @@ class Router:
             ],
             "stream": False,
         }
+        # 只在意「短回答」的调用（识物）显式限长：不写就吃服务端默认，白花钱。
+        if max_tokens is not None and max_tokens > 0:
+            body["max_tokens"] = int(max_tokens)
         try:
             with httpx.Client(timeout=timeout, trust_env=False) as client:
                 resp = client.post(
@@ -476,6 +511,78 @@ class Router:
                 )
             result["effective_remaining_quota"] = self.effective_remaining(device_id)
 
+        self._attach_audio(device_id, result)
+        return result
+
+    # ------------------------------------------------------------ 识物
+    #
+    # 与拍题导学同一条管线（图 → 视觉模型 → JSON），只是提示词与字段不同：
+    # 设备屏幕只有 320x240，多给的字段（分布/习性/文化/详细）根本显示不下，
+    # 却照样计费 —— 所以这里只要三样：是什么、类型、一句话简介。
+    def identify(self, device_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """识物：返回 {name, category, description} + 播报文本。"""
+        payload = payload or {}
+        image_b64 = str(payload.get("image_b64") or "").strip()
+        if not image_b64:
+            raise RouterError("请求里没有图片", CODE_PROFILE, "还没拍到东西，再拍一次试试")
+
+        if self.effective_remaining(device_id) <= 0:
+            raise RouterError(
+                "今天的次数用完了", CODE_QUOTA, "今天的次数用完啦，明天再来"
+            )
+
+        vision_model = str(settings.section("ai").get("vision_model") or "MiniMax-M3")
+        data: Optional[Dict[str, Any]] = None
+        last_error: Optional[RouterError] = None
+        user_text = "请识别这张图片里的主体。"
+        for attempt in range(2):
+            raw = self._call_model(
+                _IDENTIFY_PROMPT,
+                user_text,
+                image_b64=image_b64,
+                model=vision_model,
+                max_tokens=220,  # 三行 JSON 足够；默认上限太大，白花钱
+            )
+            try:
+                data = _parse_identify_payload(raw)
+                break
+            except RouterError as exc:
+                last_error = exc
+                if attempt == 1:
+                    raise
+                user_text = (
+                    user_text + "（重要：上一次输出不是纯 JSON，请只输出一个 JSON 对象）"
+                )
+        if data is None:
+            raise last_error or RouterError(
+                "模型没有返回可用结果", CODE_UPSTREAM, "云端有点忙，稍后再试一次"
+            )
+
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise RouterError("没认出这是什么", CODE_UPSTREAM, "没认出来，换个角度再拍一次")
+        category = str(data.get("category") or "").strip()
+        description = str(data.get("description") or "").strip()
+
+        # 与拍题同一本账：识物也是真金白银的视觉调用。
+        if not self._charge(device_id, ""):
+            raise RouterError(
+                "今天的次数用完了", CODE_QUOTA, "今天的次数用完啦，明天再来"
+            )
+
+        result: Dict[str, Any] = {
+            "status": "IDENTIFIED",
+            "name": name,
+            "category": category,
+            "description": description,
+            # 设备端结果页读的是 display_markdown（与拍题共用同一套渲染），
+            # 这里把三行拼好，固件不用为识物再写一套解析。
+            "display_markdown": "\n".join(x for x in (name, category, description) if x),
+            "feynman_question": "",
+            # 播报读名字 + 简介；描述为空时只读名字。
+            "speech_text": (name + "。" + description) if description else name,
+            "effective_remaining_quota": self.effective_remaining(device_id),
+        }
         self._attach_audio(device_id, result)
         return result
 

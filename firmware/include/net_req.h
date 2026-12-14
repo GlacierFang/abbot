@@ -30,6 +30,7 @@ extern "C" {
 #define NR_PATH_BOOTSTRAP "/api/v1/sync/bootstrap"
 #define NR_PATH_SOLVE     "/api/v1/study/solve"
 #define NR_PATH_VOICE     "/api/v1/study/voice"
+#define NR_PATH_IDENTIFY  "/api/v1/study/identify"
 #define NR_PATH_OTA_CHECK "/api/v1/ota/check"
 /* 设备上报本地墙钟（校时记账，doc/05 §5.3）。 */
 #define NR_PATH_CLOCK     "/api/v1/device/clock"

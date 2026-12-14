@@ -2068,6 +2068,44 @@ bool net_study_solve(const char *session_id, const char *pack_id, const char *ca
     return ok;
 }
 
+bool net_study_identify(const uint8_t *jpg_data, size_t jpg_len,
+                        int *out_biz_code, char **out_resp_json)
+{
+    if (!net_clock_gate_user_request("identify")) {
+        return false;
+    }
+    NetProfileContext ctx;
+    if (!net_profile_load(&ctx)) {
+        memset(&ctx, 0, sizeof ctx);
+        ctx.device_remaining_quota = 0;
+    }
+    nr_profile_t prof;
+    memset(&prof, 0, sizeof prof);
+    net_str_copy(prof.edu_stage, sizeof prof.edu_stage, ctx.edu_stage);
+    prof.enrollment_year = ctx.enrollment_year;
+    prof.device_remaining_quota = ctx.device_remaining_quota;
+
+    /* 明文复用 solve 的构造器：识物只用到 image_b64，
+     * 多出来的字段服务端不读 —— 省得再维护一份 JSON 拼装。 */
+    int need = nr_build_solve_plain(&prof, "", "", "", jpg_data, jpg_len,
+                                    NULL, 0, 0, NULL, 0);
+    if (need <= 0) {
+        return false;
+    }
+    char *plain = (char *)malloc((size_t)need);
+    if (plain == NULL) {
+        return false;
+    }
+    if (nr_build_solve_plain(&prof, "", "", "", jpg_data, jpg_len,
+                             NULL, 0, 0, plain, (size_t)need) < 0) {
+        free(plain);
+        return false;
+    }
+    bool ok = net_post_encrypted_json(NR_PATH_IDENTIFY, plain, out_biz_code, out_resp_json);
+    free(plain);
+    return ok;
+}
+
 bool net_study_voice(const char *context_page, const char *pack_id, const char *card_id,
                      const uint8_t *pcm_data, size_t pcm_len,
                      const char *history,

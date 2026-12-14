@@ -1029,7 +1029,7 @@ af_state_t hal_camera_af_state(void)
  */
 #include "host_test_jpeg.h"
 
-hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t with_voice,
+hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t with_voice, uint8_t identify,
                                       const char *pack_id, const char *card_id)
 {
     (void)want_uxga; (void)with_voice;

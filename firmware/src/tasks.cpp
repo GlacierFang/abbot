@@ -274,7 +274,7 @@ static void task_camera(void *arg)
              * **不落 TF 卡**：上传源就是内存里这份 JPEG。
              */
             net_request_t nreq = {};
-            nreq.op = NET_OP_SOLVE;
+            nreq.op = req.identify ? NET_OP_IDENTIFY : NET_OP_SOLVE;
             nreq.hint_level = 0;
             nreq.with_voice = req.with_voice;
             snprintf(nreq.session_id, sizeof(nreq.session_id), "%s", req.session_id);

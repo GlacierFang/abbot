@@ -36,6 +36,7 @@ extern "C" {
 #define NET_OP_CARDS    7 /* 学科卡片包（本地解密 + 解析） */
 #define NET_OP_OTA_CHECK 8 /* 固件升级检查（doc/04 固件升级章节） */
 #define NET_OP_CITY     9 /* 设置城市（UI 核写入 net 层缓存，随下一次心跳上报） */
+#define NET_OP_IDENTIFY 11 /* 识物（带图，只回名称/类型/简介） */
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
@@ -346,6 +347,8 @@ bool net_study_solve(const char *session_id, const char *pack_id, const char *ca
                      const uint8_t *jpg_data, size_t jpg_len,
                      const uint8_t *pcm_data, size_t pcm_len, uint8_t hint_level,
                      int *out_biz_code, char **out_resp_json);
+bool net_study_identify(const uint8_t *jpg_data, size_t jpg_len,
+                        int *out_biz_code, char **out_resp_json);
 bool net_study_voice(const char *context_page, const char *pack_id, const char *card_id,
                      const uint8_t *pcm_data, size_t pcm_len,
                      const char *history,

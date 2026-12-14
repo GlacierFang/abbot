@@ -518,6 +518,39 @@ async def api_solve(req: Request):
     return encrypted_response(secret, ts, data)
 
 
+@app.post("/api/v1/study/identify")
+async def api_identify(req: Request):
+    """识物：拍一张 → 名称 / 类型 / 一句话简介。
+
+    与拍题导学同一条管线（加密信封 + 签名 + 配额 + TTS 播报），
+    只是提示词与返回字段更少 —— 设备屏幕只有 320x240。
+    """
+    raw = await req.body()
+    device_id, secret, failure = _authenticate(req, raw)
+    if failure:
+        return failure
+    try:
+        payload = _decrypt_body(raw, secret)
+    except security.SecurityError as exc:
+        return err(CODE_SIGN, str(exc))
+
+    router = get_router()
+    lock = router.lock_for(device_id)
+    ts = req.headers.get("X-Timestamp", "")
+    if lock.locked():
+        return err(4290, "同设备并发请求被拒", secret, ts)
+    async with lock:
+        try:
+            data = await run_in_threadpool(router.identify, device_id, payload)
+        except RouterError as exc:
+            return err(exc.code, str(exc), secret, ts, exc.user_msg)
+        except SpeechError as exc:
+            return err(exc.code, str(exc), secret, ts)
+        except Exception as exc:  # 兜底：不让异常泄到设备端
+            return err(CODE_UPSTREAM, f"识物异常：{exc}", secret, ts)
+    return encrypted_response(secret, ts, data)
+
+
 @app.post("/api/v1/study/voice")
 async def api_voice(req: Request):
     """语音指令 / 问答 / 卡片追问（三级分流）。"""

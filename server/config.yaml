@@ -5,7 +5,7 @@ server:
 storage:
   root: storage
 quota:
-  daily_limit: 10
+  daily_limit: 20
 ai:
   base_url: https://api.minimaxi.com
   api_key: ''

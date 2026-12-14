@@ -32,7 +32,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "public_base_url": "http://ruohan.site/abbot",
     },
     "storage": {"root": "storage"},
-    "quota": {"daily_limit": 10},
+    "quota": {"daily_limit": 20},
     "ai": {
         "base_url": "https://api.minimaxi.com",
         "api_key": "",
@@ -180,7 +180,7 @@ class Settings:
     def daily_quota(self) -> int:
         """每日深度导学配额（每设备每天）。"""
         try:
-            return int(self._raw.get("quota", {}).get("daily_limit") or 10)
+            return int(self._raw.get("quota", {}).get("daily_limit") or 20)
         except (TypeError, ValueError):
             return 10
 

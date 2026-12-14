@@ -119,6 +119,9 @@ static void ui_weather_refresh_display(void);
 static void ui_status_refresh(void);
 static void ui_heartbeat_post(void);
 
+/* 下一次拍照是"识物"而不是"解题"（首页识物格子置位，提交后清掉）。 */
+static bool s_identify_next = false;
+
 static void ui_audio_post_to_net(const char *audio_url)
 {
     if (audio_url == NULL || audio_url[0] == '\0') {
@@ -501,10 +504,12 @@ static void ui_page_action(ui_page_t page)
             ui_toast("正在识别，稍等一下");
             break;
         }
-        if (hal_photo_request_submit(sid, 1, 0,
+        bool identify = s_identify_next;
+        s_identify_next = false;
+        if (hal_photo_request_submit(sid, 1, 0, identify ? 1 : 0,
                                      ui_pages_current_pack_id(),
                                      ui_pages_current_card_id()) == HAL_OK) {
-            ui_toast("拍照成功，正在解题");
+            ui_toast(identify ? "拍照成功，正在识别" : "拍照成功，正在解题");
             ui_pages_camera_set_busy(1);
         } else {
             ui_toast("相机未准备好，请稍后重试");
@@ -540,9 +545,13 @@ static void ui_page_action(ui_page_t page)
         case 6: ui_router_go(PAGE_SETTINGS); break;
         case 1: ui_router_go(PAGE_VOICE); break;
         case 5:
-            /* 识物：首页入口先接上，拍照→识别链路还没做（服务端接口未定）。
-             * 先明确告诉用户，不要做成按下去没反应的空格子。 */
-            ui_toast("识物功能马上就好");
+            /* 识物：进拍照页，拍完发 /study/identify（只回名称/类型/简介）。 */
+            if (s_net_status.wifi_state != WIFI_STATE_CONNECTED) {
+                ui_toast("设备未联网，请先连接网络");
+                break;
+            }
+            s_identify_next = true;
+            ui_router_go(PAGE_CAMERA);
             break;
         default: break;
         }
