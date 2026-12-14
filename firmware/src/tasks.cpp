@@ -806,7 +806,10 @@ void abbot_tasks_start(void)
     xTaskCreatePinnedToCore(task_joystick, "t_joystick", 3072, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(task_ui_fsm, "t_ui_fsm", 8192, NULL, 1, NULL, 1);
     xTaskCreatePinnedToCore(task_camera, "t_camera", 6144, NULL, 3, NULL, 0);
-    xTaskCreatePinnedToCore(task_audio, "t_audio", 4096, NULL, 3, NULL, 0);
+    /* t_audio 原 4096：播报 WAV 时栈上叠 audio_msg_t(~720B) + hal_audio_play_wav_file
+     * 的 pcm[320](640B) + SD/File 对象与 printf —— 真机实测 Stack canary watchpoint
+     * triggered (t_audio)，正在取 TTS 音频时重启。提到 8192。 */
+    xTaskCreatePinnedToCore(task_audio, "t_audio", 8192, NULL, 3, NULL, 0);
     /* 4096 不够：t_storage 栈上有一份 storage_req_t（path 72 + text 1024 ≈ 1.1KB），
      * 开机第一件事 storage_publish_profile() 的栈帧还要再叠 buf[512] + 两个大结构体
      * → 实测 Stack canary watchpoint triggered (t_storage) 无限重启。提到 12288。 */

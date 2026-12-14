@@ -144,12 +144,18 @@ void rebuild_lines()
         }
         if (t->a[0] != '\0') {
             size_t wrote = voice_buf_append_line(g_render_buf, kRenderBytes, used,
-                                                 "\x02小虾：", t->a);
+                                                 "\x02Abbot：", t->a);
             used += wrote;
             if (wrote > 0) {
                 g_lines_total++;
             }
         }
+        /* 轮与轮之间空一行 —— 原来问句和答句紧贴着排，眼睛分不清换人了 */
+        if (used + 1 < kRenderBytes) {
+            g_render_buf[used++] = '\n';
+            g_render_buf[used] = '\0';
+        }
+
         /* 缓冲写满了就别再拼了（后面几轮没有空间） */
         if (used >= kRenderBytes - 1) {
             break;
@@ -303,7 +309,7 @@ const char *ui_voice_chat_history(void)
         }
         used += wrote;
         if (t->a[0] != '\0') {
-            wrote = voice_buf_append_line(hist, sizeof(hist), used, "小虾：", t->a);
+            wrote = voice_buf_append_line(hist, sizeof(hist), used, "Abbot：", t->a);
             if (wrote == 0) {
                 break;
             }
