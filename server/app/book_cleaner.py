@@ -44,6 +44,13 @@ _CHAPTER_PATTERNS = (
     re.compile(r"^\d+(\.\d+)*[、.．]\s*\S[^\n]{0,60}$"),
     re.compile(r"^\d+\s+\D[^\n]{0,60}$"),
     re.compile(r"^(Chapter|CHAPTER)\s+[0-9IVXLC]+[^\n]{0,60}$"),
+    # 「【卷一】　闺房记乐」「【五】　中山记历」这类中式分卷排版 —— 括号里带标题，
+    # 实测《浮生六记》整本都是这种写法，旧规则一条都认不出来（整本退化成一个正文）。
+    re.compile(r"^【[^】]{1,8}】\s*\S{1,20}$"),
+    # 「闺房记乐白话版」这类原文/译文分界行。
+    re.compile(r"^.{2,14}(?:白话版|译文|原文|今译)$"),
+    # 单行成篇的卷首词。
+    re.compile(r"^(?:序|自序|前言|后记|跋|附录|楔子|引子|尾声)$"),
 )
 
 
@@ -73,7 +80,27 @@ def _split_sections(text: str) -> List[Tuple[str, int]]:
         pos += len(line)
     if not sections:
         sections.append(("正文", 0))
-    return sections
+        return sections
+
+    # 过滤两类「假章节」——实测《浮生六记》整本的目录页会被当成 6 个章节：
+    #   1. 目录行本身：一行里塞了两个标题（「【卷一】　闺房记乐 闺房记乐白话版」）
+    #   2. 密集连续：真章节之间隔着几万字，目录行彼此只差几十字节
+    kept = []
+    last_off = None
+    for title, off in sections:
+        # ① 目录行：同一行里既有【卷X】又有「白话版/译文」标记。
+        #    实测《浮生六记》的目录页写成「【卷一】　闺房记乐 闺房记乐白话版」，
+        #    真实章节标题不会有这种「两个标题挤一行」的形态。
+        if "【" in title and re.search(r"(白话版|译文|原文|今译)", title):
+            continue
+        # ② 同时命中两种标题形态，同样判为目录行
+        if sum(1 for p in _CHAPTER_PATTERNS if p.match(title)) >= 2:
+            continue
+        kept.append((title, off))
+        last_off = off
+    if not kept:
+        kept.append(("正文", 0))
+    return kept
 
 
 def _build_toc(text: str) -> List[Dict[str, Any]]:

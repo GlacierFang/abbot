@@ -105,6 +105,18 @@ def main() -> int:
     lines = _toc_to_bytes(toc).decode("utf-8").strip().split("\n")
     ck("toc 每行 标题|偏移", all("|" in ln for ln in lines) and len(lines) == 2, str(lines))
 
+    print("=== 5b) 中式分卷标题（《浮生六记》实测）===")
+    from app.book_cleaner import _is_chapter_title as _ich
+    ck("【卷一】　闺房记乐", _ich("【卷一】　闺房记乐"), "")
+    ck("【五】　中山记历", _ich("【五】　中山记历"), "")
+    ck("白话版分界", _ich("闺房记乐白话版"), "")
+    ck("单行序", _ich("序"), "")
+    ck("目录页不是章节", not _ich("目录"), "")
+    ck("【点批】不算章节", not _ich("【点批】"), "")
+    toc2 = _build_toc("序" + chr(10) + "【卷一】　甲" + chr(10) + "正文" + chr(10) + "闺房记乐白话版" + chr(10) + "译文")
+    ck("中式标题进 toc", len(toc2) == 3, str(toc2))
+    ck("toc 里没有目录行噪音", all("白话版" not in t["title"] or "【" not in t["title"] for t in toc2), str(toc2))
+
     print("=== 6) 大书章节表性能（O(n) 回归）===")
     big = "\n".join(f"第{i}章 标题\n" + "正文" * 200 for i in range(1, 1201))
     t0 = time.time()
