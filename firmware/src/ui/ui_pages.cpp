@@ -3484,7 +3484,8 @@ void ui_pages_refresh_home(void)
     if (ui_data_today(&today) == UI_DATA_OK) {
         rc = ui_data_read_schedule(&today, lessons, UI_DATA_MAX_LESSONS, &count);
     }
-    if (rc != UI_DATA_OK || count == 0) {
+    /* 没有课表文件 → 什么都不显示（还没配课表，不该谎报「休息」） */
+    if (rc != UI_DATA_OK) {
         lv_obj_add_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -3492,6 +3493,15 @@ void ui_pages_refresh_home(void)
 
     snprintf(buf, sizeof(buf), "今天 %s", ui_weekday_cn(&today));
     lv_label_set_text(s_home_sched_title, buf);
+
+    /* 有课表但当天一节课都没有 → 明确写「今日休息」。
+     * 以前是整块隐藏，用户看着像是没配好课表。 */
+    if (count == 0) {
+        lv_label_set_text(s_home_sched_body, "今日休息");
+        lv_obj_clear_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
 
     size_t pos = 0;
     uint32_t i;

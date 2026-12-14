@@ -909,45 +909,6 @@ async def admin_schedule_get(req: Request):
     return JSONResponse({"ok": True, "msg": "ok", "data": get_storage().read_schedule() or {}})
 
 
-@app.post("/admin/api/schedule/parse")
-async def admin_schedule_parse(req: Request):
-    """
-    AI 解析原始课表文本 → 结构化 `days` / `period_times`（**预览第一步**，不落盘）。
-
-    视觉/文本模型尚未配置时如实报错，不返回假数据。
-    """
-    if (fail := _require_session(req)):
-        return fail
-    if (fail := _require_csrf(req)):
-        return fail
-    data = await _admin_json(req)
-    text = str(data.get("text", "")).strip()
-    if not text:
-        return JSONResponse({"ok": False, "msg": "没有可解析的内容"}, status_code=400)
-
-    if len(text) > AI_INPUT_MAX_CHARS:
-        return JSONResponse(
-            {"ok": False, "msg": f"课表文本太长了（上限 {AI_INPUT_MAX_CHARS} 字）"},
-            status_code=400,
-        )
-
-    system_prompt = (
-        "你是课表结构化助手。请把输入的课表文本解析为严格 JSON："
-        '{"days": {"周一": [{"period": 1, "subject": "语文", "teacher": ""}]}, '
-        '"period_times": [{"period": 1, "start": "08:00", "end": "08:45"}]}。'
-        "只输出 JSON，不要解释。"
-    )
-    try:
-        parsed = await _ai_json_call(system_prompt, text, "课表解析")
-    except RouterError as exc:
-        return JSONResponse({"ok": False, "msg": f"解析失败：{exc}"}, status_code=502)
-    except ValueError:
-        return JSONResponse({"ok": False, "msg": "解析结果不是合法 JSON"}, status_code=502)
-    if not isinstance(parsed, dict):
-        return JSONResponse({"ok": False, "msg": "解析结果格式不对"}, status_code=502)
-    return JSONResponse({"ok": True, "msg": "ok", "data": parsed})
-
-
 @app.post("/admin/api/schedule/save")
 async def admin_schedule_save(req: Request):
     """确认保存正式课表（预览第二步）→ `storage/schedules/latest.json`。"""
@@ -971,7 +932,6 @@ async def admin_schedule_save(req: Request):
         "updated_at": int(time.time()),
         "days": days,
         "period_times": data.get("period_times", []),
-        "weekend": data.get("weekend", [6, 7]),
         "holidays": data.get("holidays", []),
     }
     # 学期起始日决定单双周（week_type: OD / EV）。AI 解析不一定会给，

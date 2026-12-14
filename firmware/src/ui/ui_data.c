@@ -1252,27 +1252,13 @@ int ui_data_parse_schedule(const char *json, size_t len, const ui_data_date_t *d
         return UI_DATA_OK; /* 休息日 */
     }
 
-    /* 2) 周末标记：weekend 是 [6,7] 这样的数组 */
-    v = ui_json_find_value(json, 0, len, "weekend", &vlen);
-    if (v != NULL) {
-        for (size_t i = 0; i < vlen; i++) {
-            if (v[i] < '0' || v[i] > '9') {
-                continue;
-            }
-            if (i > 0 && v[i - 1] != '[' && v[i - 1] != ',' && v[i - 1] != ' ') {
-                continue;
-            }
-            int val = 0;
-            size_t j = i;
-            while (j < vlen && v[j] >= '0' && v[j] <= '9') {
-                val = val * 10 + (v[j] - '0');
-                j++;
-            }
-            if (val == weekday) {
-                return UI_DATA_OK; /* 休息日 */
-            }
-        }
-    }
+    /* 2) 周末不再当"强制休息"。
+     *
+     * 以前 weekend=[6,7] 就直接返回"休息日"—— 周六日**排了课也不显示**。
+     * 用户要的是"周六日也能排课"，所以这里不再按星期几拦。
+     * 某天没课，本来就 count==0，首页会显示「今日休息」（见 ui_pages_refresh_home）。
+     * holidays 仍然优先：显式写进节假日的日子一律休息。
+     */
 
     /* 3) 教学周奇偶：semester_start_date 起算 */
     bool odd_week = false;

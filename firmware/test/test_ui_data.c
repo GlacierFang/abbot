@@ -509,7 +509,7 @@ static void test_schedule(void)
           "解析节假日应成功");
     CHECK(count == 0, "节假日应 0 节课，实际 %u", (unsigned)count);
 
-    /* 2026-11-28 是周六 -> weekend -> 休息日 */
+    /* 2026-11-28 是周六，但 days 里没有周六的课 -> 0 节（不再靠 weekend 拦） */
     ui_data_date_t d4 = { 2026, 11, 28 };
     count = 0;
     CHECK(ui_data_parse_schedule(kSchedule, strlen(kSchedule), &d4, lessons, 8, &count) == UI_DATA_OK,
@@ -522,6 +522,48 @@ static void test_schedule(void)
  * 但服务端历史文件 / AI 解析结果里出现过**中文星期**（"周三"）——
  * 两种都得认，否则设备永远查不到当天的课（首页那块就一直不显示）。
  */
+
+/*
+ * 周六日**可以排课**（2026-12-14）。
+ *
+ * 旧行为：`weekend: [6,7]` 直接把当天判成"休息日"并提前返回 ——
+ * 周六日就算排了课也永远不显示。现在不再按星期几拦，
+ * 某天有没有课只看 `days` 里有没有条目。
+ */
+static void test_schedule_weekend_arrangeable(void)
+{
+    static const char kSat[] =
+        "{"
+        "\"weekend\": [6, 7],"
+        "\"days\": {"
+        "\"6\": [ {\"period\": 1, \"subject\": \"体育\"} ],"
+        "\"7\": [ {\"period\": 2, \"subject\": \"自习\"} ]"
+        "}"
+        "}";
+    ui_data_lesson_t lessons[8];
+    uint32_t count = 0;
+
+    ui_data_date_t sat = { 2026, 12, 5 };   /* 周六 */
+    CHECK(ui_data_parse_schedule(kSat, strlen(kSat), &sat, lessons, 8, &count) == UI_DATA_OK,
+          "解析周六应成功");
+    CHECK(count == 1, "周六排了课就该显示 1 节，实际 %u", (unsigned)count);
+    if (count == 1) {
+        CHECK(strcmp(lessons[0].subject, "体育") == 0, "周六科目应为体育，实际 %s", lessons[0].subject);
+    }
+
+    ui_data_date_t sun = { 2026, 12, 6 };   /* 周日 */
+    count = 0;
+    CHECK(ui_data_parse_schedule(kSat, strlen(kSat), &sun, lessons, 8, &count) == UI_DATA_OK,
+          "解析周日应成功");
+    CHECK(count == 1, "周日排了课就该显示 1 节，实际 %u", (unsigned)count);
+
+    /* 没课的那天：仍返回 OK + 0 节 —— 首页据此显示「今日休息」 */
+    ui_data_date_t mon = { 2026, 12, 7 };
+    count = 0;
+    CHECK(ui_data_parse_schedule(kSat, strlen(kSat), &mon, lessons, 8, &count) == UI_DATA_OK,
+          "没课的日子也应返回 OK");
+    CHECK(count == 0, "没课的日子应为 0 节，实际 %u", (unsigned)count);
+}
 static void test_schedule_day_key_forms(void)
 {
     ui_data_lesson_t lessons[8];
@@ -1028,6 +1070,7 @@ int main(void)
     test_prev_start();
     test_prev_page_offset_real();
     test_schedule();
+    test_schedule_weekend_arrangeable();
     test_schedule_day_key_forms();
     test_settings();
     test_date();

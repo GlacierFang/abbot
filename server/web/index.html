@@ -52,6 +52,16 @@
   /* ===== 文档中心 ===== */
   .devname{width:130px;padding:4px 7px;font-size:13px;border:1px solid var(--line);border-radius:7px;background:#fff}
   .devname:focus{outline:none;border-color:var(--pri)}
+  .schscroll{overflow-x:auto;padding-bottom:4px}
+  .schtable{border-collapse:collapse;min-width:660px}
+  .schtable th,.schtable td{border:1px solid var(--line);padding:0}
+  .schtable thead th{background:#f4f7f5;font-weight:600;font-size:12.5px;padding:7px 8px;white-space:nowrap}
+  .schtable th.schper{background:#f4f7f5;font-weight:600;font-size:12.5px;padding:7px 8px;white-space:nowrap}
+  .schcell{width:100%;min-width:80px;border:0;padding:8px 6px;font-size:13px;text-align:center;background:#fff;outline:none;box-sizing:border-box}
+  .schcell::placeholder{color:#cfd4d9}
+  .schcell.filled{background:#eef6f0;font-weight:600}
+  .schcell.bad{background:#fdecea;color:#b3261e}
+  .schcell:focus{background:#e8f2ff}
 </style>
 </head>
 <body>
@@ -128,18 +138,39 @@
     <!-- 课表 -->
     <div class="card pane hide" data-p="schedule">
       <h2>课表</h2>
-      <label>原始课表文本（交给 AI 解析）</label>
-      <textarea id="schText" placeholder="周一 第一节 语文&#10;周一 第二节 数学&#10;周二 第一节 英语"></textarea>
-      <div class="row"><button id="schParseBtn" onclick="parseSchedule()">解析为表格</button><button class="sec" onclick="loadSchedule()">读取已保存课表</button></div>
-      <div class="msg" id="schMsg"></div>
-      <label style="margin-top:14px">结构化 JSON（可手工微调后保存）</label>
-      <textarea id="schJson" style="min-height:180px">{"days":{},"period_times":[]}</textarea>
+      <p class="sub" style="margin:0 0 10px">点格子直接填科目名，空格子就是没课。设备端每天最多 10 节、科目名最多 8 个汉字（超了会被截断）。周六日照样可以排课。</p>
+      <div id="schGridWrap"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="sec" id="schAddBtn" onclick="schAddRow()">+ 加一节</button>
+        <button class="sec" id="schDelBtn" onclick="schDelRow()">− 减一节</button>
+        <span class="sub" id="schRowInfo"></span>
+      </div>
       <label style="margin-top:14px">目标设备</label>
       <select id="schDev" data-devsel>
         <option value="">所有设备（公共）</option>
       </select>
       <p class="sub" style="margin:6px 0 0">不选设备 = 所有设备同步下发。</p>
-      <div class="row" style="margin-top:10px"><button id="schSaveBtn" onclick="saveSchedule()">确认保存</button></div>
+      <div class="row" style="margin-top:10px">
+        <button id="schSaveBtn" onclick="saveSchedule()">确认保存</button>
+        <button class="sec" onclick="loadSchedule()">重新读取服务端课表</button>
+      </div>
+      <div class="msg" id="schMsg"></div>
+
+      <details style="margin-top:16px">
+        <summary class="sub">批量导入：粘贴课表文本（本地解析，瞬间完成，不联网）</summary>
+        <p class="sub" style="margin:8px 0">认「周一 第一节 语文」「周一第1节 语文」「周1 1 语文」，也能直接贴整张表（首行是周一~周日）。解析结果只填进上面的网格，你核对后再保存。</p>
+        <textarea id="schText" placeholder="周一 第一节 语文&#10;周一 第二节 数学&#10;周二 第一节 英语"></textarea>
+        <div class="row"><button class="sec" onclick="schImportText()">解析并填入网格</button></div>
+        <div class="msg" id="schImportMsg"></div>
+      </details>
+
+      <details style="margin-top:10px">
+        <summary class="sub">高级：JSON / 节次时间 / 学期起始日</summary>
+        <label style="margin-top:10px">课表 JSON（保存以网格为准；这里改了必须先点「应用 JSON 到网格」）</label>
+        <textarea id="schJson" style="min-height:150px">{"days":{},"period_times":[]}</textarea>
+        <div class="row"><button class="sec" onclick="schApplyJson()">应用 JSON 到网格</button></div>
+        <div class="msg" id="schJsonMsg"></div>
+      </details>
     </div>
 
     <!-- 学科包 -->
@@ -409,28 +440,236 @@ async function saveConfig(){
   }).catch(()=>{});
 }
 
-// ---- 课表 ----
+// ---- 课表（网格编辑器）----
+// 设计要点：课表本质是一张表，所以主界面就是表，不让人在 JSON 里改课。
+// 约束全部来自固件：UI_DATA_MAX_LESSONS=10（每天最多 10 节）、subject[24] 字节（中文约 8 个字）。
+const SCH_DAYS = ['周一','周二','周三','周四','周五','周六','周日'];
+const SCH_MAX_ROWS = 10;
+const SCH_MIN_ROWS = 8;
+const SCH_MAX_SUBJECT_BYTES = 24;
+
+let _schRows = SCH_MIN_ROWS;
+let _schCells = {};   // '日-节' -> 科目名
+let _schWeek = {};    // '日-节' -> 'OD' | 'EV'（只在 JSON 里维护，网格暂不暴露）
+let _schMeta = { period_times: [], semester_start_date: '', holidays: [] };
+
+function schByteLen(s){ return new TextEncoder().encode(String(s || '')).length; }
+function schKey(d, p){ return d + '-' + p; }
+
+function schRender(){
+  const wrap = $('schGridWrap'); if(!wrap) return;
+  let h = '<div class="schscroll"><table class="schtable"><thead><tr><th class="schper">节次</th>';
+  for (let d = 1; d <= 7; d++) h += '<th>' + SCH_DAYS[d-1] + '</th>';
+  h += '</tr></thead><tbody>';
+  for (let p = 1; p <= _schRows; p++){
+    h += '<tr><th class="schper">第' + p + '节</th>';
+    for (let d = 1; d <= 7; d++){
+      const v = _schCells[schKey(d,p)] || '';
+      const cls = 'schcell' + (v ? ' filled' : '') + (schByteLen(v) > SCH_MAX_SUBJECT_BYTES ? ' bad' : '');
+      h += '<td><input class="' + cls + '" data-d="' + d + '" data-p="' + p + '" value="' + esc(v) +
+           '" placeholder="—" oninput="schCellChange(this)"></td>';
+    }
+    h += '</tr>';
+  }
+  h += '</tbody></table></div>';
+  wrap.innerHTML = h;
+  if ($('schRowInfo')) $('schRowInfo').textContent = '共 ' + _schRows + ' 节（上限 ' + SCH_MAX_ROWS + '）';
+  if ($('schAddBtn')) $('schAddBtn').disabled = _schRows >= SCH_MAX_ROWS;
+  if ($('schDelBtn')) $('schDelBtn').disabled = _schRows <= 1;
+  schSyncJson();
+}
+
+function schCellChange(el){
+  const d = +el.dataset.d, p = +el.dataset.p, key = schKey(d, p);
+  const v = el.value.trim();
+  if (v) _schCells[key] = v; else delete _schCells[key];
+  el.classList.toggle('filled', !!v);
+  el.classList.toggle('bad', schByteLen(v) > SCH_MAX_SUBJECT_BYTES);
+  schSyncJson();
+}
+
+function schBuildData(){
+  const days = {};
+  for (let d = 1; d <= 7; d++){
+    const list = [];
+    for (let p = 1; p <= _schRows; p++){
+      const key = schKey(d, p);
+      const subj = (_schCells[key] || '').trim();
+      if (!subj) continue;
+      const item = { period: p, subject: subj };
+      if (_schWeek[key]) item.week_type = _schWeek[key];
+      list.push(item);
+    }
+    if (list.length) days[String(d)] = list;
+  }
+  const out = { schema_version: 1, days: days, period_times: _schMeta.period_times || [], holidays: _schMeta.holidays || [] };
+  if (_schMeta.semester_start_date) out.semester_start_date = _schMeta.semester_start_date;
+  return out;
+}
+
+function schSyncJson(){
+  const box = $('schJson'); if(!box) return;
+  try { box.value = JSON.stringify(schBuildData(), null, 2); } catch(e) {}
+}
+
+function schLoadData(d){
+  d = d || {};
+  _schCells = {}; _schWeek = {};
+  _schMeta = {
+    period_times: d.period_times || [],
+    semester_start_date: d.semester_start_date || '',
+    holidays: d.holidays || [],
+  };
+  const days = d.days || {};
+  let maxPeriod = 0;
+  Object.keys(days).forEach(function(k){
+    const day = +k;
+    if (!(day >= 1 && day <= 7)) return;
+    (days[k] || []).forEach(function(item){
+      const p = +item.period || 0;
+      if (!(p >= 1 && p <= SCH_MAX_ROWS)) return;
+      const subj = String(item.subject || '').trim();
+      if (!subj) return;
+      _schCells[schKey(day, p)] = subj;
+      if (item.week_type) _schWeek[schKey(day, p)] = item.week_type;
+      if (p > maxPeriod) maxPeriod = p;
+    });
+  });
+  _schRows = Math.min(SCH_MAX_ROWS, Math.max(SCH_MIN_ROWS, maxPeriod));
+  schRender();
+}
+
+function schAddRow(){ if (_schRows >= SCH_MAX_ROWS) return; _schRows++; schRender(); }
+function schDelRow(){
+  if (_schRows <= 1) return;
+  for (let d = 1; d <= 7; d++){ delete _schCells[schKey(d, _schRows)]; delete _schWeek[schKey(d, _schRows)]; }
+  _schRows--;
+  schRender();
+}
+
 async function loadSchedule(){
   const r = await api('/admin/api/schedule/get');
-  if(r.j.ok && r.j.data && Object.keys(r.j.data).length){ $('schJson').value = JSON.stringify(r.j.data,null,2); show($('schMsg'),'已读取服务端课表','ok'); }
+  if (!r.j.ok){ show($('schMsg'), r.j.msg || '读取失败', 'err'); return; }
+  const d = r.j.data || {};
+  schLoadData(d);
+  const has = Object.keys(d.days || {}).length > 0;
+  show($('schMsg'), has ? '已读取服务端课表' : '服务端还没有课表，网格是空的', has ? 'ok' : 'warn');
 }
-async function parseSchedule(){
-  const btn = $('schParseBtn');
-  await withBusyButton(btn, '⟳ 解析中…', async ()=>{
-    const r = await api('/admin/api/schedule/parse', {method:'POST', body:{text:$('schText').value}});
-    if(r.j.ok){ $('schJson').value = JSON.stringify(r.j.data,null,2); btnOk(btn,'✓ 解析完成'); show($('schMsg'),'解析完成，请核对后保存','ok'); }
-    else { btnErr(btn,'✗ 解析失败'); show($('schMsg'), r.j.msg||'解析失败','err'); }
-  }).catch(()=>{});
+
+function schApplyJson(){
+  try {
+    const d = JSON.parse($('schJson').value);
+    schLoadData(d);
+    show($('schJsonMsg'), '已应用到网格，核对后点「确认保存」', 'ok');
+  } catch(e) {
+    show($('schJsonMsg'), 'JSON 格式不对', 'err');
+  }
 }
+
 async function saveSchedule(){
   const btn = $('schSaveBtn');
-  let d; try{ d = JSON.parse($('schJson').value); }catch(e){ btnErr(btn,'✗ JSON 格式不对'); show($('schMsg'),'JSON 格式不对','err'); return; }
-  d.device_id = ($('schDev') ? $('schDev').value : '').trim();
-  await withBusyButton(btn, '⟳ 保存中…', async ()=>{
-    const r = await api('/admin/api/schedule/save', {method:'POST', body:d});
-    if(r.j.ok){ btnOk(btn,'✓ 已保存'); show($('schMsg'), r.j.msg||'已保存','ok'); }
-    else { btnErr(btn,'✗ 保存失败'); show($('schMsg'), r.j.msg||'保存失败','err'); }
-  }).catch(()=>{});
+  const bad = Object.keys(_schCells).filter(function(k){ return schByteLen(_schCells[k]) > SCH_MAX_SUBJECT_BYTES; });
+  if (bad.length){
+    const first = bad[0].split('-');
+    btnErr(btn, '✗ 有科目名太长');
+    show($('schMsg'), '「' + SCH_DAYS[+first[0]-1] + ' 第 ' + first[1] + ' 节」的科目名超过 8 个汉字，设备上会被截断 —— 请先缩短', 'err');
+    return;
+  }
+  const body = schBuildData();
+  body.device_id = ($('schDev') ? $('schDev').value : '').trim();
+  await withBusyButton(btn, '⟳ 保存中…', async function(){
+    const r = await api('/admin/api/schedule/save', {method:'POST', body:body});
+    if (r.j.ok){ btnOk(btn,'✓ 已保存'); show($('schMsg'), r.j.msg || '已保存', 'ok'); }
+    else { btnErr(btn,'✗ 保存失败'); show($('schMsg'), r.j.msg || '保存失败', 'err'); }
+  }).catch(function(){});
+}
+
+// ---- 课表文本 → 网格（纯本地，不联网、不调 AI）----
+const SCH_WD = {'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'日':7,'天':7,
+                '1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7};
+const SCH_CN_NUM = {'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10};
+
+function schPeriodNum(s){
+  s = String(s || '').replace(/\s+/g, '');
+  if (/^\d{1,2}$/.test(s)) return +s;
+  if (SCH_CN_NUM[s]) return SCH_CN_NUM[s];
+  return 0;
+}
+
+function schWeekdayOf(tok){
+  const m = String(tok || '').match(/^(?:周|星期|礼拜)\s*([一二三四五六日天1-7])/);
+  return m ? SCH_WD[m[1]] : 0;
+}
+
+function schParseLines(text){
+  const cells = {}, unparsed = [];
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  lines.forEach(function(raw, idx){
+    const line = raw.trim();
+    if (!line) return;
+    const m = line.match(/^(?:周|星期|礼拜)\s*([一二三四五六日天1-7])\s*[，,、:：]?\s*(?:第\s*)?([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*(?:节|课程?)?\s*[，,、:：]?\s*(.+)$/);
+    if (m){
+      const day = SCH_WD[m[1]], period = schPeriodNum(m[2]);
+      const subject = m[3].replace(/^[-–—:：\s]+/, '').trim();
+      if (day && period >= 1 && period <= SCH_MAX_ROWS && subject){
+        cells[schKey(day, period)] = subject;
+        return;
+      }
+    }
+    unparsed.push((idx + 1) + ': ' + line);
+  });
+  return { cells: cells, unparsed: unparsed };
+}
+
+function schParseTable(text){
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n')
+    .map(function(l){ return l.trim(); }).filter(function(l){ return l; });
+  if (lines.length < 2) return null;
+  const head = lines[0].split(/[\s\t|,，、]+/).filter(function(x){ return x; });
+  const days = [];
+  head.forEach(function(tok){ const d = schWeekdayOf(tok); if (d) days.push(d); });
+  if (days.length < 2) return null;
+  const cells = {}, unparsed = [];
+  let hits = 0;
+  for (let r = 1; r < lines.length; r++){
+    const parts = lines[r].split(/[\s\t|]+/).filter(function(x){ return x; });
+    if (parts.length < 2) continue;
+    const period = schPeriodNum(String(parts[0]).replace(/[^0-9一二三四五六七八九十]/g, ''));
+    if (!(period >= 1 && period <= SCH_MAX_ROWS)){ unparsed.push((r + 1) + ': ' + lines[r]); continue; }
+    let col = 0;
+    for (let i = 1; i < parts.length && col < days.length; i++, col++){
+      const val = parts[i].replace(/^-+$/, '').trim();
+      if (!val) continue;
+      cells[schKey(days[col], period)] = val;
+      hits++;
+    }
+  }
+  return hits ? { cells: cells, unparsed: unparsed } : null;
+}
+
+function schImportText(){
+  const text = ($('schText') ? $('schText').value : '') || '';
+  if (!text.trim()){ show($('schImportMsg'), '先粘贴课表文本', 'warn'); return; }
+  let res = schParseTable(text);
+  if (!res) res = schParseLines(text);
+  const cells = (res && res.cells) || {};
+  const keys = Object.keys(cells);
+  if (!keys.length){
+    show($('schImportMsg'), '一行都没认出来。认这些写法：「周一 第一节 语文」「周一第1节 语文」，或者整张表（首行是周一~周日）', 'err');
+    return;
+  }
+  let maxP = 0;
+  keys.forEach(function(k){
+    _schCells[k] = cells[k];
+    const p = +k.split('-')[1];
+    if (p > maxP) maxP = p;
+  });
+  _schRows = Math.min(SCH_MAX_ROWS, Math.max(_schRows, maxP));
+  schRender();
+  let msg = '已填入 ' + keys.length + ' 节课，请核对后保存';
+  const bad = (res && res.unparsed) || [];
+  if (bad.length) msg += '；' + bad.length + ' 行没认出：' + bad.slice(0, 3).join(' / ');
+  show($('schImportMsg'), msg, bad.length ? 'warn' : 'ok');
 }
 
 // ---- 学科包 ----
