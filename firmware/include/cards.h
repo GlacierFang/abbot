@@ -42,7 +42,8 @@ extern "C" {
 /**
  * 一个学科包里最多带多少张卡。
  *
- * 128 是**内存预算**出来的数字：单卡 1200 字节 × 128 ≈ 150KB。
+ * 128 是**内存预算**出来的数字：单卡 1456 字节 × 128 ≈ 186KB
+ * （题干 384 + 答案 512 + 提示 512 + 卡号 16 + 章节 32）。
  * 板子有 8MB OPI PSRAM（platformio.ini `board_build.arduino.memory_type = qio_opi`
  * + `BOARD_HAS_PSRAM`），所以卡片集在 `tasks.cpp` 里用
  * `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` 优先放 PSRAM，内部 RAM 只做回落。
@@ -55,13 +56,17 @@ extern "C" {
  * 单卡各字段上限（含结尾 NUL）。
  *
  * 数字都是**字节**。中文 UTF-8 一字 3 字节：
- *   128B ≈ 42 汉字（知识点标题够用）
+ *   384B ≈ 128 汉字（题干：四选项选择题实测 46~60 汉字，128 才够放下"题干+4 个选项"）
  *   512B ≈ 170 汉字（标准解释 / 通俗说明够用）
  * 超长按 UTF-8 字符边界截断（`cards.c` 的 `cards_utf8_trim`），
  * 不会切半个字上屏。
  */
 #define CARD_ID_MAX       16
-#define CARD_QUESTION_MAX 128  /* 正面：知识点标题 / 要点 */
+/* 正面：题干 / 知识点标题。
+ * 128 字节只够 42 个汉字——实测六年级数学四选项选择题 46~60 汉字，
+ * 会被腰斩成「… C.棱柱」这种半句话，孩子根本没法做。
+ * 384 字节 = 128 汉字：128 张卡 × 多出的 256B ≈ 32KB，放 PSRAM。 */
+#define CARD_QUESTION_MAX 384
 #define CARD_ANSWER_MAX   512  /* 背面：知识点解释（标准定义） */
 #define CARD_HINT_MAX     512  /* AI 辅助说明（通俗比喻），空串 = 没有 */
 #define CARD_CHAPTER_MAX  32   /* 章节归属键，空串 = 不分组（10 汉字） */

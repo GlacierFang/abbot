@@ -89,7 +89,7 @@ META_MAX_BYTES = 511
 #: 固件 cards.h 的字段缓冲上限（**含结尾 NUL**）。
 CARD_BUFFER_LIMITS = {
     "id": 16,
-    "question": 128,
+    "question": 384,
     "answer": 512,
     "hint": 512,
     "chapter": 32,
@@ -103,6 +103,21 @@ CARD_FIELDS = ("id", "question", "answer", "hint", "chapter")
 
 
 # ================================================================ 基础工具
+
+
+def trim_with_mark(text: str, limit: int) -> str:
+    """超长截断，并在末尾留一个「…」。
+
+    为什么要标记：旧版直接腰斩，屏幕上会出现「… B.了解全国中学生的心理」这种
+    半句话 —— 看着像内容坏了，其实是长度上限。留个省略号至少能让人知道「还有下文」。
+    标记本身计入 limit（省略号 UTF-8 占 3 字节），保证固件端不会再截第二次。
+    """
+    text = str(text or "")
+    if limit <= 3:
+        return utf8_trim(text, limit)
+    if len(text.encode("utf-8")) <= limit:
+        return text
+    return utf8_trim(text, limit - 3) + "…"
 
 
 def _now_iso() -> str:
@@ -374,9 +389,15 @@ def _normalize_card(raw: Any, index: int) -> Dict[str, str]:
         card["question"] = card["answer"].splitlines()[0].strip()
     if not card["question"]:
         raise PackBuildError("第 %d 张卡片缺少知识点标题（question）" % (index + 1))
-    # 超长按 UTF-8 字符边界截断（不切半个字）。
+    # 超长按 UTF-8 字符边界截断（不切半个字），并留省略号标记。
     for name in CARD_FIELDS:
-        card[name] = utf8_trim(card[name], CARD_LIMITS[name])
+        full = len(card[name].encode("utf-8"))
+        card[name] = trim_with_mark(card[name], CARD_LIMITS[name])
+        if len(card[name].encode("utf-8")) < full:
+            print(
+                "[pack] 第 %d 张卡片 %s 超长（%d > %d 字节），已截断并标记"
+                % (index + 1, name, full, CARD_LIMITS[name])
+            )
     return card
 
 
@@ -474,7 +495,15 @@ def build_pack(
     meta_bytes = _dump_meta(meta)
 
     # ---- source.json（明文，给语音追问用）----
-    source_bytes = json.dumps(normalized, ensure_ascii=False, indent=2).encode("utf-8")
+    # 存**截断前**的原文：一旦下次调大字段上限，能直接用它重建，不用用户重传。
+    # （2026-12-14 的教训：source.json 存的是截断后的结果，6 张题干没法恢复。）
+    raw_list = []
+    for src_card in cards:
+        if isinstance(src_card, dict):
+            raw_list.append(src_card)
+        else:
+            raw_list.append({"question": str(src_card)})
+    source_bytes = json.dumps(raw_list, ensure_ascii=False, indent=2).encode("utf-8")
 
     return {
         "cards.enc": cards_enc,
