@@ -110,7 +110,8 @@ def strip_comments(text):
     return "".join(out)
 
 
-missing = {}
+missing = {}   # 字体里也没有 —— 真缺字，必须加
+list_gap = {}  # 字体里有、清单里没有 —— 只是清单没同步
 used = {}  # 全部用到的字（用于查「字库没同步」）
 scanned = 0
 for d in SCAN_DIRS:
@@ -128,8 +129,16 @@ for d in SCAN_DIRS:
             for lit in re.findall(r'"((?:[^"\\]|\\.)*)"', text):
                 for ch in CJK.findall(lit):
                     used.setdefault(ch, []).append(os.path.relpath(path, ROOT))
-                    if ch not in have:
+                    # **以字体产物为准**：清单只是提醒，真正的判据是
+                    # 「已生成的 .c 里有没有这个字形」。
+                    # 清单和产物不同步时（历史上出现过：字库扩到
+                    # GB2312 一级，清单没跟着扩），按清单判会误报缺字，
+                    # 而屏上其实画得出来。
+                    if ch not in have and ch not in font_syms:
                         missing.setdefault(ch, []).append(
+                            os.path.relpath(path, ROOT))
+                    elif ch not in have:
+                        list_gap.setdefault(ch, []).append(
                             os.path.relpath(path, ROOT))
 
 # 再查一次：字在清单里、但**不在已生成的字库 .c 里** ——
@@ -142,6 +151,9 @@ not_in_font = {}
 for ch, locs in used.items():
     if ch in have and ch not in font_syms:
         not_in_font[ch] = locs
+
+if list_gap:
+    print("提示：%d 个字在字库里但不在清单里（不影响上屏，建议跑一次同步）" % len(list_gap))
 
 if not missing and not not_in_font:
     print("charset OK: %d 个文件, 上屏文案无缺字（字库已同步）" % scanned)
