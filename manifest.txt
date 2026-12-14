@@ -1,24 +1,24 @@
 ### build 目录内容
 total 50736
-drwxr-xr-x 12 runner runner     4096 Dec 14 08:33 .
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 ..
--rw-r--r--  1 runner runner  2089838 Dec 14 08:33 .sconsign311.dblite
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 FrameworkArduino
--rw-r--r--  1 runner runner    15104 Dec 14 08:33 bootloader.bin
--rw-r--r--  1 runner runner  3446336 Dec 14 08:33 firmware.bin
--rwxr-xr-x  1 runner runner 26485344 Dec 14 08:33 firmware.elf
--rw-r--r--  1 runner runner 15521968 Dec 14 08:33 firmware.map
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 lib30b
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 lib353
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 lib7aa
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 lib989
--rw-r--r--  1 runner runner  4327130 Dec 14 08:33 libFrameworkArduino.a
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 liba33
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 libc3a
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 libe70
-drwxr-xr-x  3 runner runner     4096 Dec 14 08:33 libf3b
--rw-r--r--  1 runner runner     3072 Dec 14 08:33 partitions.bin
-drwxr-xr-x  6 runner runner     4096 Dec 14 08:33 src
+drwxr-xr-x 12 runner runner     4096 Dec 14 08:56 .
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 ..
+-rw-r--r--  1 runner runner  2089643 Dec 14 08:56 .sconsign311.dblite
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 FrameworkArduino
+-rw-r--r--  1 runner runner    15104 Dec 14 08:56 bootloader.bin
+-rw-r--r--  1 runner runner  3446336 Dec 14 08:56 firmware.bin
+-rwxr-xr-x  1 runner runner 26485344 Dec 14 08:56 firmware.elf
+-rw-r--r--  1 runner runner 15521968 Dec 14 08:56 firmware.map
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 lib30b
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 lib353
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 lib7aa
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 lib989
+-rw-r--r--  1 runner runner  4327130 Dec 14 08:56 libFrameworkArduino.a
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 liba33
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 libc3a
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 libe70
+drwxr-xr-x  3 runner runner     4096 Dec 14 08:56 libf3b
+-rw-r--r--  1 runner runner     3072 Dec 14 08:56 partitions.bin
+drwxr-xr-x  6 runner runner     4096 Dec 14 08:56 src
 
 ### 收集到的产物
   bootloader.bin  15104 字节
@@ -27,9 +27,9 @@ drwxr-xr-x  6 runner runner     4096 Dec 14 08:33 src
   共 3 个 bin
 ### sha256
 2a71d69b471e20c2bac7fb469f3c6a807b3ebee780e348e5889db0da849ca363  bootloader.bin
-6c08d9e1f3ba7c1f2b580f3924ce1b62ba762d566f89ad8a08cd2fdd791100a0  firmware.bin
+ff1fa12ce9aa4b5a50f20af4dc8a54dbe97bd233d7a9fc0207eceb7929dea21f  firmware.bin
 71939c82bec98f427052a1811aaa2a9bebfcf8cc107128341674de72f1f06ec6  partitions.bin
   merged-firmware.bin  3577408 字节（整包，烧录地址 0x0）
   flash_args.txt  568 字节
-1652a4ae4aeaaafbdc6b1664e93e89d5a6bb12aca57f16f2db2ec1fdead82628  merged-firmware.bin
+dcd438735d957b55b3c6de1309b71eccd670258dc0102a0a4d0ac21c47552a7a  merged-firmware.bin
 8556f2927af1ab49024cccb605c01262243ff09601b0877e8679862d64970bbd  flash_args.txt
