@@ -151,8 +151,23 @@ _IDENTIFY_PROMPT = (
     "不要出现「图中」「画面」「可以看到」「手上」「花盆里」这类描述画面的字眼。\n"
     "name 只在有把握时写具体物种；拿不准就写大众通用名或大类（如「蘑菇」「犬」「花卉」），"
     "宁可笼统也不要编一个具体种名。\n"
+    "description 必须是**纯中文**：不要出现英文单词、下划线、编号或括号注释。\n"
     "只输出 JSON，不要解释。"
 )
+
+
+# 描述里混进来的英文/下划线片段：模型约有一半概率夹带（实测「…温顺 Originally bred for hunting」）。
+# 提示词写过「必须纯中文」，但它并不总听 —— 所以这里**确定性地剥掉**，不指望模型。
+_EN_FRAG_RE = re.compile(r"[A-Za-z][A-Za-z0-9_\-]*")
+
+
+def _zh_only(text: str) -> str:
+    """只保留中文与中文标点；英文单词、下划线、多余空格一并清掉。"""
+    t = _EN_FRAG_RE.sub("", str(text or ""))
+    t = re.sub(r"[（(]\s*[)）]", "", t)
+    t = re.sub(r"\s+", " ", t)
+    t = t.strip(" ，。、,.;；:（）()")
+    return t
 
 
 def _parse_identify_payload(raw: str) -> Dict[str, Any]:
@@ -573,11 +588,15 @@ class Router:
                 "模型没有返回可用结果", CODE_UPSTREAM, "云端有点忙，稍后再试一次"
             )
 
-        name = str(data.get("name") or "").strip()
+        # 三个字段都过一遍「只留中文」：模型会夹带英文，屏幕上是给孩子看的。
+        name = _zh_only(data.get("name"))
+        category = _zh_only(data.get("category"))
+        description = _zh_only(data.get("description"))
         if not name:
-            raise RouterError("没认出这是什么", CODE_UPSTREAM, "没认出来，换个角度再拍一次")
-        category = str(data.get("category") or "").strip()
-        description = str(data.get("description") or "").strip()
+            # 名字整个被清空（例如只回了英文）→ 退化成大类，不给空标题
+            name = category or "未知物品"
+        if not category:
+            category = "未知"
 
         # 与拍题同一本账：识物也是真金白银的视觉调用。
         if not self._charge(device_id, ""):
@@ -592,7 +611,11 @@ class Router:
             "description": description,
             # 设备端结果页读的是 display_markdown（与拍题共用同一套渲染），
             # 这里把三行拼好，固件不用为识物再写一套解析。
-            "display_markdown": "\n".join(x for x in (name, category, description) if x),
+            "display_markdown": "\n".join(x for x in (name, category, description) if x)
+            + "\n\nAI 也可能认错，别全信哦",
+            # 固定的免责提示：AI 识图不是百分之百准，屏幕上一句轻提示，
+            # 比事后解释「为什么它说错了」有用。文本写死不占 token。
+            "tip": "AI 也可能认错，别全信哦",
             "feynman_question": "",
             # 播报读名字 + 简介；描述为空时只读名字。
             "speech_text": (name + "。" + description) if description else name,
