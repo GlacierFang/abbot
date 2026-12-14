@@ -1499,7 +1499,9 @@ async def index():
     page = WEB_DIR / "index.html"
     if not page.exists():
         return JSONResponse({"code": CODE_OK, "msg": "web/index.html 未部署"}, status_code=404)
-    return FileResponse(str(page))
+    # 管理台是零构建单文件，改了就必须让浏览器拿到新版本；
+    # 否则用户看到的是缓存里的旧 JS，改了也「不生效」。
+    return FileResponse(str(page), headers={"Cache-Control": "no-store, must-revalidate", "Pragma": "no-cache"})
 
 
 # 设计稿原图目录（abbot/ui/）—— 真机把它们编译进固件（boot_image.c / wifi_bg.c），
