@@ -424,6 +424,8 @@ void ui_pages_save_session_state(void);
 
 lv_obj_t *ui_overlay_root(ui_overlay_t overlay);
 void ui_overlay_set_text(ui_overlay_t overlay, const char *text);
+/** 录音电平条（0~5 档，录音浮层显示用）。 */
+void ui_overlay_set_record_level(uint8_t level);
 void ui_overlay_set_visible(ui_overlay_t overlay, bool visible);
 
 /* ---------- 确认框（OVERLAY_CONFIRM） ----------

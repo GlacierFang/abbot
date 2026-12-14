@@ -17,10 +17,12 @@ app/router_ai.py —— AI 路由（拍题导学 / 语音三级分流 / 纯文�
 from __future__ import annotations
 
 import asyncio
+import array
 import base64
 import json
 import os
 import re
+import sys
 import threading
 import time
 from datetime import datetime
@@ -44,7 +46,36 @@ CODE_QUOTA = 4291
 CODE_UPSTREAM = 5001
 
 # 本地静音判定阈值（16bit PCM 的 RMS）—— 低于它直接判「没听清」，不发网络请求
-SILENCE_RMS = 300.0
+SILENCE_RMS = 80.0
+
+
+def _boost_pcm(pcm: bytes, level: float, target: float = 1500.0, max_gain: float = 8.0) -> bytes:
+    """16bit PCM 音量偏小时按 RMS 放大到 target（最多 max_gain 倍，带削顶保护）。"""
+    if not pcm or level <= 1.0:
+        return pcm
+    gain = min(max_gain, target / float(level))
+    if gain <= 1.2:
+        return pcm
+    usable = len(pcm) - (len(pcm) % 2)
+    if usable <= 0:
+        return pcm
+    samples = array.array("h")
+    try:
+        samples.frombytes(pcm[:usable])
+    except Exception:
+        return pcm
+    if sys.byteorder == "big":
+        samples.byteswap()
+    for i, value in enumerate(samples):
+        scaled = int(value * gain)
+        if scaled > 32767:
+            scaled = 32767
+        elif scaled < -32768:
+            scaled = -32768
+        samples[i] = scaled
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples.tobytes() + pcm[usable:]
 
 _CN_NUM = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六"}
 
@@ -721,6 +752,10 @@ class Router:
             raise RouterError(
                 f"音频太安静（RMS={level:.0f}）", CODE_ASR, "没有听清，再说一次好吗"
             )
+
+        # 音量偏小（离麦克风远）时按 RMS 做一次放大再送 ASR —— 实测 30~40cm
+        # 说话时 RMS≈240，旧阈值 300 直接判「太安静」。放大上限 8 倍并防削顶。
+        pcm = _boost_pcm(pcm, level)
 
         # 二级：云端 ASR
         try:

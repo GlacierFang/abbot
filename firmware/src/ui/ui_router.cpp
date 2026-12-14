@@ -1322,6 +1322,7 @@ void ui_router_tick(void)
             snprintf(buf, sizeof(buf), "正在录音… 剩余 %u 秒 音量 %u/5",
                      (unsigned)(left_ms / 1000), (unsigned)voice_capture_level());
             ui_overlay_set_text(OVERLAY_RECORDING, buf);
+            ui_overlay_set_record_level(voice_capture_level());
         }
     }
 

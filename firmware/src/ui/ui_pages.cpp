@@ -609,6 +609,7 @@ typedef struct {
 } ui_overlay_widgets_t;
 
 static ui_overlay_widgets_t s_overlays[OVERLAY_COUNT];
+static lv_obj_t *s_rec_level_bar = NULL;   /* 录音浮层电平条 */
 
 /* ===================== 样式 ===================== */
 static void ui_styles_init(void)
@@ -2786,6 +2787,16 @@ static void ui_build_overlays(lv_obj_t *parent)
         lv_obj_add_style(label, &s_style_on_dark, 0);
         lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
 
+        /* 录音电平条（0~5 档）：让用户看得见「有没有录到声音」。
+         * 原来只有一行每秒刷一次的文字「音量 x/5」，几乎注意不到。 */
+        lv_obj_t *bar = lv_bar_create(root);
+        lv_obj_set_size(bar, 288, 10);
+        lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -12);
+        lv_bar_set_range(bar, 0, 5);
+        lv_bar_set_value(bar, 0, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(0x22C55E), LV_PART_INDICATOR);
+        s_rec_level_bar = bar;
+
         s_overlays[OVERLAY_RECORDING].root = root;
         s_overlays[OVERLAY_RECORDING].label = label;
     }
@@ -4807,6 +4818,18 @@ void ui_overlay_set_text(ui_overlay_t overlay, const char *text)
         return;
     }
     lv_label_set_text(s_overlays[overlay].label, text);
+}
+
+/** 录音电平条（0~5 档）—— 录音浮层用，看得见有没有录到声音。 */
+void ui_overlay_set_record_level(uint8_t level)
+{
+    if (s_rec_level_bar == NULL) {
+        return;
+    }
+    if (level > 5) {
+        level = 5;
+    }
+    lv_bar_set_value(s_rec_level_bar, level, LV_ANIM_OFF);
 }
 
 void ui_overlay_set_visible(ui_overlay_t overlay, bool visible)

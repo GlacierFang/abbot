@@ -237,7 +237,11 @@ static void task_camera(void *arg)
         /* ② 抓拍请求：预览期间最多等 20ms（及时响应拍照）。
            没开预览时等到有请求为止 —— 摄像头不取帧、CPU 也不空转。 */
         photo_request_t req;
-        TickType_t wait = s_preview_on ? pdMS_TO_TICKS(20) : portMAX_DELAY;
+        /* ⚠️ 这里不能用 portMAX_DELAY：没预览时任务会一直卡在队列上，
+         * 用户进拍照页（UI 核只置 preview_pool active 标志）它收不到通知 →
+         * 永远看不到「preview ON」→ 摄像头永远不初始化 → 黑屏没取景框。
+         * 改成有限等待，让循环自己能醒过来查预览开关。 */
+        TickType_t wait = s_preview_on ? pdMS_TO_TICKS(20) : pdMS_TO_TICKS(50);
         if (q == NULL || xQueueReceive(q, &req, wait) != pdTRUE) {
             continue;
         }
