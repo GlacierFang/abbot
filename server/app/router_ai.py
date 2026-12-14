@@ -285,6 +285,7 @@ class Router:
         image_b64: str = "",
         model: str = "",
         max_tokens: Optional[int] = None,
+        disable_thinking: bool = False,
     ) -> str:
         """调 /v1/text/chatcompletion_v2，返回原始文本。"""
         ai = settings.section("ai")
@@ -318,6 +319,11 @@ class Router:
         # 只在意「短回答」的调用（识物）显式限长：不写就吃服务端默认，白花钱。
         if max_tokens is not None and max_tokens > 0:
             body["max_tokens"] = int(max_tokens)
+        # M3 默认会先吐一段“思考”再给正文。限长很小时思考会把额度吃光，
+        # 正文变成空串（实测：max_tokens=220 时识物返回空内容）。
+        # 只在意短答案的调用直接关掉思考。
+        if disable_thinking:
+            body["thinking"] = {"type": "disabled"}
         try:
             with httpx.Client(timeout=timeout, trust_env=False) as client:
                 resp = client.post(
@@ -542,6 +548,7 @@ class Router:
                 image_b64=image_b64,
                 model=vision_model,
                 max_tokens=220,  # 三行 JSON 足够；默认上限太大，白花钱
+                disable_thinking=True,  # 否则思考把额度吃光，正文为空
             )
             try:
                 data = _parse_identify_payload(raw)
