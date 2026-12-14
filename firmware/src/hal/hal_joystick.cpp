@@ -116,6 +116,35 @@ hal_status_t hal_joystick_init(void)
                   s_center_x, s_center_y, n, spread_x, spread_y,
                   (spread_x > 300 || spread_y > 300) ? "  <- 校准期间摇杆未静止" : "");
 
+    /* 诊断重挂（2026-12-14）：实测 VRx 引脚电压 1.61V 正常、与 GPIO2 导通，
+     * 但 ADC 读出来只有 581 且乱跳 —— 说明信号到了但 ADC 没采到这脚。
+     * 这里重新把两脚设为 INPUT、重挂 ADC 再采一轮：
+     *   重挂后读数正常   → 引脚复用状态被别处改过（软件）；
+     *   仍然漂/仍然低   → 引脚或 ADC 通道被损坏（硬件）。 */
+    if (spread_x > 300 || spread_y > 300) {
+        pinMode((uint8_t)JOY_PIN_VRX, INPUT);
+        pinMode((uint8_t)JOY_PIN_VRY, INPUT);
+        analogSetPinAttenuation(JOY_PIN_VRX, ADC_11db);
+        analogSetPinAttenuation(JOY_PIN_VRY, ADC_11db);
+        (void)analogRead(JOY_PIN_VRX);
+        (void)analogRead(JOY_PIN_VRY);
+        int lo = 4095, hi = 0, lo2 = 4095, hi2 = 0;
+        int m = 0;
+        const uint32_t t1 = millis();
+        while (millis() - t1 < 200 && m < 8) {
+            int a = analogRead(JOY_PIN_VRX);
+            int b = analogRead(JOY_PIN_VRY);
+            if (a < lo) lo = a;
+            if (a > hi) hi = a;
+            if (b < lo2) lo2 = b;
+            if (b > hi2) hi2 = b;
+            m++;
+            delay(10);
+        }
+        Serial.printf("[%s] 重挂 ADC 后: x=%d..%d y=%d..%d (n=%d)\n",
+                      TAG, lo, hi, lo2, hi2, m);
+    }
+
     s_dir = DIR_NONE;
     s_sw_pressed = false;
     s_sw_long_fired = false;
