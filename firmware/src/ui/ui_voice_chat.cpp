@@ -144,7 +144,7 @@ void rebuild_lines()
         }
         if (t->a[0] != '\0') {
             size_t wrote = voice_buf_append_line(g_render_buf, kRenderBytes, used,
-                                                 "\x02Abbot：", t->a);
+                                                 "\x02" "Abbot：", t->a);
             used += wrote;
             if (wrote > 0) {
                 g_lines_total++;
