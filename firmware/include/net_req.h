@@ -277,7 +277,6 @@ int nr_parse_pending(const char *json, size_t len, const char *array_key, const 
 
 typedef struct {
     int has_update;
-    int force_update;     /* 网关要求必须升级 */
     char latest_ver[24];
     char sha256[65];
     uint32_t size;

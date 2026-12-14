@@ -89,7 +89,6 @@ typedef struct {
     uint32_t seq;           /* 每次状态变化 +1 —— UI 靠它判断要不要重绘 */
     int progress_pct;        /* 0..100，下载阶段实时更新 */
     bool has_update;         /* 网关说有新版本 */
-    bool force_update;       /* 网关说必须升级 */
     bool reboot_pending;     /* 写完待重启 */
     char current_ver[24];
     char latest_ver[24];
@@ -162,13 +161,6 @@ bool ota_header_value(const char *head, const char *name, char *out, size_t cap)
  */
 bool ota_should_update(const char *cur, const char *latest);
 
-/**
- * 带 force 的版本判定（`ota_should_update` 的严格版）：
- *   - latest > cur  → 升级；
- *   - latest == cur → 只有 force 为真才重装（网关强推同号包）；
- *   - latest < cur  → **永不降级**，force 也不认。
- */
-bool ota_should_update_ex(const char *cur, const char *latest, bool force);
 
 /**
  * 升级前置条件：平均电压 >= OTA_MIN_BATTERY_MV 且 RSSI >= OTA_MIN_RSSI_DBM。

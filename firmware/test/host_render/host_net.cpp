@@ -1021,7 +1021,6 @@ static void host_net_worker(net_request_t req)
             if (nr_parse_ota(plain_out, plain_len_out, &info) == 0) {
                 memset(&s_ota_status, 0, sizeof(s_ota_status));
                 s_ota_status.has_update = info.has_update != 0;
-                s_ota_status.force_update = info.force_update != 0;
                 snprintf(s_ota_status.current_ver, sizeof(s_ota_status.current_ver), "%s", NET_FW_VERSION);
                 snprintf(s_ota_status.latest_ver, sizeof(s_ota_status.latest_ver), "%s", info.latest_ver);
                 snprintf(s_ota_status.changelog, sizeof(s_ota_status.changelog), "%s", info.changelog);

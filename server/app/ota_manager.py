@@ -85,7 +85,6 @@ class OtaManager:
         version: str,
         bin_path: Path,
         changelog: str = "",
-        force_update: bool = False,
     ) -> Dict[str, Any]:
         """
         发布一个固件版本到仓库并登记进清单。
@@ -109,7 +108,6 @@ class OtaManager:
             "sha256": check["sha256"],
             "size": check["size"],
             "changelog": changelog,
-            "force_update": bool(force_update),
             "published_at": int(time.time()),
         }
         manifest["versions"] = versions
@@ -158,7 +156,7 @@ class OtaManager:
         """
         判定是否下发升级。返回 05 §5 约定的字段形状：
 
-        `{has_update, latest_ver, force_update, sha256, size, bin_url, changelog}`
+        `{has_update, latest_ver, sha256, size, bin_url, changelog}`
 
         策略（05 §6.2 `/admin/api/ota/policy`）：`PAUSED` 全停 / `CANARY` 只发白名单 / `ALL` 全量。
         """
@@ -175,7 +173,6 @@ class OtaManager:
             return {
                 "has_update": False,
                 "latest_ver": "",
-                "force_update": False,
                 "sha256": "",
                 "size": 0,
                 "bin_url": "",
@@ -188,7 +185,6 @@ class OtaManager:
             return {
                 "has_update": False,
                 "latest_ver": "",
-                "force_update": False,
                 "sha256": "",
                 "size": 0,
                 "bin_url": "",
@@ -200,7 +196,6 @@ class OtaManager:
             return {
                 "has_update": False,
                 "latest_ver": latest,
-                "force_update": False,
                 "sha256": info.get("sha256", ""),
                 "size": info.get("size", 0),
                 "bin_url": "",
@@ -210,18 +205,16 @@ class OtaManager:
             return {
                 "has_update": False,
                 "latest_ver": latest,
-                "force_update": False,
                 "sha256": info.get("sha256", ""),
                 "size": info.get("size", 0),
                 "bin_url": "",
                 "changelog": info.get("changelog", ""),
             }
 
-        if current_ver == latest and not info.get("force_update"):
+        if current_ver == latest:
             return {
                 "has_update": False,
                 "latest_ver": latest,
-                "force_update": False,
                 "sha256": info.get("sha256", ""),
                 "size": info.get("size", 0),
                 "bin_url": "",
@@ -231,7 +224,6 @@ class OtaManager:
         return {
             "has_update": True,
             "latest_ver": latest,
-            "force_update": bool(info.get("force_update")),
             "sha256": info.get("sha256", ""),
             "size": info.get("size", 0),
             "bin_url": "",  # 由 main.py 用签名 token 填充

@@ -552,7 +552,6 @@ static ota_result_t ota_run(void)
 
     ota_lock();
     g_status.has_update = (info.has_update != 0);
-    g_status.force_update = (info.force_update != 0);
     ota_copy(g_status.latest_ver, sizeof(g_status.latest_ver), info.latest_ver);
     ota_copy(g_status.changelog, sizeof(g_status.changelog), info.changelog);
     g_status.seq++;
@@ -562,15 +561,11 @@ static ota_result_t ota_run(void)
         ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
         return OTA_ERR_NO_UPDATE;
     }
-    /* force_update：网关可以强推**同一版本号**（恢复 / 热修同号包）。
-     * 旧版这里无条件按版本号比较，同版本直接判「已是最新」——
-     * 服务端说 force、设备却不升，强推形同虚设。 */
-    if (!ota_should_update_ex(NET_FW_VERSION, info.latest_ver, info.force_update != 0)) {
-        if (info.force_update != 0 && ota_version_compare(NET_FW_VERSION, info.latest_ver) > 0) {
-            ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "不需要升级到更旧的版本");
-        } else {
-            ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
-        }
+    /* 只按版本号判断：**不提供「同版本强推」**（2026-12-14 拍板删除）。
+     * 理由：抬版本号就能达到同样效果；同号不同内容会让「版本号」不再是唯一真相，
+     * 排查「设备到底刷的哪版」时要多查一层 manifest。单设备场景不需要。 */
+    if (!ota_should_update(NET_FW_VERSION, info.latest_ver)) {
+        ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
         return OTA_ERR_NO_UPDATE;
     }
     if (info.size == 0u || info.sha256[0] == '\0' || info.bin_url[0] == '\0') {
@@ -614,7 +609,6 @@ bool ota_start(void)
     g_status.result = OTA_OK;
     g_status.progress_pct = 0;
     g_status.has_update = false;
-    g_status.force_update = false;
     g_status.reboot_pending = false;
     ota_copy(g_status.current_ver, sizeof(g_status.current_ver), NET_FW_VERSION);
     g_status.latest_ver[0] = '\0';

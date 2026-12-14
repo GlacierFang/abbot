@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.2"  /* 抬号：OTA 响应头大小写修复 + force_update 强推 + 卡片题干 384 字节 */
+#define NET_FW_VERSION "1.0.3"  /* 抬号：OTA 响应头大小写修复 + 卡片题干 384 字节；去掉 force_update */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
@@ -364,7 +364,7 @@ bool net_study_voice(const char *context_page, const char *pack_id, const char *
  * `/api/v1/ota/check`（不含域名 / query / 挂载前缀）。
  *
  * 应答是加密信封，解开后是 doc/05 §5 约定的字段形状
- * （has_update / latest_ver / force_update / sha256 / size / bin_url / changelog）。
+ * （has_update / latest_ver / sha256 / size / bin_url / changelog）。
  *
  * 返回 true 表示**已拿到并解开应答**（has_update 为 0 也算成功 ——
  * 「当前已是最新版本」是正常结果，不是错误）。
