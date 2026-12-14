@@ -143,6 +143,12 @@ hal_status_t hal_joystick_init(void)
         }
         Serial.printf("[%s] 重挂 ADC 后: x=%d..%d y=%d..%d (n=%d)\n",
                       TAG, lo, hi, lo2, hi2, m);
+        /* 如果重挂后读数明显正常（离散 <300 且中点在合理区间），就用它当新中点，
+         * 免得这次启动带着坏校准值继续跑（dx 会一直超阈值 → 方向乱跳）。 */
+        if (m >= 4 && (hi - lo) < 300 && (lo + hi) / 2 > 500 && (lo + hi) / 2 < 3600) {
+            s_center_x = (lo + hi) / 2;
+            Serial.printf("[%s] 重挂后校准已修正: center_x=%d\n", TAG, s_center_x);
+        }
     }
 
     s_dir = DIR_NONE;
