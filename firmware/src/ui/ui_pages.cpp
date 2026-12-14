@@ -966,7 +966,7 @@ void ui_pages_set_pair_state(int state)
 #define HOME_GRID_ROWS UI_HOME_GRID_ROWS
 
 static const char *s_home_item_names[UI_HOME_ICON_COUNT] = {
-    "拍题导学", "语音提问", "学科卡片", "电子书架", "专注番茄", "识物", "系统设置"
+    "拍题导学", "语音提问", "学科卡片", "电子书架", "专注番茄", "拍照识物", "系统设置"
 };
 
 static lv_img_dsc_t s_home_icon_dsc[UI_HOME_ICON_COUNT];
