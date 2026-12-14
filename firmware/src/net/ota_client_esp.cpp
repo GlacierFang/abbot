@@ -529,9 +529,11 @@ static ota_result_t ota_run(void)
     ota_set_state(OTA_STATE_PRECHECK, OTA_OK, "正在检查升级条件…");
     int avg_mv = 0;
     if (!ota_sample_battery(&avg_mv)) {
-        ota_set_state(OTA_STATE_FAILED, OTA_ERR_PRECONDITION,
-                      ota_result_text(OTA_ERR_PRECONDITION));
-        return OTA_ERR_PRECONDITION;
+        /* 读不到电量计（没接 MAX17043 / I²C 不通）：按 USB 供电处理，跳过电量闸。
+         * 旧逻辑直接判「前置不满足」—— 于是没接电量计的开发板永远没法 OTA，
+         * 而且屏幕上显示的是「电量不足或信号太弱」，误导方向。 */
+        Serial.printf("[%s] 读不到电量计，按 USB 供电继续（跳过电量闸）\n", TAG);
+        avg_mv = OTA_MIN_BATTERY_MV;
     }
     int rssi = (int)net_wifi_get_rssi();
     if (!ota_precondition_ok(avg_mv, rssi)) {
