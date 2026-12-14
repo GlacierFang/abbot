@@ -38,9 +38,9 @@ extern "C" {
 /** 一轮对话最多保留几轮 —— 超出的旧轮次丢弃（屏幕只放得下几轮）。 */
 #define UI_VOICE_CHAT_MAX_TURNS 6
 /** 单条消息的字节上限（UTF-8）。 */
-#define UI_VOICE_CHAT_MSG_MAX 320
+#define UI_VOICE_CHAT_MSG_MAX 2048
 /** 发给云端的历史上限（多轮上下文用）。 */
-#define UI_VOICE_CHAT_HIST_MAX 300
+#define UI_VOICE_CHAT_HIST_MAX 1200
 
 /**
  * 往对话里加一条**学生问**（ASR 转写原文）。

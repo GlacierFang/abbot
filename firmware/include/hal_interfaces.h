@@ -161,6 +161,7 @@ hal_status_t hal_audio_init(void);
 hal_status_t hal_audio_start_record(void);                         // 16kHz/16bit/Mono，丢弃首 30ms
 hal_status_t hal_audio_stop_record(void);
 hal_status_t hal_audio_play_wav_file(const char *path);            // 校验 RIFF 头，跳过 44 字节
+hal_status_t hal_audio_play_wav_mem(const uint8_t *wav, size_t len); // 播放内存里的 WAV（内嵌提示音）
 /** 音频任务当前是否在播放/录音（维护卡片前要等它做完）。 */
 bool hal_audio_is_busy(void);
 hal_status_t hal_audio_set_volume(uint8_t level);                  // 1~5 档

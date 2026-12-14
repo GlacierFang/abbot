@@ -222,6 +222,9 @@ hal_status_t hal_camera_preview_start(void)
     }
     /* 预览要 RGB565（LVGL 直接显示），驱动默认的 JPEG 不能直接显示。 */
     cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_HVGA);
+    /* LV_COLOR_16_SWAP=1（面板按高字节先发）：相机 RGB565 是小端输入，
+       逐像素换一次字节，否则颜色不对。 */
+    hal_camera_preview_set_swap(true);
     /* 切完格式先把驱动里残留的旧帧（JPEG 格式）丢掉。
      * 实测：切到 RGB565 后的第一帧还是 JPEG 数据（帧缓冲队列里还是旧格式的），
      * 而 fb->format 已标成 RGB565 → 长度只有 11KB → 被判“意外帧格式”丢弃。

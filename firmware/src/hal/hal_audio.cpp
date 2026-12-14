@@ -56,7 +56,10 @@ static const char *TAG = "hal_audio";
 #define AUDIO_REC_BUF_BYTES (AUDIO_SAMPLE_RATE * AUDIO_BITS / 8 * 10)
 
 /* 软件音量档位 1~5 → 增益 20% ~ 100% */
-static const int kVolumeGain[6] = {0, 1, 2, 3, 4, 5};
+/* 上限收到 4/5：喇叭瞬间电流拉太猛会把供电顶下去（播报/响铃时屏幕闪）。 */
+static const int kVolumeGain[6] = {0, 1, 2, 3, 3, 4};
+/* 淡入淡出采样点数（16ms @16kHz）：削掉开头结尾的冲击声，也减小电流突变。 */
+#define AUDIO_FADE_SAMPLES 256u
 
 typedef enum {
     AUDIO_IDLE = 0,
@@ -382,6 +385,8 @@ hal_status_t hal_audio_play_wav_file(const char *path)
     s_state = AUDIO_PLAYING;
 
     const int gain = kVolumeGain[s_volume];
+    const uint32_t total_samples = data_len / 2u;
+    uint32_t sample_pos = 0;
     int16_t pcm[AUDIO_CHUNK_MAX];
     for (;;) {
         if (s_stop_playback) {
@@ -401,11 +406,19 @@ hal_status_t hal_audio_play_wav_file(const char *path)
         size_t samples = n / sizeof(int16_t);
         if (s_muted) {
             memset(pcm, 0, n);
-        } else if (gain < 5) {
+        } else {
             for (size_t i = 0; i < samples; i++) {
-                pcm[i] = (int16_t)(((int32_t)pcm[i] * gain) / 5);
+                int32_t v = ((int32_t)pcm[i] * gain) / 5;
+                uint32_t idx = sample_pos + (uint32_t)i;
+                uint32_t up = (idx < AUDIO_FADE_SAMPLES) ? idx : AUDIO_FADE_SAMPLES;
+                uint32_t dn = (total_samples > idx) ? (total_samples - idx) : 0u;
+                if (dn > AUDIO_FADE_SAMPLES) dn = AUDIO_FADE_SAMPLES;
+                uint32_t f = (up < dn) ? up : dn;
+                v = (v * (int32_t)f) / (int32_t)AUDIO_FADE_SAMPLES;
+                pcm[i] = (int16_t)v;
             }
         }
+        sample_pos += (uint32_t)samples;
         size_t written = 0;
         i2s_write(I2S_NUM_0, pcm, samples * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
     }
@@ -415,6 +428,82 @@ hal_status_t hal_audio_play_wav_file(const char *path)
     i2s_driver_uninstall(I2S_NUM_0);
     s_state = AUDIO_IDLE;
     s_play_gen = 0;
+    return HAL_OK;
+}
+
+/** 从内存里的 WAV（RIFF）找 data 块起点与长度；小端解析。 */
+static bool wav_mem_find_data(const uint8_t *wav, size_t len, size_t *out_off, size_t *out_len)
+{
+    if (wav == NULL || len < 12 || memcmp(wav, "RIFF", 4) != 0 || memcmp(wav + 8, "WAVE", 4) != 0) {
+        return false;
+    }
+    size_t pos = 12;
+    while (pos + 8 <= len) {
+        uint32_t sz = (uint32_t)wav[pos + 4] | ((uint32_t)wav[pos + 5] << 8) |
+                      ((uint32_t)wav[pos + 6] << 16) | ((uint32_t)wav[pos + 7] << 24);
+        if (memcmp(wav + pos, "data", 4) == 0) {
+            if (pos + 8 + sz > len) sz = (uint32_t)(len - pos - 8);
+            *out_off = pos + 8;
+            *out_len = sz;
+            return true;
+        }
+        pos += 8 + (size_t)sz + (sz & 1u);
+    }
+    return false;
+}
+
+/** 播放内存里的 WAV（16k/16bit/单声道）—— 固件内嵌提示音用，不依赖 TF 卡/网络。 */
+hal_status_t hal_audio_play_wav_mem(const uint8_t *wav, size_t len)
+{
+    size_t data_off = 0, data_len = 0;
+    if (!wav_mem_find_data(wav, len, &data_off, &data_len) || data_len < 2) {
+        return HAL_ERR_INVALID;
+    }
+    i2s_driver_uninstall(I2S_NUM_0);
+    i2s_config_t cfg;
+    audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
+                      I2S_BITS_PER_SAMPLE_16BIT, AUDIO_TX_CHANNEL);
+    i2s_pin_config_t pins;
+    audio_fill_pins(&pins, true);
+    esp_err_t err = i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
+    if (err == ESP_OK) {
+        err = i2s_set_pin(I2S_NUM_0, &pins);
+    }
+    if (err != ESP_OK) {
+        return HAL_ERR_IO;
+    }
+    s_state = AUDIO_PLAYING;
+    s_play_gen = 0;
+
+    const int gain = kVolumeGain[s_volume];
+    const uint32_t total_samples = (uint32_t)(data_len / 2);
+    const uint8_t *pcm8 = wav + data_off;
+    uint32_t pos = 0;
+    int16_t buf[AUDIO_CHUNK_MAX];
+    while (pos < total_samples) {
+        if (s_stop_playback) {
+            s_stop_playback = false;
+            break;
+        }
+        uint32_t n = total_samples - pos;
+        if (n > AUDIO_CHUNK_MAX) n = AUDIO_CHUNK_MAX;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t idx = pos + i;
+            int16_t s = (int16_t)((uint16_t)pcm8[idx * 2] | ((uint16_t)pcm8[idx * 2 + 1] << 8));
+            int32_t v = ((int32_t)s * gain) / 5;
+            uint32_t up = (idx < AUDIO_FADE_SAMPLES) ? idx : AUDIO_FADE_SAMPLES;
+            uint32_t dn = (total_samples > idx) ? (total_samples - idx) : 0u;
+            if (dn > AUDIO_FADE_SAMPLES) dn = AUDIO_FADE_SAMPLES;
+            uint32_t f = (up < dn) ? up : dn;
+            v = (v * (int32_t)f) / (int32_t)AUDIO_FADE_SAMPLES;
+            buf[i] = (int16_t)v;
+        }
+        size_t written = 0;
+        i2s_write(I2S_NUM_0, buf, n * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
+        pos += n;
+    }
+    i2s_driver_uninstall(I2S_NUM_0);
+    s_state = AUDIO_IDLE;
     return HAL_OK;
 }
 

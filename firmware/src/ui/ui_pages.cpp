@@ -1123,6 +1123,7 @@ static void ui_build_camera(lv_obj_t *content)
 {
     int i;
     for (i = 0; i < 2; i++) {
+        memset(&s_preview_dsc[i], 0, sizeof(s_preview_dsc[i]));
         s_preview_dsc[i].header.cf = LV_IMG_CF_TRUE_COLOR;
         s_preview_dsc[i].header.w = PREVIEW_W;
         s_preview_dsc[i].header.h = PREVIEW_H;
@@ -1130,7 +1131,12 @@ static void ui_build_camera(lv_obj_t *content)
         s_preview_dsc[i].data_size = PREVIEW_BYTES;
     }
     lv_obj_t *img = lv_img_create(content);
-    lv_img_set_src(img, &s_preview_dsc[0]);
+    /* ⚠ 不要在这里用 data==NULL 的 dsc 调 lv_img_set_src：
+       LVGL 的 lv_img_decoder_get_info 对 variable 源遇到 data==NULL 会直接
+       返回 LV_RES_INV 且不填 header —— 对象拿到的是栈上垃圾 w/h/cf，
+       这种对象可能再也画不出来。等第一帧真到了再 set_src。 */
+    lv_obj_set_size(img, PREVIEW_W, PREVIEW_H);
+    lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_style_border_width(img, 2, 0);
     lv_obj_set_style_border_color(img, UI_C_ACCENT, 0);
     lv_obj_align(img, LV_ALIGN_TOP_MID, 0, 0);
@@ -1255,6 +1261,7 @@ void ui_pages_camera_tick(void)
     if (!preview_pool_take(&idx)) {
         return;
     }
+    static uint32_t shown_cnt = 0;
     uint8_t *px = preview_pool_pixels(idx);
     if (px == NULL) {
         preview_pool_release(idx);
@@ -1264,6 +1271,13 @@ void ui_pages_camera_tick(void)
     s_preview_dsc[s_preview_desc].data = px;
     if (s_camera_img != NULL) {
         lv_img_set_src(s_camera_img, &s_preview_dsc[s_preview_desc]);
+        lv_obj_clear_flag(s_camera_img, LV_OBJ_FLAG_HIDDEN);
+    }
+    shown_cnt++;
+    if (shown_cnt <= 3 || (shown_cnt % 60u) == 0u) {
+        Serial.printf("[ui] preview frame #%u shown (dsc=%d, first=%02X%02X)\n",
+                      (unsigned)shown_cnt, (int)s_preview_desc, (unsigned)px[0],
+                      (unsigned)px[1]);
     }
     if (s_preview_has) {
         preview_pool_release(s_preview_shown);
@@ -3078,7 +3092,7 @@ void ui_pages_pomodoro_tick(uint32_t now_ms)
     if (s_pomo_remain_ms == 0) {
         s_pomo_state = POMO_DONE;
         s_pomo_tick_ready = false;
-        hal_audio_request_tone(880, 800);
+        hal_audio_request_ding();
     }
     ui_pomodoro_render();
 }

@@ -29,6 +29,7 @@
 #include "audio_retry.h"
 #include "board_config.h"
 #include "hal_interfaces.h"
+#include "ding_audio.h"
 #include "hal_shared.h"
 #include "net_req.h"
 #include "ota_client.h"
@@ -225,8 +226,14 @@ static void task_camera(void *arg)
                 /* 没空缓冲就跳过这帧（取景宁可丢帧也别堆延迟） */
                 if (preview_pool_acquire(&idx)) {
                     uint8_t *dst = preview_pool_pixels(idx);
+                    static uint32_t grab_cnt = 0;
                     if (dst != NULL && hal_camera_preview_grab(dst, PREVIEW_BYTES) == HAL_OK) {
                         preview_pool_commit(idx);
+                        grab_cnt++;
+                        if (grab_cnt <= 3 || (grab_cnt % 60u) == 0u) {
+                            Serial.printf("[%s] preview frame #%u committed (idx=%u)\n", TAG,
+                                          (unsigned)grab_cnt, (unsigned)idx);
+                        }
                     } else {
                         preview_pool_give_back(idx);
                     }
@@ -346,6 +353,9 @@ static void task_audio(void *arg)
             break;
         case 5: /* 设备端合成提示音（不阻塞 UI 任务：UI 只投递，音频任务出声） */
             hal_audio_play_tone(msg.freq_hz, msg.duration_ms);
+            break;
+        case 6: /* 内嵌提示音（倒计时结束的 ding，离线可用） */
+            hal_audio_play_wav_mem(kDingWav, kDingWavLen);
             break;
         default:
             break;

@@ -154,6 +154,21 @@ hal_status_t hal_audio_request_tone(uint16_t freq_hz, uint16_t duration_ms)
     return HAL_OK;
 }
 
+/** 播放固件内嵌提示音（倒计时结束的 ding）。 */
+hal_status_t hal_audio_request_ding(void)
+{
+    if (s_q_audio == NULL) {
+        return HAL_ERR_INVALID;
+    }
+    audio_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.op = 6; /* 内嵌提示音 */
+    if (xQueueSend(s_q_audio, &msg, 0) != pdTRUE) {
+        return HAL_ERR_NO_SPACE;
+    }
+    return HAL_OK;
+}
+
 /* ---------- 语音音频通道（L-2） ---------- */
 
 /**

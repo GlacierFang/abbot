@@ -63,7 +63,8 @@ lv_obj_t *g_input = nullptr;       /* 底部「短按说话」提示 */
 
 constexpr size_t kTurnStride = sizeof(Turn);
 constexpr size_t kMsgBytes = UI_VOICE_CHAT_MSG_MAX;
-constexpr size_t kRenderBytes = (size_t)UI_VOICE_CHAT_MSG_MAX * 2 + 64;
+constexpr size_t kRenderBytes =
+    (size_t)UI_VOICE_CHAT_MSG_MAX * 2 * UI_VOICE_CHAT_MAX_TURNS + 256;
 
 bool ensure_mem()
 {
@@ -171,7 +172,11 @@ void rebuild_lines()
     (void)md_parse_str(g_render_buf, g_md_buf, kRenderBytes, &g_doc);
 }
 
-/* 重画一屏。 */
+/* 重画一屏。
+ *
+ * 气泡式：学生提问靠右（浅绿底），Abbot 回答靠左（浅灰蓝底）。
+ * 长回答不再按「块数」截断 —— 全部铺进容器，容器自己滚动。
+ */
 void render_screen()
 {
     if (g_body == nullptr) {
@@ -180,8 +185,8 @@ void render_screen()
     lv_obj_clean(g_body);
 
     int y = 0;
-    int shown = 0;
-    for (int b = 0; b < g_doc.count && shown < kLinesPerScreen; b++) {
+    bool last_is_q = false;
+    for (int b = 0; b < g_doc.count; b++) {
         const md_line_t *ln = &g_doc.lines[b];
         if (ln->style == MD_STYLE_BLANK) {
             y += kGap;
@@ -189,28 +194,34 @@ void render_screen()
         }
         const char *text = g_md_buf + ln->text_off;
 
-        /* 前缀标记（\x01=学生问 / \x02=助手答）决定颜色与缩进。 */
-        bool is_q = false;
+        /* 前缀标记（\x01=学生问 / \x02=助手答）只在每条消息第一段出现；
+           后续段落沿用上一段的说话人。 */
+        bool is_q = last_is_q;
         if (text[0] == '\x01' || text[0] == '\x02') {
             is_q = (text[0] == '\x01');
             text++;
         }
+        last_is_q = is_q;
 
+        const lv_coord_t bubble_w = is_q ? 232 : 272;
         lv_obj_t *lb = lv_label_create(g_body);
-        lv_obj_set_width(lb, kBodyW - (is_q ? 0 : 0));
+        lv_obj_set_width(lb, bubble_w);
         lv_label_set_long_mode(lb, LV_LABEL_LONG_WRAP);
         lv_label_set_text(lb, text);
         lv_obj_set_style_text_font(lb, ui_pages_read_font(), 0);
-        /* 学生问用主色（accent），助手答用正文色 —— 一眼分清谁在说。 */
-        lv_obj_set_style_text_color(lb, is_q ? lv_color_hex(0x166534) : lv_color_hex(0x1f2933), 0);
-        lv_obj_align(lb, LV_ALIGN_TOP_LEFT, 0, y);
+        lv_obj_set_style_text_align(lb, is_q ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_color(lb, lv_color_hex(is_q ? 0x14532d : 0x1f2933), 0);
+        lv_obj_set_style_bg_opa(lb, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(lb, lv_color_hex(is_q ? 0xdcfce7 : 0xeef2f7), 0);
+        lv_obj_set_style_radius(lb, 10, 0);
+        lv_obj_set_style_pad_all(lb, 6, 0);
+        lv_obj_align(lb, is_q ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT, 0, y);
         lv_obj_update_layout(lb);
         int h = lv_obj_get_height(lb);
         if (h < kLineH) {
             h = kLineH;
         }
-        y += h;
-        shown++;
+        y += h + 4;
     }
 
     /* 内容超出视口 → 容器可滚动（用 LVGL 自带的滚动，滚动手感更自然）。 */

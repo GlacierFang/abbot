@@ -1582,22 +1582,31 @@ bool net_download_signed_asset(const char *signed_url, const char *save_path,
 /* ===================== 待同步资产 ===================== */
 
 /** 下载单个资产：服务端相对路径 -> 设备路径 -> 下载落盘。 */
-static bool net_download_one(const char *rel_path, const char *token)
+static bool net_download_one(const char *rel_path, const char *token, const char *abs_url)
 {
-    if (rel_path == NULL || token == NULL) {
+    if (rel_path == NULL) {
         return false;
     }
-    char dev_path[96];
+    char dev_path[128];
     if (nr_map_rel_path(rel_path, dev_path, sizeof(dev_path)) != 0) {
         Serial.printf("[%s] 未知资源路径：%s\n", NET_TAG, rel_path);
         return false;
     }
-    char base[200];
-    net_gateway_base(base, sizeof(base));
-    char url[320];
-    if (nr_build_download_url(base, token, url, sizeof(url)) != 0) {
-        return false;
+    char url[384];
+    if (abs_url != NULL && abs_url[0] != '\0') {
+        /* 服务端给了完整地址（与 TTS audio_url 同一套）—— 直接用，
+           不再靠本机 NVS 里的 host 拼，避免 host 对不上时请求发不出去。 */
+        snprintf(url, sizeof(url), "%s", abs_url);
+    } else {
+        char base[200];
+        net_gateway_base(base, sizeof(base));
+        if (token == NULL || nr_build_download_url(base, token, url, sizeof(url)) != 0) {
+            Serial.printf("[%s] 下载地址构造失败：%s\n", NET_TAG, rel_path);
+            return false;
+        }
     }
+    Serial.printf("[%s] 下载 %s -> %s (url_len=%u)\n", NET_TAG, rel_path, dev_path,
+                  (unsigned)strlen(url));
     if (!net_download_signed_asset(url, dev_path, NULL)) {
         Serial.printf("[%s] 下载失败：%s\n", NET_TAG, dev_path);
         return false;
@@ -1618,13 +1627,18 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
     const char *obj = NULL;
     size_t obj_len = 0;
     if (nr_json_get_object(bootstrap_json, len, "schedule_download", &obj, &obj_len) == 0) {
-        char rel[96];
+        char rel[128];
         char token[256];
+        char url[384];
+        url[0] = '\0';
         if (nr_json_get_string(obj, obj_len, "rel_path", rel, sizeof(rel)) > 0 &&
             nr_json_get_string(obj, obj_len, "token", token, sizeof(token)) > 0) {
             parsed = true;
+            if (nr_json_get_string(obj, obj_len, "url", url, sizeof(url)) > 0) {
+                /* 有完整地址优先用 */
+            }
             Serial.printf("[%s] schedule 下载 %s\n", NET_TAG, rel);
-            net_download_one(rel, token);
+            net_download_one(rel, token, url);
         } else {
             Serial.printf("[%s] schedule_download 字段解析失败\n", NET_TAG);
         }
@@ -1786,14 +1800,20 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
             if (nr_array_item(bootstrap_json, len, kArrays[a], i, &item, &item_len) != 0) {
                 continue;
             }
-            char rel[80];
-            char token[200];
+            char rel[128];
+            char token[256];
+            char url[384];
+            url[0] = '\0';
             if (nr_json_get_string(item, item_len, "rel_path", rel, sizeof(rel)) <= 0 ||
                 nr_json_get_string(item, item_len, "token", token, sizeof(token)) <= 0) {
+                Serial.printf("[%s] pending[%d] 字段解析失败（rel/token 超长？）\n", NET_TAG, i);
                 continue;
             }
+            if (nr_json_get_string(item, item_len, "url", url, sizeof(url)) > 0) {
+                /* 有完整地址优先用 */
+            }
             parsed = true;
-            net_download_one(rel, token);
+            net_download_one(rel, token, url);
         }
     }
     return parsed;

@@ -305,15 +305,21 @@ async def api_bootstrap(req: Request):
         schedule = None
     schedule_download = None
     if schedule:
+        _sched_token = security.issue_token(device_id, "schedules/latest.json", secret)
         schedule_download = {
             "rel_path": "schedules/latest.json",
             "updated_at": schedule.get("updated_at"),
-            "token": security.issue_token(device_id, "schedules/latest.json", secret),
+            "token": _sched_token,
+            "url": f"{settings.public_base_url}/api/v1/content/download?token={_sched_token}",
         }
 
     # 待更新学科包 / 电子书
     local_packs = set(payload.get("local_packs") or [])
     local_books = set(payload.get("local_books") or [])
+    # 管理台点了「重新推送」：这次不信任设备上报的本地清单，全部重新下发一遍。
+    if storage.take_device_flag(device_id, "resync"):
+        local_packs = set()
+        local_books = set()
     # 待更新学科包：**整个包**都要下发（meta.json / index.idx / cards.enc）。
     #   只给 meta.json 的话，设备端拿不到 cards.enc —— 卡片永远解密不出来
     #   （真机与模拟器同一条链路，这里漏了就是真机也翻不了卡）。
@@ -342,8 +348,10 @@ async def api_bootstrap(req: Request):
             pending_books.append({"book_id": bid, "rel_path": f"books/{bid}/{fname}"})
     for item in pending_packs:
         item["token"] = security.issue_token(device_id, item["rel_path"], secret)
+        item["url"] = f"{settings.public_base_url}/api/v1/content/download?token={item['token']}"
     for item in pending_books:
         item["token"] = security.issue_token(device_id, item["rel_path"], secret)
+        item["url"] = f"{settings.public_base_url}/api/v1/content/download?token={item['token']}"
 
     # 设备上报城市（档案字段）→ 写回服务端权威源 storage/settings.json
     # `city_code` 是可选的行政区划码（L-4b）：给了就按码取坐标，没给走城市名。
@@ -461,6 +469,15 @@ async def api_download(req: Request, token: str = ""):
     elif rel_path == "schedules/latest.json":
         if not storage.visible_to("schedule", "", device_id):
             return err(CODE_SIGN, "课表不属于本设备")
+    # 语音文件按需合成：响应先回文字，设备来取音频时才合成（通常已由预热线程做好）。
+    if rel_path.startswith("cache/tts/"):
+        try:
+            from app import tts_jobs
+
+            await run_in_threadpool(tts_jobs.ensure, rel_path)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[download] 语音按需合成失败：{exc}")
+
     target = (storage.root / rel_path).resolve()
     root = storage.root.resolve()
     # 路径白名单防穿越（verify_token 已查一层，这里再查一层实际落盘路径）
@@ -812,6 +829,22 @@ async def admin_device_rename(req: Request):
     return JSONResponse(
         {"ok": True, "msg": (f"已命名为「{name}」" if name else "已清除名字")}
     )
+
+@app.post("/admin/api/device/repush")
+async def admin_device_repush(req: Request):
+    """让设备重新下发全部学科包与电子书（下一次心跳生效）。"""
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    device_id = str(data.get("device_id") or "").strip()
+    if not device_id:
+        return JSONResponse({"ok": False, "msg": "没指定设备"}, status_code=400)
+    if not get_storage().set_device_flag(device_id, "resync", True):
+        return JSONResponse({"ok": False, "msg": "设备没登记"}, status_code=404)
+    return JSONResponse({"ok": True, "msg": "已标记重新推送，设备下次联网同步时生效"})
+
 
 @app.post("/admin/api/device/unbind")
 async def admin_unbind(req: Request):

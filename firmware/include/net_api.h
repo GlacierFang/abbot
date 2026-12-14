@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.16"  /* 识物文案 + 录音时拉低功放脚 + 同步诊断日志 */
+#define NET_FW_VERSION "1.0.17"  /* TTS 解耦 + 气泡排版 + 同步绝对地址 + 相机预览 + 提示音 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
@@ -69,7 +69,7 @@ typedef struct {
      * 语音问答页是对话式的 —— 「那第二步呢」这种追问要接得上话，
      * 就得把前面的问答带上去（服务端只做一次问答，不自己存历史）。
      */
-    char voice_history[320];
+    char voice_history[1200];
     char edu_stage[16];    /* NET_OP_PROFILE：学段 */
     int enrollment_year;   /* NET_OP_PROFILE：入学年 */
     int remaining_quota;   /* NET_OP_PROFILE：本地估算的剩余配额（仅供对账） */

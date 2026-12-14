@@ -845,22 +845,18 @@ class Router:
         if not text:
             result.setdefault("has_audio", False)
             return
-        storage = get_storage()
+        # 不再在这里同步合成：文字先回设备，音频下载时再按需合成（或后台预热）。
+        # 之前 TTS 把整个响应卡住 20~60 秒，文字也跟着晚到。
+        from app import tts_jobs
+
         try:
-            engine = get_speech_engine()
-            path = engine.synthesize(text, storage.tts_cache_dir)
-        except SpeechError as exc:
-            print(f"[router] 语音合成失败：{exc}")
-            result.setdefault("has_audio", False)
-            return
+            rel_path = tts_jobs.register(text)
+            tts_jobs.warm(text)
         except Exception as exc:
-            print(f"[router] 语音合成异常：{exc}")
+            print(f"[router] 语音登记异常：{exc}")
             result.setdefault("has_audio", False)
             return
-        try:
-            rel_path = str(Path(path).relative_to(storage.root))
-        except (ValueError, OSError):
-            rel_path = f"cache/tts/{os.path.basename(str(path))}"
+        storage = get_storage()
         device = storage.get_device(device_id) or {}
         secret = str(device.get("device_secret_hex") or "")
         if not secret:

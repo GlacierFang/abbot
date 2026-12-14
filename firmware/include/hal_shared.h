@@ -240,6 +240,9 @@ void hal_audio_set_muted(bool muted);
  */
 hal_status_t hal_audio_request_play_wav(const char *path, uint32_t voice_gen);
 
+/** 播放固件内嵌的倒计时提示音（不占 TF 卡、离线可用）。 */
+hal_status_t hal_audio_request_ding(void);
+
 /**
  * 删掉语音音频临时文件（含原子写留下的 .tmp / .bak 兄弟文件）。
  *

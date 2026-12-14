@@ -363,7 +363,7 @@ async function loadStatus(){
     kv('学科包', (d.packs||[]).length + ' 个') + kv('电子书', (d.books||[]).length + ' 本') +
     kv('固件版本', (d.ota_versions||[]).join('、') || '—');
   const tb = $('devTable').querySelector('tbody');
-  tb.innerHTML = (d.devices||[]).map(x=>`<tr><td><input class="devname" value="${esc(x.name||'')}" placeholder="未命名" onchange="renameDevice('${esc(x.device_id)}', this.value)"></td><td><code>${esc(x.device_id)}</code></td><td>${esc(x.status||'已接入')}</td><td>${x.used_count}</td><td>${x.remaining}</td><td><button class="sec" onclick="resetQuota('${esc(x.device_id)}')">重置配额</button> <button class="sec" onclick="unbind('${esc(x.device_id)}')">解绑</button></td></tr>`).join('')
+  tb.innerHTML = (d.devices||[]).map(x=>`<tr><td><input class="devname" value="${esc(x.name||'')}" placeholder="未命名" onchange="renameDevice('${esc(x.device_id)}', this.value)"></td><td><code>${esc(x.device_id)}</code></td><td>${esc(x.status||'已接入')}</td><td>${x.used_count}</td><td>${x.remaining}</td><td><button class="sec" onclick="resetQuota('${esc(x.device_id)}')">重置配额</button> <button class="sec" onclick="repush('${esc(x.device_id)}')">重新推送</button> <button class="sec" onclick="unbind('${esc(x.device_id)}')">解绑</button></td></tr>`).join('')
     || '<tr><td colspan="6" style="color:var(--mut)">还没有设备接入</td></tr>';
   const ot = $('otaTable').querySelector('tbody');
   ot.innerHTML = (d.ota_versions||[]).map(v=>`<tr><td>${esc(v)}</td><td></td><td></td></tr>`).join('');
@@ -409,6 +409,7 @@ async function renameDevice(id, name){
 }
 
 async function resetQuota(id){ if(!confirm('重置这台设备的今日配额？')) return; const r=await api('/admin/api/quota/reset',{method:'POST',body:{device_id:id}}); show($('globalMsg'), r.j.msg||'已重置', r.j.ok?'ok':'err'); loadStatus(); }
+async function repush(id){ if(!confirm('让这台设备重新下发全部学科包和电子书？')) return; const r=await api('/admin/api/device/repush',{method:'POST',body:{device_id:id}}); show($('globalMsg'), r.j.msg||'已标记重新推送', r.j.ok?'ok':'err'); loadStatus(); }
 async function unbind(id){ if(!confirm('解绑后这台设备需要重新登记，确定？')) return; const r=await api('/admin/api/device/unbind',{method:'POST',body:{device_id:id}}); show($('globalMsg'), r.j.msg||'已解绑', r.j.ok?'ok':'err'); loadStatus(); }
 async function clearTts(){
   const btn = $('clearTtsBtn');

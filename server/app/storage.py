@@ -252,6 +252,38 @@ class Storage:
 
         return self.update_devices(_mut)
 
+    def set_device_flag(self, device_id: str, key: str, value: bool = True) -> bool:
+        """给设备写一个布尔标记（如 resync 重新下发）。"""
+        if not self.get_device(device_id):
+            return False
+
+        def _mut(devices: Dict[str, Dict[str, Any]]) -> bool:
+            dev = devices.get(device_id)
+            if dev is None:
+                return False
+            if value:
+                dev[key] = True
+            else:
+                dev.pop(key, None)
+            return True
+
+        return self.update_devices(_mut)
+
+    def take_device_flag(self, device_id: str, key: str) -> bool:
+        """读取并清除标记（一次性消费）。"""
+        hit = {"value": False}
+
+        def _mut(devices: Dict[str, Dict[str, Any]]) -> bool:
+            dev = devices.get(device_id)
+            if dev is None:
+                return False
+            hit["value"] = bool(dev.get(key))
+            dev.pop(key, None)
+            return True
+
+        self.update_devices(_mut)
+        return hit["value"]
+
     def touch_device(self, device_id: str) -> bool:
         """更新设备的 `last_seen`（设备不存在则 False）。"""
         device_id = str(device_id or "").strip()

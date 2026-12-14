@@ -116,6 +116,11 @@ hal_status_t hal_audio_request_tone(uint16_t freq_hz, uint16_t duration_ms)
     (void)freq_hz; (void)duration_ms; return HAL_OK;
 }
 
+hal_status_t hal_audio_request_ding(void)
+{
+    return HAL_OK;
+}
+
 /*
  * 语音代次（F4-5）—— host 上没有真录音/真播放，用一个计数器模拟「用户抢占」。
  * host 渲染器只画界面，不碰音频通路，这里只需要链接得上、行为自洽。
