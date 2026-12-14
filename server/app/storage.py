@@ -363,6 +363,7 @@ class Storage:
             if not d.is_dir():
                 return False
             shutil.rmtree(d)
+            self.set_assign("packs", name, "")
             return True
         except OSError:
             return False
@@ -467,6 +468,7 @@ class Storage:
             if not d.is_dir():
                 return False
             shutil.rmtree(d)
+            self.set_assign("books", name, "")
             return True
         except OSError:
             return False
