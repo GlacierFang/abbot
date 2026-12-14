@@ -179,6 +179,7 @@ af_state_t hal_camera_af_state(void)
 /* ---------- 取景预览（F4-1） ---------- */
 
 static bool s_preview_swap = false;
+static bool s_preview_format_warned = false; /* 帧格式异常只报一次，别刷屏 */
 static bool s_preview_active = false;
 
 void hal_camera_preview_set_swap(bool enable)
@@ -286,9 +287,49 @@ hal_status_t hal_camera_preview_grab(uint8_t *dst, uint32_t dst_len)
     if (fb == NULL) {
         return HAL_ERR_TIMEOUT;
     }
-    uint32_t n = (fb->len < dst_len) ? fb->len : dst_len;
-    memcpy(dst, fb->buf, n);
+
+    /* **逐行居中裁剪**，不能整段 memcpy。
+     *
+     * 传感器按 HVGA 出图是 480x320（307200 字节），预览缓冲是 304x228
+     * （138624 字节）—— 尺寸不同。旧代码 memcpy 前 138624 字节，等于把
+     * 每条 480 像素宽的行按 304 像素宽重新解释：画面会**斜向撕裂**，
+     * 看着像花屏/雪花，跟 SCCB 接线没有任何关系。
+     *
+     * 这里按源行宽取每行起始偏移，居中裁出 304x228。
+     */
+    const uint32_t src_w = fb->width;
+    const uint32_t src_h = fb->height;
+    if (fb->format != PIXFORMAT_RGB565 || src_w == 0 || src_h == 0 ||
+        (uint32_t)fb->len < src_w * src_h * 2) {
+        if (s_preview_format_warned == false) {
+            s_preview_format_warned = true;
+            Serial.printf("[%s] preview: 意外的帧格式 fmt=%d %ux%u len=%u，预览放弃（检查 pixformat 切换）\n",
+                          TAG, (int)fb->format, (unsigned)src_w, (unsigned)src_h, (unsigned)fb->len);
+        }
+        esp_camera_fb_return(fb);
+        return HAL_ERR_INVALID;
+    }
+
+    uint32_t cw = (src_w < PREVIEW_W) ? src_w : PREVIEW_W;
+    uint32_t ch = (src_h < PREVIEW_H) ? src_h : PREVIEW_H;
+    const uint32_t row_bytes = cw * 2;
+    if (dst_len < row_bytes) {
+        esp_camera_fb_return(fb);
+        return HAL_ERR_INVALID;
+    }
+    if (ch > dst_len / row_bytes) {
+        ch = dst_len / row_bytes; /* 缓冲更小时再收一点，绝不越界写 */
+    }
+    const uint32_t x0 = (src_w - cw) / 2;
+    const uint32_t y0 = (src_h - ch) / 2;
+    uint32_t i;
+    for (i = 0; i < ch; i++) {
+        const uint8_t *srow = fb->buf + ((size_t)(y0 + i) * src_w + x0) * 2;
+        memcpy(dst + (size_t)i * row_bytes, srow, row_bytes);
+    }
     esp_camera_fb_return(fb); /* 驱动缓冲立刻归还（fb_count=1，不能占着） */
+
+    const uint32_t n = ch * row_bytes;
     if (s_preview_swap) {
         uint32_t i;
         for (i = 0; i + 1 < n; i += 2) {

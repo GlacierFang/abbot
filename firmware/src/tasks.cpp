@@ -180,6 +180,14 @@ static void task_camera(void *arg)
                 Serial.printf("[%s] preview ON -> camera init\n", TAG);
                 if (hal_camera_init() != HAL_OK) {
                     Serial.printf("[%s] camera init on demand failed\n", TAG);
+                    /* 屏幕上也要说一声。SCCB 没接/接错时画面就是一块黑的，
+                     * 只有串口有线索等于让人对着黑屏猜。 */
+                    {
+                        ui_command_t cmd = {};
+                        cmd.kind = 1;
+                        snprintf(cmd.text, sizeof(cmd.text), "%s", ui_error_text(ERR_HW_INIT_FAIL));
+                        xQueueSend(hal_ui_command_queue(), &cmd, 0);
+                    }
                     s_preview_on = false;
                     preview_pool_set_active(false);
                 } else {

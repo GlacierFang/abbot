@@ -227,11 +227,35 @@ static void hal_i2c_install(void)
     }
 }
 
+/**
+ * 开机总线自检：确认共享 I2C 上真的挂得住器件。
+ *
+ * MAX17043（0x36）不看 XCLK，上电就该应答 —— 它不应答基本就是
+ * SDA/SCL 接反、没有上拉、或者器件没供电。这三点不成立的话，
+ * 后面摄像头 SCCB 也一定不通，先在串口看到这一行能省掉很多猜测。
+ *
+ * **故意不探摄像头 0x3C**：OV5640 要 XCLK 起来才应答 SCCB，
+ * 开机时摄像头时钟还没起，探它只会得到一个误导性的“没找到”。
+ */
+static void hal_i2c_bus_probe(void)
+{
+    uint8_t dummy = 0;
+    esp_err_t err = i2c_master_read_from_device(I2C_NUM_0, POWER_I2C_ADDR, &dummy, 1,
+                                                 pdMS_TO_TICKS(50));
+    if (err == ESP_OK) {
+        Serial.printf("[hal_shared] i2c 自检：0x%02X(电量计) 在线\n", POWER_I2C_ADDR);
+    } else {
+        Serial.printf("[hal_shared] i2c 自检：0x%02X 无应答(%s) —— 查 SDA/SCL/上拉/供电\n",
+                      POWER_I2C_ADDR, esp_err_to_name(err));
+    }
+}
+
 void hal_i2c_reinstall(void)
 {
     /* 浅休眠后驱动句柄已失效：先删再装，保证引脚与频率重新落到配置上 */
     i2c_driver_delete(I2C_NUM_0);
     hal_i2c_install();
+    hal_i2c_bus_probe();
 }
 
 /**
