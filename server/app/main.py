@@ -615,7 +615,9 @@ _SESSIONS: Dict[str, Dict[str, float]] = _sessions_load()
 
 
 def _session_ok(req: Request) -> bool:
-    token = req.cookies.get(SESSION_COOKIE, "")
+    # 会话令牌两种来源都认：cookie，或前端放在 X-Session 头里。
+    # 后者不依赖 cookie 策略与反向代理，浏览器重开也能保持登录。
+    token = req.cookies.get(SESSION_COOKIE, "") or req.headers.get("X-Session", "")
     sess = _SESSIONS.get(token)
     if not sess:
         print("[auth] 401:", "no-cookie" if not token else "unknown-token")
@@ -664,7 +666,7 @@ async def admin_login(req: Request):
     now = time.time()
     _SESSIONS[token] = {"created": now, "last": now}
     _sessions_save()
-    resp = JSONResponse({"ok": True, "msg": "登录成功"})
+    resp = JSONResponse({"ok": True, "msg": "登录成功", "token": token})
     resp.set_cookie(
         SESSION_COOKIE, token, httponly=True, samesite="strict", max_age=SESSION_ABS_TTL, path="/"
     )
@@ -674,7 +676,7 @@ async def admin_login(req: Request):
 @app.post("/admin/api/logout")
 async def admin_logout(req: Request):
     """退出登录（清除 Session Cookie）。"""
-    token = req.cookies.get(SESSION_COOKIE, "")
+    token = req.cookies.get(SESSION_COOKIE, "") or req.headers.get("X-Session", "")
     _SESSIONS.pop(token, None)
     _sessions_save()
     resp = JSONResponse({"ok": True, "msg": "已退出"})

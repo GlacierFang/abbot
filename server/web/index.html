@@ -284,9 +284,20 @@ function btnErr(btn, text){ btn.textContent = text; btn.classList.remove('ok'); 
 /* 按钮回到常态。 */
 function btnIdle(btn){ btn.textContent = btn.dataset.label || btn.textContent; btn.classList.remove('ok','err'); }
 function hide(el){ el.className = 'msg'; }
+/* 会话失效：清掉本地令牌并回到登录页。 */
+function sessionLost(){
+  localStorage.removeItem('sg_token');
+  const l = $('login'), a = $('app');
+  if (l) l.classList.remove('hide');
+  if (a) a.classList.add('hide');
+}
+
 async function api(path, opts){
   opts = opts || {};
   const init = {method: opts.method || 'GET', headers: {'X-Requested-With':'XMLHttpRequest'}, credentials:'same-origin'};
+  // 会话令牌同时用请求头带一次：cookie 可能被浏览器或反向代理丢掉，头方式不依赖 cookie 策略。
+  const _tok = localStorage.getItem('sg_token');
+  if (_tok) init.headers['X-Session'] = _tok;
   if (opts.body !== undefined){ init.method = opts.method || 'POST'; init.headers['Content-Type']='application/json'; init.body = JSON.stringify(opts.body); }
   // 相对路径：管理台入口可能是 /（本地直连）也可能是 /abbot/（经 nginx 挂载），
   // 相对路径在两种入口下都落在同一个后端路由上，写死 /admin/api 会打到别的服务。
@@ -309,12 +320,13 @@ async function doLogin(){
   const box = $('loginMsg');
   const r = await api('/admin/api/login', {method:'POST', body:{password:$('pwd').value}});
   if (r.j.ok){
+    if (r.j.token) localStorage.setItem('sg_token', r.j.token);
     $('login').classList.add('hide'); $('app').classList.remove('hide');
     loadStatus(); loadConfig(); loadSchedule();
   }
   else show(box, r.j.msg || '登录失败', 'err');
 }
-async function doLogout(){ await api('/admin/api/logout', {method:'POST'}); location.reload(); }
+async function doLogout(){ await api('/admin/api/logout', {method:'POST'}); localStorage.removeItem('sg_token'); location.reload(); }
 
 // ---- 标签页 ----
 $('tabs').addEventListener('click', e => {
@@ -618,6 +630,21 @@ async function saveOtaPolicy(){
   }).catch(()=>{});
 }
 
+</script>
+<script>
+/* 打开页面时若本地有令牌，直接尝试恢复会话，不必每次重新登录。
+ * 令牌存在 localStorage：不依赖 cookie 生命周期，也不受反向代理影响。 */
+(function(){
+  var t = localStorage.getItem('sg_token');
+  if (!t) return;
+  api('/admin/api/status').then(function(r){
+    if (r && r.j && r.j.ok) {
+      $('login').classList.add('hide');
+      $('app').classList.remove('hide');
+      loadStatus(); loadConfig(); loadSchedule();
+    }
+  }).catch(function(){});
+})();
 </script>
 
 
