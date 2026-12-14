@@ -700,14 +700,24 @@ jobs:
         if: success()
         env:
           SHA: ${{ github.sha }}
-          TAG: ${{ inputs.release_tag || format('fw-{0}', github.sha) }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         working-directory: firmware
         run: |
           set -e
+          # Release 名字用固件真实版本号（net_api.h 的 NET_FW_VERSION），不用 commit sha——
+          # 之前用 fw-<sha> 导致 Releases 页面 125 个条目全是乱码，分不清哪版是哪版。
+          VER=$(grep -E '^#define NET_FW_VERSION' include/net_api.h | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then TAG="fw-$VER"; fi
           FILES=$(ls dist/*.bin dist/flash_args.txt 2>/dev/null || true)
-          gh release create "$TAG" $FILES \
-            --title "$TAG" --notes "abbot ESP32-S3 固件（提交 $SHA）"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber
+            gh release edit "$TAG" --title "abbot 固件 $VER" \
+              --notes "abbot ESP32-S3 固件 $VER（提交 $SHA）"
+          else
+            gh release create "$TAG" $FILES \
+              --title "abbot 固件 $VER" --notes "abbot ESP32-S3 固件 $VER（提交 $SHA）"
+          fi
 
       # 记录这轮所有步骤的结论 —— 写进 ci-logs 后，本机不拉 Actions 日志也能知道
       # 到底是哪一步挂的（上一轮栽在"看不见失败原因"上）。
