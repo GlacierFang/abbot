@@ -145,6 +145,18 @@ bool ota_sha_equal(const char *a, const char *b);
 int ota_version_compare(const char *cur, const char *latest);
 
 /**
+ * 从 HTTP 响应头里取一个字段值（**字段名大小写不敏感**，RFC 9110 §5.1）。
+ *
+ * 只在行首匹配，值两端的空白先剥掉，值本身截止到 \r 或 \n。
+ * 找不到 / 值为空返回 false。`out` 总是以 \0 结尾（成功时）。
+ *
+ * 为什么要单独拎到这一层：uvicorn 发的是小写字段名（`content-length`），
+ * 而 ESP 侧的分块下载必须靠它校验长度 —— 旧版写死 `"Content-Length"`，
+ * 结果一次都取不到，升级永远停在「网络连接失败」。
+ */
+bool ota_header_value(const char *head, const char *name, char *out, size_t cap);
+
+/**
  * 是否需要升级：latest 严格新于 cur 才返回 true。
  * 版本号相同或 cur 更新 → false。
  */

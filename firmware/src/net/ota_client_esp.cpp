@@ -307,33 +307,6 @@ static bool ota_parse_url(const char *url, char *host, size_t host_cap,
     return true;
 }
 
-/** 从响应头里取某个字段的值（必须落在行首，避免前缀误匹配）。 */
-static bool ota_header_value(const char *head, const char *name, char *out, size_t cap)
-{
-    if (head == NULL || name == NULL || out == NULL || cap == 0) {
-        return false;
-    }
-    size_t name_len = strlen(name);
-    const char *p = head;
-    while ((p = strstr(p, name)) != NULL) {
-        if (p == head || p[-1] == '\n') {
-            const char *v = p + name_len;
-            while (*v == ' ' || *v == ':' || *v == '\t') {
-                v++;
-            }
-            size_t i = 0;
-            while (v[i] != '\0' && v[i] != '\r' && v[i] != '\n' && i + 1 < cap) {
-                out[i] = v[i];
-                i++;
-            }
-            out[i] = '\0';
-            return (i > 0);
-        }
-        p += name_len;
-    }
-    return false;
-}
-
 /**
  * 下载固件 -> 三重校验 -> 写备用分区 -> 激活（切启动分区）。
  *

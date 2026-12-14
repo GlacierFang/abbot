@@ -236,6 +236,68 @@ bool ota_should_update(const char *cur, const char *latest)
 
 /* ===================== 升级前置条件 ===================== */
 
+/* ===================== 响应头取值 ===================== */
+
+/** ASCII 转小写（只处理 A-Z，其余原样）。 */
+static char ota_lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+}
+
+bool ota_header_value(const char *head, const char *name, char *out, size_t cap)
+{
+    /*
+     * HTTP/1.1 的字段名**大小写不敏感**（RFC 9110 §5.1），但各家实现发出来的
+     * 大小写并不一致：uvicorn 全小写（`content-length`），有些反代写成首字母大写。
+     * 旧版这里是 strstr 精确匹配 "Content-Length"，遇到 uvicorn 的小写头就取不到，
+     * 下载阶段直接判成网络错误 —— OTA 一次都不会成功。必须按不敏感比较。
+     */
+    if (head == NULL || name == NULL || out == NULL || cap == 0) {
+        return false;
+    }
+    size_t name_len = strlen(name);
+    if (name_len == 0) {
+        return false;
+    }
+    const char *line = head;
+    while (*line != '\0') {
+        /* 只在行首匹配，避免 "X-Content-Length" 之类的前缀误命中 */
+        size_t i = 0;
+        while (i < name_len && ota_lower(line[i]) == ota_lower(name[i])) {
+            i++;
+        }
+        if (i == name_len) {
+            const char *v = line + name_len;
+            /* 名字后面必须紧跟冒号（允许中间有空白） */
+            while (*v == ' ' || *v == '\t') {
+                v++;
+            }
+            if (*v == ':') {
+                v++;
+                while (*v == ' ' || *v == '\t') {
+                    v++;
+                }
+                size_t k = 0;
+                while (v[k] != '\0' && v[k] != '\r' && v[k] != '\n' && k + 1 < cap) {
+                    out[k] = v[k];
+                    k++;
+                }
+                while (k > 0 && (out[k - 1] == ' ' || out[k - 1] == '\t')) {
+                    k--;   /* 去掉值末尾的 OWS，"4096  " 也要能直接 atol */
+                }
+                out[k] = '\0';
+                return (k > 0);
+            }
+        }
+        const char *nl = strchr(line, '\n');
+        if (nl == NULL) {
+            break;
+        }
+        line = nl + 1;
+    }
+    return false;
+}
+
 bool ota_precondition_ok(int avg_mv, int rssi_dbm)
 {
     if (avg_mv < OTA_MIN_BATTERY_MV) {

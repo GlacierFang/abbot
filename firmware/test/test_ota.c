@@ -320,6 +320,32 @@ static void test_real_firmware_digest(void)
     printf("       （自造数据的摘要 %s，与 CI 产物的 124c33a8… 不同属正常）\n", hex);
 }
 
+static void test_header_value(void)
+{
+    printf("[7] HTTP 响应头取值（大小写不敏感）\n");
+    char v[32];
+    /* uvicorn 真实发的是全小写 —— 这是原先 OTA 永远失败的那个坑 */
+    const char *lc = "HTTP/1.1 200 OK\r\ndate: Mon, 14 Dec 2026 07:20:15 GMT\r\n"
+                     "server: uvicorn\r\ncontent-length: 3001\r\n"
+                     "x-file-sha256: 0754dc02\r\nconnection: close\r\n\r\n";
+    CHECK(ota_header_value(lc, "Content-Length", v, sizeof v), "小写头也能取到 Content-Length");
+    CHECK(strcmp(v, "3001") == 0, "长度值 = 3001（实取 %s）", v);
+    CHECK(ota_header_value(lc, "X-File-Sha256", v, sizeof v), "小写头也能取到 X-File-Sha256");
+    CHECK(strcmp(v, "0754dc02") == 0, "sha 值正确（实取 %s）", v);
+
+    const char *uc = "HTTP/1.1 200 OK\r\nContent-Length:   4096  \r\n\r\n";
+    CHECK(ota_header_value(uc, "content-length", v, sizeof v), "首字母大写也能取到");
+    CHECK(strcmp(v, "4096") == 0, "值两端的空白被剥掉（实取 %s）", v);
+
+    const char *trap = "HTTP/1.1 200 OK\r\nX-Content-Length: 9\r\nContent-Length: 77\r\n\r\n";
+    CHECK(ota_header_value(trap, "Content-Length", v, sizeof v), "前缀相近的头不干扰");
+    CHECK(strcmp(v, "77") == 0, "取到的是 Content-Length 而不是 X-Content-Length（实取 %s）", v);
+
+    const char *none = "HTTP/1.1 200 OK\r\ndate: x\r\n\r\n";
+    CHECK(!ota_header_value(none, "Content-Length", v, sizeof v), "缺这个头时返回 false");
+    CHECK(!ota_header_value(none, NULL, v, sizeof v), "name 为空不崩");
+}
+
 int main(void)
 {
     printf("=== abbot OTA 客户端测试（ota_client）===\n");
@@ -329,6 +355,7 @@ int main(void)
     test_version();
     test_precondition();
     test_real_firmware_digest();
+    test_header_value();
     printf("\n=== %d checks, %d failures ===\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
