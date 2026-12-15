@@ -54,6 +54,8 @@ extern "C" {
 #define UI_DATA_PATH_WEATHER   "/cache/weather.json"
 /* 卡片掌握度（F8-2）：本地记录，原子写 + .bak */
 #define UI_DATA_PATH_PROGRESS "/records/progress.json"
+/* 每个学科包看到第几张卡（记住位置，下次进页面接着看） */
+#define UI_DATA_PATH_CARD_POS "/records/card_pos.json"
 #define UI_DATA_DIR_BOOKS      "/books"
 #define UI_DATA_DIR_SUBJECTS   "/subjects"   /* 学科包目录（每个子目录是一个包） */
 

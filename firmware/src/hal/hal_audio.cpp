@@ -57,7 +57,24 @@ static const char *TAG = "hal_audio";
 
 /* 软件音量档位 1~5 → 增益 20% ~ 100% */
 /* 上限收到 4/5：喇叭瞬间电流拉太猛会把供电顶下去（播报/响铃时屏幕闪）。 */
-static const int kVolumeGain[6] = {0, 1, 2, 3, 3, 4};
+/* 2026-12-16：最高档从 4/5 封到 3/5。
+ * 依据 1.0.26 真机日志：TTS 播到约 9.8s（997902 字节 wav）时 reset reason=9 (BROWNOUT)。
+ * 小 wav（98826 字节）能播完 —— 说明是持续大音量时喇叭/功放的瞬时电流把电池电压顶穿，
+ * 不是内存/看门狗。这里把峰值电流压下来（配合下面 audio_limit 的硬限幅）。 */
+static const int kVolumeGain[6] = {0, 1, 2, 3, 3, 3};
+
+/* 峰值限幅：超过约 60% 满幅的信号直接削顶，保住平均听感的同时压掉电流尖峰 */
+#define AUDIO_PEAK_LIMIT 19000
+static inline int16_t audio_limit(int32_t v)
+{
+    if (v > AUDIO_PEAK_LIMIT) {
+        return (int16_t)AUDIO_PEAK_LIMIT;
+    }
+    if (v < -AUDIO_PEAK_LIMIT) {
+        return (int16_t)(-AUDIO_PEAK_LIMIT);
+    }
+    return (int16_t)v;
+}
 /* 淡入淡出采样点数（16ms @16kHz）：削掉开头结尾的冲击声，也减小电流突变。 */
 #define AUDIO_FADE_SAMPLES 480u
 
@@ -438,7 +455,7 @@ hal_status_t hal_audio_play_wav_file(const char *path)
                 if (dn > AUDIO_FADE_SAMPLES) dn = AUDIO_FADE_SAMPLES;
                 uint32_t f = (up < dn) ? up : dn;
                 v = (v * (int32_t)f) / (int32_t)AUDIO_FADE_SAMPLES;
-                pcm[i] = (int16_t)v;
+                pcm[i] = audio_limit(v);
             }
         }
         sample_pos += (uint32_t)samples;
@@ -516,7 +533,7 @@ hal_status_t hal_audio_play_wav_mem(const uint8_t *wav, size_t len)
         for (uint32_t i = 0; i < n; i++) {
             uint32_t idx = pos + i;
             int16_t s = (int16_t)((uint16_t)pcm8[idx * 2] | ((uint16_t)pcm8[idx * 2 + 1] << 8));
-            int32_t v = ((int32_t)s * gain) / 5;
+            int32_t v = audio_limit(((int32_t)s * gain) / 5);
             uint32_t up = (idx < AUDIO_FADE_SAMPLES) ? idx : AUDIO_FADE_SAMPLES;
             uint32_t dn = (total_samples > idx) ? (total_samples - idx) : 0u;
             if (dn > AUDIO_FADE_SAMPLES) dn = AUDIO_FADE_SAMPLES;
@@ -579,7 +596,7 @@ hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples)
     }
     for (size_t i = 0; i < samples; i++) {
         int32_t v = s_muted ? 0 : (int32_t)pcm[i];
-        scaled[i] = (int16_t)((v * gain) / 5);
+        scaled[i] = audio_limit((v * gain) / 5);
     }
     audio_tx_write_mono(scaled, samples);
     return HAL_OK;

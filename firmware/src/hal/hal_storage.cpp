@@ -243,12 +243,9 @@ hal_status_t hal_storage_init_and_scaffold(void)
      *
      * 失败也不报错 —— 只是没拿到保险，不影响功能。
      */
-    if (s_sdmmc_guard == NULL) {
-        s_sdmmc_guard = heap_caps_malloc(8 * 1024, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        Serial.printf("[%s] sdmmc guard: %s (internal_largest after=%u)\n", TAG,
-                      s_sdmmc_guard != NULL ? "ok 8KB" : "SKIPPED",
-                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-    }
+    /* 2026-12-16：不再预留这 8KB 保险块 —— 内部 RAM 现在要留给摄像头的 32KB guard
+     * （进拍照页时 esp_camera_init 要 30720 字节连续块，见 hal_camera.cpp）。
+     * 这块保险本来只是「把堆顶部锁住减少碎片」的锦上添花，撤掉不影响功能。 */
 
     Serial.printf("[%s] scaffold done, /records usage=%llu\n", TAG,
                   (unsigned long long)dir_usage("/records", 0));

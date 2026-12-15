@@ -196,6 +196,9 @@ void setup()
      * 如果摄像头真坏了，用户会在进拍照页时看到错误提示，而不是开机就黑屏。
      */
     Serial.printf("[%s] camera deferred (init on entering camera page)\n", TAG);
+    /* 开机占住 32KB 连续内部 RAM：进拍照页时 esp_camera_init 要 30720 字节连续块，
+     * 等到那时候再要已经只剩 25.5KB 了（见 hal_camera.cpp 的说明）。 */
+    hal_camera_reserve_ram();
 
     /* 5. 音频 */
     Serial.printf("[%s] heap@camera_done: internal_free=%u internal_largest=%u psram_free=%u\n",

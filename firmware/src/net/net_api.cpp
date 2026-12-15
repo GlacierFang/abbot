@@ -108,8 +108,24 @@ static bool g_profile_loaded = false;
 static char g_city[32] = { 0 };
 static char g_city_code[16] = { 0 };
 
-/* 共享响应缓冲：只由 net 任务串行使用，不做重入保护 */
-static char g_resp[NET_RESP_BUF_SIZE];
+/* 共享响应缓冲：只由 net 任务串行使用，不做重入保护。
+ *
+ * 2026-12-16：从 12KB 静态 .bss 改成**第一次使用时在 PSRAM 分配**。
+ * 内部 RAM 要留给摄像头 DMA（见 hal_camera.cpp 的 guard 说明）——
+ * 静态数组在 .bss 里直接吃掉的是内部 RAM，搬去 PSRAM 后内部堆多出 12KB。
+ * 用宏包一层：原来的 g_resp[...] 写法一行都不用改。 */
+static char *s_resp_buf = NULL;
+static char *net_resp_buf(void)
+{
+    if (s_resp_buf == NULL) {
+        s_resp_buf = (char *)heap_caps_malloc(NET_RESP_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_resp_buf == NULL) {
+            s_resp_buf = (char *)malloc(NET_RESP_BUF_SIZE); /* PSRAM 不可用就退回内部堆 */
+        }
+    }
+    return s_resp_buf;
+}
+#define g_resp net_resp_buf()
 /* 服务端返回 4002「设备未登记」时置位（见 net_post_encrypted_json） */
 static bool s_unregistered_seen = false;
 

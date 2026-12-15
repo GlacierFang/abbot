@@ -112,6 +112,8 @@ uint8_t     hal_display_get_backlight(void);
 hal_status_t hal_display_fade_out_backlight(uint16_t steps);
 
 /* ---------- hal_camera：OV5640 拍题 ---------- */
+/* 开机时预留摄像头 DMA 要用的 32KB 内部连续 RAM（见 hal_camera.cpp 的说明） */
+void hal_camera_reserve_ram(void);
 hal_status_t hal_camera_init(void);
 hal_status_t hal_camera_start_preview(void);                        // FRAMESIZE_HVGA
 hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len);  // 切 UXGA 抓拍，含 1500ms AF 熔断

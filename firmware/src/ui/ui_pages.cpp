@@ -2595,14 +2595,85 @@ const char *ui_pages_selected_pack_id(void)
     return s_pack_ids[idx];
 }
 
+/* ---- 卡片位置持久化：/records/card_pos.json = {"pack":"m6_math_1","index":3} ----
+ * 之前每次进学科卡都从第 1 张开始（s_card_index=0），看过哪里全丢了。
+ * 这个小文件记住「哪个包看到第几张」，进页面时恢复；包不匹配就忽略。 */
+static void ui_card_pos_save(void)
+{
+    if (s_cards == NULL || s_cards->pack_id[0] == 0) {
+        return;
+    }
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "{\"pack\":\"%s\",\"index\":%d}\n",
+                     s_cards->pack_id, s_card_index);
+    if (n > 0) {
+        ui_data_write_text(UI_DATA_PATH_CARD_POS, buf, (uint32_t)n);
+    }
+}
+
+static int ui_card_pos_load(void)
+{
+    static char buf[176];
+    uint32_t len = 0;
+    if (s_cards == NULL || s_cards->pack_id[0] == 0) {
+        return 0;
+    }
+    if (ui_data_read_text(UI_DATA_PATH_CARD_POS, buf, (uint32_t)sizeof(buf), &len) <= 0 || len == 0) {
+        return 0;
+    }
+    if (len >= sizeof(buf)) {
+        len = (uint32_t)sizeof(buf) - 1;
+    }
+    buf[len] = 0;
+    const char *p = strstr(buf, "\"pack\"");
+    if (p == NULL) {
+        return 0;
+    }
+    p = strchr(p, ':');
+    if (p == NULL) {
+        return 0;
+    }
+    p = strchr(p, '\"');
+    if (p == NULL) {
+        return 0;
+    }
+    p++;
+    const char *e = strchr(p, '\"');
+    if (e == NULL) {
+        return 0;
+    }
+    size_t plen = (size_t)(e - p);
+    if (plen != strlen(s_cards->pack_id) || strncmp(p, s_cards->pack_id, plen) != 0) {
+        return 0;
+    }
+    const char *ip = strstr(buf, "\"index\"");
+    if (ip == NULL) {
+        return 0;
+    }
+    ip = strchr(ip, ':');
+    if (ip == NULL) {
+        return 0;
+    }
+    ip++;
+    while (*ip == ' ' || *ip == '\t') {
+        ip++;
+    }
+    int idx = atoi(ip);
+    if (idx < 0 || idx >= s_cards->count) {
+        return 0;
+    }
+    return idx;
+}
+
 void ui_pages_set_cards(const card_pack_t *pack)
 {
     s_cards = pack;
     s_card_index = 0;
     s_card_show_answer = false;
     ui_pages_card_set_status("");
+    s_card_index = ui_card_pos_load();   /* 恢复上次看到的位置 */
     if (s_cards != NULL && s_cards->count > 0) {
-        ui_pages_show_card(0, false);
+        ui_pages_show_card(s_card_index, false);
     }
     ui_pages_refresh_card_study();
 }
@@ -2687,6 +2758,7 @@ void ui_pages_show_card(int index, bool show_answer)
     }
     s_card_index = index;
     s_card_show_answer = show_answer;
+    ui_card_pos_save();   /* 记住看到第几张 */
     const card_item_t *item = &s_cards->items[index];
     if (s_card_label != NULL) {
         lv_label_set_text(s_card_label, show_answer ? item->answer : item->question);

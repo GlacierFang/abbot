@@ -58,6 +58,33 @@ static const char *TAG = "hal_camera";
 #define AF_POLL_TIMEOUT_MS AF_TIMEOUT_MS
 
 static bool s_initialized = false;
+
+/* ------------------------------------------------------------------
+ * 摄像头内部 RAM 预留（guard）
+ *
+ * 背景（1.0.26 实测）：进拍照页时内部 RAM 只剩 free≈34KB、最大连续块 25.5KB，
+ * 而 esp_camera_init 的 DMA 缓冲固定要 30720 字节连续块 → 初始化直接失败。
+ *
+ * 做法：开机时（heap 还很干净、最大块 114KB）先占一块 32KB 连续内部 RAM 不放；
+ * 进拍照页调 esp_camera_init 之前把它还回去，那一刻就有一个 32KB 的连续块可用。
+ * 这是 hal_storage 里 sdmmc guard 的同一套思路，只是规格换成了摄像头要的大小。
+ * ------------------------------------------------------------------ */
+#define CAM_RAM_GUARD_BYTES (32 * 1024)
+static void *s_cam_ram_guard = NULL;
+
+void hal_camera_reserve_ram(void)
+{
+    if (s_cam_ram_guard != NULL) {
+        return;
+    }
+    s_cam_ram_guard = heap_caps_malloc(CAM_RAM_GUARD_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    Serial.printf("[%s] camera ram guard: %s (%uKB) internal_free=%u largest=%u\n", TAG,
+                  s_cam_ram_guard != NULL ? "ok" : "SKIPPED",
+                  (unsigned)(CAM_RAM_GUARD_BYTES / 1024),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+}
+
 static uint8_t s_sensor_addr = 0;
 
 /* AF 状态机（L-3）：阻塞抓拍路径与非阻塞查询路径共用同一份状态。 */
@@ -405,10 +432,22 @@ hal_status_t hal_camera_init(void)
     config.fb_location = CAMERA_FB_IN_PSRAM;
     config.grab_mode = CAMERA_GRAB_LATEST;
 
+    /* 把开机预留的 32KB 连续块还回去，紧接着 esp_camera_init 会拿它做 DMA 缓冲 */
+    if (s_cam_ram_guard != NULL) {
+        heap_caps_free(s_cam_ram_guard);
+        s_cam_ram_guard = NULL;
+        Serial.printf("[%s] cam guard released -> internal_free=%u largest=%u\n", TAG,
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    }
+
     esp_err_t err = esp_camera_init(&config);
     /* 失败时一定打出错误码：SCCB 没接（GPIO4/5）时是 ESP_FAIL / ESP_ERR_NOT_FOUND，
      * 内存不足时是 ESP_ERR_NO_MEM，两者排查方向完全不同。 */
     if (err != ESP_OK) {
+        /* 初始化半途失败时 XCLK 可能已经起振、传感器在出流 → 退出后「摄像头还在工作」。
+         * 这里把摄像头的 XCLK 停掉（占空比清零），传感器没时钟就进待机。 */
+        ledc_stop(LEDC_LOW_SPEED_MODE, CAM_LEDC_CHANNEL, 0);
         Serial.printf("[%s] esp_camera_init failed: %s (0x%x)  <- 检查 SCCB(GPIO4/5) 与内存\n",
                       TAG, esp_err_to_name(err), (unsigned)err);
         Serial.printf("[%s] esp_camera_init failed: %s\n", TAG, esp_err_to_name(err));
