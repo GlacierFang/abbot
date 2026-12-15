@@ -48,6 +48,19 @@ static bool s_initialized = false;
 static bool s_dimmed = false;
 static uint8_t s_pre_dim_level = 3;
 static uint8_t s_pre_sleep_level = 3;
+/* 关机流程锁：确认关机后置位，直到深睡（深睡后 RAM 清零走开机路径）。
+ * 置位期间背光只许灭不许亮，也不许进浅休眠（见 hal_power_set_shutdown_lock）。 */
+static volatile bool s_shutdown_locked = false;
+
+void hal_power_set_shutdown_lock(bool locked)
+{
+    s_shutdown_locked = locked;
+}
+
+bool hal_power_is_shutdown_locked(void)
+{
+    return s_shutdown_locked;
+}
 
 /* ---------- 电量读取 ---------- */
 
@@ -157,6 +170,7 @@ hal_status_t hal_power_init(void)
 {
     s_last_activity_ms = millis();
     s_dimmed = false;
+    s_shutdown_locked = false;
     s_initialized = true;
 
     float v = 0.0f;
@@ -219,6 +233,12 @@ hal_status_t hal_recover_after_sleep(void)
 
 void hal_power_note_activity(void)
 {
+    /* 关机流程中（背光已开始淡出）—— 任何“活动”都不许再把背光点亮。
+     * 音频任务收尾、存储队列回包、摇杆残余事件都会调到这里，
+     * 之前就是这样在淡出后把背光重新点亮的（黑一下马上亮白）。 */
+    if (s_shutdown_locked) {
+        return;
+    }
     s_last_activity_ms = millis();
     if (s_dimmed) {
         s_dimmed = false;
@@ -230,6 +250,10 @@ void hal_power_note_activity(void)
 void hal_power_tick_idle(void)
 {
     if (!s_initialized) {
+        return;
+    }
+    /* 关机流程中：不许降暗、不许进浅休眠（浅休眠唤醒会恢复背光 = 白屏）。 */
+    if (s_shutdown_locked) {
         return;
     }
     uint32_t idle = millis() - s_last_activity_ms;

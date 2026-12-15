@@ -303,6 +303,11 @@ void abbot_tasks_start(void);
 void hal_power_note_activity(void);
 /* 由 Core 1 的监控任务周期调用（建议 1Hz），推进 60s/180s 两级降功耗 */
 void hal_power_tick_idle(void);
+/* 关机流程已启动（背光已开始淡出）→ 禁止任何路径再把背光点亮、禁止进浅休眠。
+ * 关机时屏幕必须保持全黑直到深睡，否则「黑一下马上亮白」。
+ * 由 ui_shutdown.cpp 在确认关机时置位；开机时 hal_power_init 会清掉。 */
+void hal_power_set_shutdown_lock(bool locked);
+bool hal_power_is_shutdown_locked(void);
 
 #ifdef __cplusplus
 }

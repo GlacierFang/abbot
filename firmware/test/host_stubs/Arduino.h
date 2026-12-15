@@ -62,6 +62,8 @@ public:
     size_t printf(const char *format, ...) __attribute__((format(printf, 2, 3)));
     size_t print(const char *s);
     size_t print(unsigned long n);
+    size_t println(const char *s);
+    size_t println(const char *s, int n);
 };
 extern StubSerial Serial;
 

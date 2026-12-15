@@ -143,6 +143,9 @@ hal_status_t hal_power_read_battery(float *out_volts, uint8_t *out_soc)
 }
 hal_status_t hal_power_enter_light_sleep(void) { return HAL_OK; }
 hal_status_t hal_power_enter_deep_sleep(void) { return HAL_OK; }
+static bool s_host_shutdown_locked = false;
+void hal_power_set_shutdown_lock(bool locked) { s_host_shutdown_locked = locked; }
+bool hal_power_is_shutdown_locked(void) { return s_host_shutdown_locked; }
 static int s_host_sleep_minutes = 10;
 void hal_power_set_sleep_minutes(int minutes) { s_host_sleep_minutes = minutes; }
 int hal_power_get_sleep_minutes(void) { return s_host_sleep_minutes; }

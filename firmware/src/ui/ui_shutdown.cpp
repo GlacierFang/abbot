@@ -77,6 +77,9 @@ void ui_shutdown_confirm(void)
     if (!ui_shutdown_state_confirm()) {
         return;
     }
+    /* 从这一刻起屏幕只许变黑：禁掉空闲/活动的背光恢复，禁掉浅休眠
+     * （浅休眠唤醒会恢复背光 -> 「黑一下马上亮白」的真机现象）。 */
+    hal_power_set_shutdown_lock(true);
     s_stage = SHUTDOWN_STAGE_TEARDOWN;
     s_stage_ms = millis();
 
