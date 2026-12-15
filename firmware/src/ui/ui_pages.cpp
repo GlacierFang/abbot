@@ -65,6 +65,7 @@ static lv_style_t s_style_title;
 static lv_font_t s_font_title;
 static lv_font_t s_font_ui12;
 static lv_font_t s_font_read12;
+static lv_font_t s_font_read16;
 static lv_font_t s_font_h1;
 static lv_font_t s_font_body;
 static lv_font_t s_font_hint;
@@ -644,15 +645,20 @@ static void ui_styles_init(void)
 
     s_font_ui12 = ui_font_cn_12;
     s_font_ui12.fallback = &ui_font_city_12;
-    s_font_body = ui_font_cn_12;
-    s_font_body.fallback = &ui_font_city_12;
 
     s_font_read12 = ui_font_read_12;
     s_font_read12.fallback = &s_font_ui12;
-    s_font_hint = ui_font_cn_12;
-    s_font_hint.fallback = &ui_font_city_12;
-    s_font_status = ui_font_cn_12;
-    s_font_status.fallback = &ui_font_city_12;
+
+    /* 正文/提示整体提到 16px（看字更省眼）；生僻字回落到 12px 全字库。 */
+    s_font_body = ui_font_cn_16;
+    s_font_body.fallback = &s_font_read12;
+    s_font_hint = ui_font_cn_16;
+    s_font_hint.fallback = &s_font_read12;
+    s_font_status = ui_font_cn_16;
+    s_font_status.fallback = &s_font_read12;
+
+    s_font_read16 = ui_font_cn_16;
+    s_font_read16.fallback = &s_font_read12;
 
     lv_style_init(&s_style_title);
     lv_style_set_text_color(&s_style_title, UI_C_TEXT);
@@ -807,7 +813,7 @@ static lv_obj_t *ui_make_card(lv_obj_t *parent)
 
 const lv_font_t *ui_pages_read_font(void)
 {
-    return &s_font_read12;
+    return &s_font_read16;
 }
 
 lv_obj_t *ui_pages_make_label(lv_obj_t *parent, const char *text, bool title)
@@ -1105,7 +1111,7 @@ static void ui_build_home(lv_obj_t *content)
         lv_obj_set_style_text_font(cell, ui_pages_read_font(), 0);
         lv_obj_set_style_text_color(cell, UI_C_TEXT, 0);
         lv_obj_set_style_text_align(cell, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(cell, 8 + (c % 5) * 60, 56 + (c / 5) * 18);
+        lv_obj_set_pos(cell, 8 + (c % 5) * 60, 54 + (c / 5) * 22);
         lv_obj_add_flag(cell, LV_OBJ_FLAG_HIDDEN);
         s_home_sched_cells[c] = cell;
     }
@@ -2526,6 +2532,7 @@ void ui_pages_mark_card_learned(const char *card_id)
         return;
     }
     ui_data_write_text(UI_DATA_PATH_PROGRESS, buf, len);
+    ui_pages_refresh_subject_list();
 }
 
 void ui_pages_refresh_subject_list(void)
@@ -2683,6 +2690,10 @@ void ui_pages_show_card(int index, bool show_answer)
     const card_item_t *item = &s_cards->items[index];
     if (s_card_label != NULL) {
         lv_label_set_text(s_card_label, show_answer ? item->answer : item->question);
+    }
+    /* 翻看答案即记为已学（至少"看过"要算数；语音追问答对同样算）。 */
+    if (show_answer) {
+        ui_pages_mark_card_learned(item->id);
     }
     if (s_card_pos_label != NULL) {
         char buf[48];
