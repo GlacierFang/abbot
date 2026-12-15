@@ -377,10 +377,13 @@ bool hal_i2c_read_reg8_raw(uint8_t dev, uint8_t reg, uint8_t *out, size_t len)
  * HAL 侧置位，UI 核取走并 lv_obj_invalidate(lv_scr_act())。
  * HAL 不直接依赖 LVGL，用这个单向标志解耦。 ---------- */
 static volatile bool s_display_redraw_req = false;
+static volatile bool s_display_redraw_done = false;
+static volatile bool s_display_redraw_pending = false;
 
 void hal_display_request_redraw(void)
 {
     s_display_redraw_req = true;
+    s_display_redraw_done = false;
 }
 
 bool hal_display_take_redraw_request(void)
@@ -389,5 +392,33 @@ bool hal_display_take_redraw_request(void)
         return false;
     }
     s_display_redraw_req = false;
+    s_display_redraw_pending = true;
     return true;
+}
+
+/* UI 核把整屏重绘刷完后调用（在 lv_timer_handler 返回后）。 */
+void hal_display_note_redraw_done(void)
+{
+    s_display_redraw_done = true;
+}
+
+/* 带条件的版本：只有本次确实处理过重绘请求才置完成，避免普通帧误放行。 */
+void hal_display_note_redraw_if_requested(void)
+{
+    if (s_display_redraw_pending) {
+        s_display_redraw_pending = false;
+        s_display_redraw_done = true;
+    }
+}
+
+/* 等 UI 核把整屏重绘刷完（最多 200ms）。HAL 不依赖 LVGL，靠单向标志等。 */
+void hal_display_wait_redraw_done(void)
+{
+    const uint32_t t0 = millis();
+    while (!s_display_redraw_done && (uint32_t)(millis() - t0) < 200u) {
+        /* 让出 CPU 给 UI 核把这一帧真的推出去 */
+        delay(1);
+    }
+    s_display_redraw_done = false;
+    s_display_redraw_pending = false;
 }

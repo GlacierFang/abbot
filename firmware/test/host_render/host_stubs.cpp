@@ -143,13 +143,15 @@ hal_status_t hal_power_read_battery(float *out_volts, uint8_t *out_soc)
 }
 hal_status_t hal_power_enter_light_sleep(void) { return HAL_OK; }
 hal_status_t hal_power_enter_deep_sleep(void) { return HAL_OK; }
-static bool s_host_shutdown_locked = false;
-void hal_power_set_shutdown_lock(bool locked) { s_host_shutdown_locked = locked; }
-bool hal_power_is_shutdown_locked(void) { return s_host_shutdown_locked; }
 static int s_host_sleep_minutes = 10;
 void hal_power_set_sleep_minutes(int minutes) { s_host_sleep_minutes = minutes; }
 int hal_power_get_sleep_minutes(void) { return s_host_sleep_minutes; }
 hal_status_t hal_recover_after_sleep(void) { return HAL_OK; }
+/* 关机复用休眠路径后 ui_shutdown 会请求整屏重绘；host 只画界面，给个空实现。 */
+void hal_display_request_redraw(void) {}
+void hal_display_note_redraw_done(void) {}
+void hal_display_note_redraw_if_requested(void) {}
+void hal_display_wait_redraw_done(void) {}
 hal_status_t hal_display_fade_out_backlight(uint16_t steps) { (void)steps; return HAL_OK; }
 
 hal_status_t hal_storage_init_and_scaffold(void) { return HAL_OK; }

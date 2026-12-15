@@ -127,6 +127,8 @@ static void task_ui_fsm(void *arg)
 
         lv_tick_inc(5);
         lv_timer_handler();
+        /* 若刚才有重绘请求，lv_timer_handler 已把整屏刷完 -> 通知等待方。 */
+        hal_display_note_redraw_if_requested();
         /* 休眠唤醒：面板被重新初始化、GRAM 变白，而 LVGL 认为画面没变。
          * 这里补一次整屏 invalidate，让下一帧把界面重新画满。 */
         if (hal_display_take_redraw_request()) {
@@ -199,24 +201,29 @@ static void task_camera(void *arg)
                 }
             } else {
                 /*
-                 * 退出拍照页 → 切回 JPEG 格式，但**先不 deinit**。
+                 * 退出拍照页 → **立刻**关掉摄像头（停 XCLK，传感器退待机）。
                  *
-                 * 这里改成“延时关闭”（见下方那一段）：用户进错页面又退出来、
-                 * 或相册来回切的时候，立刻 deinit 会导致下次进来再等 2~3 秒
-                 * 重新 init，体验很差。静置一段时间后才真正关。
+                 * 之前是“延时 8 秒才 deinit”：用户退出来后传感器还在出流，
+                 * 摸上去一直发热，8 秒窗口里也从来没见日志出现 deinit。
+                 * 发热的根子是“退出后传感器一直上电”，所以这里不再延时。
+                 * 代价：下次进拍照页要重新 init（约 2~3 秒），页面会显示初始化中。
                  */
                 hal_camera_preview_stop();
-                idle_since_ms = millis();
+                if (camera_powered) {
+                    hal_camera_deinit();
+                    camera_powered = false;
+                }
+                idle_since_ms = 0;
             }
         }
 
-        /* 离开拍照页静置足够久 → 真正关掉摄像头（传感器退待机）。 */
-        if (!s_preview_on && idle_since_ms != 0 && camera_powered) {
-            if ((uint32_t)(millis() - idle_since_ms) >= UI_CAMERA_IDLE_POWEROFF_MS) {
-                hal_camera_deinit();
-                camera_powered = false;
-                idle_since_ms = 0;
-            }
+        /* 离开拍照页后相机已在退出瞬间 deinit；这里只兜底：
+         * 若还有别的路径没走到（camera_powered 仍为真且不在预览），
+         * 下一圈循环立刻关掉，不再等静置时间。 */
+        if (!s_preview_on && camera_powered) {
+            hal_camera_deinit();
+            camera_powered = false;
+            idle_since_ms = 0;
         }
         if (s_preview_on) {
             uint32_t now = millis();

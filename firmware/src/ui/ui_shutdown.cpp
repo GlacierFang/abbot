@@ -77,9 +77,6 @@ void ui_shutdown_confirm(void)
     if (!ui_shutdown_state_confirm()) {
         return;
     }
-    /* 从这一刻起屏幕只许变黑：禁掉空闲/活动的背光恢复，禁掉浅休眠
-     * （浅休眠唤醒会恢复背光 -> 「黑一下马上亮白」的真机现象）。 */
-    hal_power_set_shutdown_lock(true);
     s_stage = SHUTDOWN_STAGE_TEARDOWN;
     s_stage_ms = millis();
 
@@ -116,10 +113,19 @@ void ui_shutdown_tick(uint32_t now_ms)
         }
         break;
     case SHUTDOWN_STAGE_WAIT:
-        /* 屏幕已经全黑，停一下再深睡。 */
+        /* 屏幕已经全黑。关机就是休眠 —— 直接走和「空闲休眠」同一条路径，
+         * 不再另建一套深睡逻辑（照抄现成休眠：关背光 -> 浅睡 -> 唤醒恢复）。 */
         if ((uint32_t)(now_ms - s_stage_ms) >= SHUTDOWN_SLEEP_DELAY_MS) {
-            /* 深睡（唤醒源 = 摇杆中心键 GPIO0）；不返回。 */
-            hal_power_enter_deep_sleep();
+            /* 先复位自己：休眠期间界面仍是「关机」状态，醒来必须能正常操作。
+             * 注意顺序 —— 一定要在进休眠之前把状态机和产品态复位，
+             * 否则 60 秒定时唤醒后会直接又回到 WAIT 阶段再次睡过去。 */
+            s_stage = SHUTDOWN_STAGE_IDLE;
+            s_stage_ms = 0;
+            ui_shutdown_state_reset();
+            ui_pages_settings_shutdown_status("已唤醒，可以继续使用");
+            /* 休眠自己会做：关背光 -> 浅睡 -> 唤醒后重建外设 + 整屏重绘 + 点背光。
+             * 这里不需要再补 request_redraw（hal_recover_after_sleep 已做）。 */
+            hal_power_enter_light_sleep();
         }
         break;
     default:

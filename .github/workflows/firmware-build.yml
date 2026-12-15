@@ -400,11 +400,6 @@ jobs:
               test/test_ui_shutdown_state.c src/ui/ui_shutdown_state.c \
               -o /tmp/test_ui_shutdown_state
           /tmp/test_ui_shutdown_state
-          # 关机锁（确认关机后背光只许灭不许亮 / 不许进浅休眠）—— hal_power.cpp 的真实实现 + 桩
-          g++ -std=gnu++17 -Wall -Wextra -Werror -I test/host_stubs -I include -I src \
-              test/test_shutdown_lock.c src/hal/hal_power.cpp \
-              -o /tmp/test_shutdown_lock
-          /tmp/test_shutdown_lock
           # 存储卡破坏性操作状态机（IDLE -> RUNNING -> DONE/FAILED）—— 纯 C，主机侧可测
           gcc -Wall -Wextra -Werror -I include -I src \
               test/test_ui_storage_state.c src/ui/ui_storage_state.c \

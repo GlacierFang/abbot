@@ -48,20 +48,6 @@ static bool s_initialized = false;
 static bool s_dimmed = false;
 static uint8_t s_pre_dim_level = 3;
 static uint8_t s_pre_sleep_level = 3;
-/* 关机流程锁：确认关机后置位，直到深睡（深睡后 RAM 清零走开机路径）。
- * 置位期间背光只许灭不许亮，也不许进浅休眠（见 hal_power_set_shutdown_lock）。 */
-static volatile bool s_shutdown_locked = false;
-
-void hal_power_set_shutdown_lock(bool locked)
-{
-    s_shutdown_locked = locked;
-}
-
-bool hal_power_is_shutdown_locked(void)
-{
-    return s_shutdown_locked;
-}
-
 /* ---------- 电量读取 ---------- */
 
 hal_status_t hal_power_read_battery(float *out_volts, uint8_t *out_soc)
@@ -170,7 +156,6 @@ hal_status_t hal_power_init(void)
 {
     s_last_activity_ms = millis();
     s_dimmed = false;
-    s_shutdown_locked = false;
     s_initialized = true;
 
     float v = 0.0f;
@@ -217,11 +202,16 @@ hal_status_t hal_recover_after_sleep(void)
      *
      * 现在的策略：不动面板，只恢复背光 + 请求 UI 补画一帧。
      * 若将来确认浅休眠会复位面板，把下面这行改成调用 hal_display_init() 即可。 */
-    uint8_t restore = (s_pre_sleep_level > 0) ? s_pre_sleep_level : 3;
-    hal_display_set_backlight(restore);
+    /* 唤醒顺序（真机「先黑，后白」的修法）：先让 UI 把整屏重画出来，
+     * **等重绘真正落到面板之后**再把背光点回来。
+     * 之前是“先点背光、再请求重绘”，背光照亮时面板还没被画过 -> 先黑一下、
+     * 然后满屏白（GRAM 里是白/残留），看起来就是先黑后白。 */
     hal_joystick_flush_after_wake();   /* 唤醒用的按压不算点击 */
     hal_display_request_redraw();
-    Serial.printf("[hal_power] recover: backlight=%u, redraw requested (panel kept)\n",
+    hal_display_wait_redraw_done();    /* 等 UI 核把整屏刷完（带超时兜底） */
+    uint8_t restore = (s_pre_sleep_level > 0) ? s_pre_sleep_level : 3;
+    hal_display_set_backlight(restore);
+    Serial.printf("[hal_power] recover: redraw done, backlight=%u (panel kept)\n",
                   (unsigned)restore);
 
     hal_audio_init();
@@ -233,12 +223,6 @@ hal_status_t hal_recover_after_sleep(void)
 
 void hal_power_note_activity(void)
 {
-    /* 关机流程中（背光已开始淡出）—— 任何“活动”都不许再把背光点亮。
-     * 音频任务收尾、存储队列回包、摇杆残余事件都会调到这里，
-     * 之前就是这样在淡出后把背光重新点亮的（黑一下马上亮白）。 */
-    if (s_shutdown_locked) {
-        return;
-    }
     s_last_activity_ms = millis();
     if (s_dimmed) {
         s_dimmed = false;
@@ -250,10 +234,6 @@ void hal_power_note_activity(void)
 void hal_power_tick_idle(void)
 {
     if (!s_initialized) {
-        return;
-    }
-    /* 关机流程中：不许降暗、不许进浅休眠（浅休眠唤醒会恢复背光 = 白屏）。 */
-    if (s_shutdown_locked) {
         return;
     }
     uint32_t idle = millis() - s_last_activity_ms;
