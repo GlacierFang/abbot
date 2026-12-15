@@ -66,8 +66,9 @@ def main() -> int:
             args.version,
             src,
             changelog=args.changelog,
-            force_update=args.force_update,
         )
+        # 注：OtaManager.publish() 没有 force_update 参数（2026-12-16 修正：
+        # 之前这里多传了一个关键字，脚本一跑就 TypeError，导致 OTA 发布这一步静默失败）。
     except OtaError as exc:
         print(f"[publish] 发布失败：{exc}", file=sys.stderr)
         return 4
