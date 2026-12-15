@@ -116,6 +116,9 @@ static void ui_cursor_render(ui_page_t page);
 
 /* 解析结果页的动态内容 */
 static lv_obj_t *s_solve_question = NULL;
+static lv_obj_t *s_solve_title = NULL;   /* 题目/结果标题（解题步骤 / 识别结果） */
+static lv_obj_t *s_solve_menu = NULL;    /* 「口述你的思路」按钮（识物时隐藏） */
+static bool s_solve_identify = false;    /* true = 当前结果来自拍照识物 */
 static lv_obj_t *s_solve_voice = NULL;
 static int s_voice_state = UI_VOICE_STATE_NONE;
 static char s_solve_text[UI_SOLVE_TEXT_MAX];
@@ -1343,10 +1346,46 @@ void ui_pages_camera_af_tick(void)
 }
 
 /* 3. 解析结果 (PAGE_SOLVE_RESULT) */
+/* 识物结果是「答案」，不是「解题」：标题换「识别结果」，并隐藏追问那套 UI
+ * （「还有哪里没想明白？」+「口述你的思路」）—— 它俩是从拍题页抄过来的，
+ * 识物场景根本用不上（用户 2026-12-16 指出）。 */
+static void ui_solve_apply_identify(void)
+{
+    if (s_solve_title != NULL) {
+        lv_label_set_text(s_solve_title, s_solve_identify ? "识别结果" : "解题步骤");
+    }
+    if (s_solve_question != NULL) {
+        if (s_solve_identify) {
+            lv_obj_add_flag(s_solve_question, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(s_solve_question, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (s_solve_menu != NULL) {
+        if (s_solve_identify) {
+            lv_obj_add_flag(s_solve_menu, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(s_solve_menu, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void ui_pages_set_result_identify(bool on)
+{
+    s_solve_identify = on;
+    ui_solve_apply_identify();
+}
+
+bool ui_pages_result_is_identify(void)
+{
+    return s_solve_identify;
+}
+
 static void ui_build_solve_result(lv_obj_t *content)
 {
     lv_obj_t *title = ui_make_title(content, "解题步骤");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
+    s_solve_title = title;
 
     int i;
     for (i = 0; i < UI_SOLVE_LINES; i++) {
@@ -1371,6 +1410,7 @@ static void ui_build_solve_result(lv_obj_t *content)
     s_solve_question = q;
 
     lv_obj_t *menu = ui_make_list_item(content, "口述你的思路", NULL);
+    s_solve_menu = menu;
     lv_obj_set_size(menu, 280, 44);
     lv_obj_align(menu, LV_ALIGN_BOTTOM_MID, 0, -6);
     lv_obj_set_style_bg_color(menu, UI_C_SELECT, 0);
@@ -1386,6 +1426,7 @@ static void ui_build_solve_result(lv_obj_t *content)
     }
 
     ui_solve_set_body("1. 先圈出已知条件\n2. 找出它们之间的联系\n3. 一步一步往下推\n4. 回头检查每一步");
+    ui_solve_apply_identify();   /* 当前是识物结果就把追问 UI 藏掉 */
 }
 
 /* 4. 学科卡片包列表 (PAGE_SUBJECT_LIST) */

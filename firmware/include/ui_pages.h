@@ -137,6 +137,9 @@ void ui_pages_home_reset(void);
  * 正文按行分屏显示，滚动由 `ui_pages_solve_scroll` 控制。
  */
 void ui_pages_set_solve_result(const char *markdown, const char *question);
+/* 结果页模式：true = 拍照识物（标题改「识别结果」，隐藏追问 UI）；false = 拍题导学 */
+void ui_pages_set_result_identify(bool on);
+bool ui_pages_result_is_identify(void);
 
 /**
  * 语音播报状态行（解析结果页**底部菜单上方**，F4-4）。

@@ -120,6 +120,8 @@ static void ui_heartbeat_post(void);
 
 /* 下一次拍照是"识物"而不是"解题"（首页识物格子置位，提交后清掉）。 */
 static bool s_identify_next = false;
+/* 这次在途的请求是识物（提交时置位，结果到了用掉；用来把结果页切成「识别结果」）。 */
+static bool s_identify_pending = false;
 
 static void ui_audio_post_to_net(const char *audio_url)
 {
@@ -514,6 +516,7 @@ static void ui_page_action(ui_page_t page)
                                      ui_pages_current_pack_id(),
                                      ui_pages_current_card_id()) == HAL_OK) {
             ui_toast(identify ? "拍照成功，正在识别" : "拍照成功，正在解题");
+            s_identify_pending = identify;
             ui_pages_camera_set_busy(1);
         } else {
             ui_toast("相机未准备好，请稍后重试");
@@ -699,6 +702,10 @@ static void ui_page_action(ui_page_t page)
         }
         break;
     case PAGE_SOLVE_RESULT:
+        /* 识物结果没有追问问答：短按不再起录音（拍题结果照旧）。 */
+        if (ui_pages_result_is_identify()) {
+            break;
+        }
         ui_voice_enter("RESULT", "", "");
         break;
     case PAGE_VOICE:
@@ -1446,8 +1453,17 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
             if (s_current != PAGE_VOICE) {
                 ui_router_go(PAGE_VOICE);
             }
+        } else if (s_identify_pending) {
+            /* 识物：结果页切「识别结果」模式，不再带「还有哪里没想明白？」和
+             * 「口述你的思路」—— 识物只要答案，不追问（用户 2026-12-16 指出）。 */
+            ui_pages_set_solve_result(res.display_markdown, "");
+            ui_pages_set_result_identify(true);
+            ui_router_go(PAGE_SOLVE_RESULT);
+            s_solve_from_card = false;
+            s_identify_pending = false;
         } else {
             ui_pages_set_solve_result(res.display_markdown, res.feynman_question);
+            ui_pages_set_result_identify(false);
             ui_router_go(PAGE_SOLVE_RESULT);
             s_solve_from_card = false;
         }
