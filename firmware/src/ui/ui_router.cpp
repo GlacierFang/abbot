@@ -1453,10 +1453,9 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
         res.status[0] != '\0') {
         bool from_card = s_voice_is_card || (strcmp(res.context_page, "card") == 0);
         if (strcmp(res.context_page, "voice") == 0 || from_card) {
-            /* 卡片追问也用气泡对话页展示（不再塞进粗糙的解题结果页）。 */
-            if (from_card && res.correct && s_voice_card_id[0] != '\0') {
-                ui_pages_mark_card_learned(s_voice_card_id);
-            }
+            /* 卡片追问也用气泡对话页展示（不再塞进粗糙的解题结果页）。
+             * 卡片问答就是答疑 —— 和普通语音问答同一条路，没有「答对」这回事
+             * （已学由翻看答案单独记，与问答解耦）。 */
             if (from_card) {
                 s_voice_is_card = false;
                 s_voice_card_id[0] = '\0';

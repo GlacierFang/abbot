@@ -1396,7 +1396,7 @@ static void ui_build_subject_list(lv_obj_t *content)
 
     ui_pages_grid_begin(PAGE_SUBJECT_LIST, content, SUBJECT_GRID_COLS, SUBJECT_GRID_ROWS);
     ui_pages_grid_set_layout(PAGE_SUBJECT_LIST, SUBJECT_CELL_W, SUBJECT_CELL_H,
-                             &s_font_read12, 1);
+                             &s_font_read16, 1);
     int i;
     for (i = 0; i < UI_MAX_PACKS; i++) {
         lv_obj_t *val = NULL;
@@ -1449,7 +1449,7 @@ static void ui_build_card_study(lv_obj_t *content)
     lv_obj_t *label = ui_make_label(card, "", false);
     lv_obj_set_width(label, 272);
     lv_obj_align(label, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_set_style_text_font(label, &s_font_read12, 0);
+    lv_obj_set_style_text_font(label, &s_font_read16, 0);
     s_card_label = label;
 
     lv_obj_t *empty = ui_make_label(card, "还没有打开学科包", false);
@@ -2715,7 +2715,7 @@ static void ui_use_reading_font(lv_obj_t *label)
     if (label == NULL) {
         return;
     }
-    lv_obj_set_style_text_font(label, &s_font_read12, 0);
+    lv_obj_set_style_text_font(label, &s_font_read16, 0);
 }
 
 static void ui_build_reader(lv_obj_t *content)
@@ -2803,31 +2803,33 @@ static const ui_page_builder_t s_book_builders[PAGE_BOOK_COUNT - PAGE_BOOKSHELF]
 };
 
 static const char *s_page_hints[PAGE_COUNT] = {
+    /* 16px 字一行只放得下 ~16 个汉字（312px 宽）—— 统一压到「动作词 | 动作词」。
+     * 多了就折行，而底栏只有 32px 高。 */
     [PAGE_HOME]         = "方向键移动 | 短按确定",
     [PAGE_OOBE]         = "短按确定",
     [PAGE_WIFI_SCAN]    = "上下选择 | 短按连接 | 长按退出",
-    [PAGE_SETTINGS]     = "上下换行 | 左右移动 | 短按确定 | 长按退出",
+    [PAGE_SETTINGS]     = "上下换行 | 短按确定 | 长按退出",
     [PAGE_SUBJECT_LIST] = "上下选择 | 短按进入 | 长按退出",
-    [PAGE_CARD_STUDY]   = "上下选择 | 左右翻卡 | 短按确定 | 长按退出",
+    [PAGE_CARD_STUDY]   = "左右翻卡 | 短按选择 | 长按退出",
     [PAGE_CAMERA]       = "短按拍照 | 长按退出",
     [PAGE_SOLVE_RESULT] = "上下滚动 | 短按确定 | 长按退出",
-    [PAGE_KEYBOARD]     = "上下左右选择 | 短按输入 | 长按退出",
+    [PAGE_KEYBOARD]     = "方向键选择 | 短按输入 | 长按退出",
     [PAGE_OTA]          = "上下选择 | 短按确定 | 长按退出",
-    [PAGE_POMODORO]     = "上下左右选 | 短按确认 | 长按退出",
+    [PAGE_POMODORO]     = "方向键选择 | 短按确认 | 长按退出",
     [PAGE_CITY]         = "上下选择 | 短按确定 | 长按返回",
-    [PAGE_VOICE]        = "短按说话 | 上下翻对话 | 长按退出",
+    [PAGE_VOICE]        = "短按说话 | 上下翻页 | 长按退出",
     // 音量 / 屏幕亮度二级页：上下调一档，左右不响应（方向混了只会误操作）。
     // 档位是**实时落盘**的，所以短按和长按都是「带着当前档位回设置页」。
     [PAGE_LEVELS]       = "上下调节 | 短按完成 | 长按退出",
-    [PAGE_STORAGE]      = "上下左右选择 | 短按执行 | 长按退出",
+    [PAGE_STORAGE]      = "方向键选择 | 短按执行 | 长按退出",
 };
 
 static const char *s_book_hints[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
     [PAGE_BOOKSHELF - PAGE_BOOKSHELF] = "上下选择 | 短按打开 | 长按退出",
-    [PAGE_READER    - PAGE_BOOKSHELF] = "左右翻页 | 上下调亮度 | 短按打开菜单 | 长按退出",
-    [PAGE_BOOK_MENU - PAGE_BOOKSHELF] = "上下选择 | 短按确定 | 左右调亮度 | 长按退出",
-    [PAGE_BOOK_TOC  - PAGE_BOOKSHELF] = "上下选择 | 左右翻目录 | 短按跳转 | 长按退出",
-    [PAGE_BOOK_JUMP - PAGE_BOOKSHELF] = "上下微调 | 左右微调 | 短按跳转 | 长按退出",
+    [PAGE_READER    - PAGE_BOOKSHELF] = "左右翻页 | 上下亮度 | 长按退出",
+    [PAGE_BOOK_MENU - PAGE_BOOKSHELF] = "上下选择 | 左右亮度 | 长按退出",
+    [PAGE_BOOK_TOC  - PAGE_BOOKSHELF] = "上下选择 | 短按跳转 | 长按退出",
+    [PAGE_BOOK_JUMP - PAGE_BOOKSHELF] = "左右微调 | 短按跳转 | 长按退出",
     [PAGE_BOOK_LOCKED - PAGE_BOOKSHELF] = "长按退出",
 };
 
@@ -4827,7 +4829,7 @@ static void ui_solve_render(void)
             continue;
         }
 
-        lv_font_t *font = &s_font_read12;
+        lv_font_t *font = &s_font_read16;
         lv_color_t color = UI_C_TEXT;
         int indent = 0;
         const char *prefix = "";

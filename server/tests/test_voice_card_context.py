@@ -10,8 +10,8 @@ server/tests/test_voice_card_context.py —— F5-1 / F5-2 语音问答链路走
 
 2. 上下文正文取不到
    设备端 context 里只有 pack_id / card_id（id，没有正文），
-   服务端读 context.get("question") → 永远空 → 卡片上下文与「答对没有」判定全废。
-   → F8-2 的「答对记已学」在真实链路上从未触发过（代码写了，链路没通）。
+   服务端读 context.get("question") → 永远空 → 卡片上下文全废。
+   → 2026-12-15 产品定：卡片语音就是**答疑**，不判对错（「已学」改由翻看答案记）。
 
 3. 播报内容反了
    服务端 speech_text 填的是 transcript（学生刚说的话），
@@ -19,9 +19,9 @@ server/tests/test_voice_card_context.py —— F5-1 / F5-2 语音问答链路走
    学生听不到答案。
 
 本测试把 ASR 与模型打桩（不联网），验证：
-  - 大写 CARD 现在能进卡片分支；
+  - 大写 CARD 能进卡片分支；
   - 只带 id 也能反查到卡片正文；
-  - 判对错（correct）标记按预期下发 / 不下发；
+  - 卡片追问与普通语音问答**同一条模型路径**（不判对错，不下发 correct）；
   - speech_text 是 AI 的回答而不是学生原话。
 
 运行（从 abbot/ 目录）：
@@ -100,9 +100,8 @@ class FakeModel:
 
 def install_stubs(model, speech):
     router_ai.get_speech_engine = lambda: speech
-    # 只拦**最底层的 _call_model** —— _call_model_judge（剥 JSON、读 correct、
-    # 判不出就当没答对）那套解析逻辑是本块要验的东西，不能一起桩掉。
-    # 桩要保持**实例方法**语义（_call_model_judge 内部是 self._call_model(...)）。
+    # 只拦**最底层的 _call_model**：卡片追问与普通问答现在共用这一条路径
+    # （不再有判对错的 JSON 调用）。桩要保持**实例方法**语义。
     router_ai.Router._call_model = (
         lambda self, system_prompt, user_text, *a, **kw: model(system_prompt, user_text, *a, **kw)
     )
@@ -129,7 +128,7 @@ def main():
     print("")
     print("--- 1) 缺陷 1：context_page 大小写 ---")
     speech = FakeSpeech()
-    model = FakeModel(json.dumps({"correct": True, "answer": "因为两边分别是 4 和 9。"}))
+    model = FakeModel("因为两边分别是 4 和 9。")
     install_stubs(model, speech)
 
     res = router.voice(
@@ -142,8 +141,7 @@ def main():
             "enrollment_year": 2026,
         },
     )
-    check("大写 CARD 也进卡片分支（结果带 correct 标记）", "correct" in res, str(list(res.keys())))
-    check("correct 标记按模型判定下发为 true", res.get("correct") is True, str(res.get("correct")))
+    check("大写 CARD 也进卡片分支（不再带 correct 标记）", "correct" not in res, str(list(res.keys())))
 
     print("")
     print("--- 2) 缺陷 2：只带 id 也要能取到卡片正文 ---")
@@ -197,7 +195,7 @@ def main():
     print("")
     print("--- 5) 边界：反查不到那张卡 ---")
     speech3 = FakeSpeech("这道题怎么做")
-    model3 = FakeModel(json.dumps({"correct": False, "answer": "先读题。"}))
+    model3 = FakeModel("先读题。")
     install_stubs(model3, speech3)
     res3 = router.voice(
         "dev_f5",
@@ -223,7 +221,7 @@ def main():
     print("")
     print("--- 6) 兼容：请求里直接带 question/answer ---")
     speech4 = FakeSpeech("我懂了")
-    model4 = FakeModel(json.dumps({"correct": True, "answer": "很好。"}))
+    model4 = FakeModel("很好。")
     install_stubs(model4, speech4)
     res4 = router.voice(
         "dev_f5",
@@ -235,7 +233,7 @@ def main():
             "enrollment_year": 2026,
         },
     )
-    check("直接带 question 时正确识别为卡片追问", res4.get("correct") is True, str(res4.get("correct")))
+    check("直接带 question 时也走卡片分支（不带 correct）", "correct" not in res4, str(list(res4.keys())))
     check(
         "直接带的题干进入 prompt",
         "直接带的题干" in (model4.prompts[-1] if model4.prompts else ""),

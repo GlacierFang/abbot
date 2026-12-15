@@ -768,17 +768,14 @@ class Router:
             raise RouterError("转写结果为空", CODE_ASR, "没有听清，再说一次好吗")
 
         grade_anchor = derive_grade_anchor(edu_stage, enrollment_year)
-        # 三级：卡片追问 —— 带卡片上下文
+        # 三级：卡片追问 —— 带卡片上下文（与普通语音问答**同一条模型路径**：
+        # 纯口语直出，不判对错、不逼 JSON）。卡片就是一道题，追问只是让我们
+        # 知道问的是哪张卡；要慢就慢在模型上，不额外加一层判对错的调用。
         context_hint = ""
         is_card_ask = False
         if context_page == "card":
-            # 正文按 id 反查（设备端只带 id）—— 查不到就不给上下文，
-            # 但**仍然按卡片追问处理**（走判对错那条路）。
+            # 正文按 id 反查（设备端只带 id）—— 查不到就不给上下文。
             question, answer = self._card_context(device_id, context)
-            # 注释说的和代码做的必须一致：查不到正文也要走判对错分支 —���
-            # 以前 is_card_ask 写在 if question 里面 → 查不到就没有 correct 标记
-            # → 设备端不记「已学」，判对错整条链路断掉（
-            #     server/tests/test_voice_card_context.py 自写下那天起一直是红的）。
             is_card_ask = True
             if question:
                 context_hint = (
@@ -787,31 +784,17 @@ class Router:
                     + "请就这张卡片继续讲解。"
                 )
 
-        # F8-2：卡片追问时，**顺便判一下学生答对没有**（设备端据此记「已学」）。
-        # 判不出来（模型没给 / 给的不是 JSON）就当没答对 —— 不误记比误记强。
-        if is_card_ask:
-            judge_text = (
-                f"当前学段：{grade_anchor}。\n"
-                f"学生说：{transcript}{context_hint}\n"
-                "请只输出一个 JSON 对象（不要解释、不要代码块）：\n"
-                '{"correct":true 或 false, "answer":"给学生的讲解，口语化、简洁"}\n'
-                "其中 correct 表示学生刚才的回答**是否正确**（按上面的标准答案判断；"
-                "学生没答或答非所问一律 false）。"
+        user_text = (
+            f"当前学段：{grade_anchor}。\n"
+            + (
+                f"此前的对话（请顺着它接着回答，别重复已经说过的）：\n{history}\n"
+                if history
+                else ""
             )
-            answer_text, correct = self._call_model_judge(judge_text)
-        else:
-            user_text = (
-                f"当前学段：{grade_anchor}。\n"
-                + (
-                    f"此前的对话（请顺着它接着回答，别重复已经说过的）：\n{history}\n"
-                    if history
-                    else ""
-                )
-                + f"学生现在说：{transcript}{context_hint}\n"
-                "请直接回答学生的问题，口语化、简洁。"
-            )
-            answer_text = self._call_model(_VOICE_SYSTEM_PROMPT, user_text)
-            correct = False
+            + f"学生现在说：{transcript}{context_hint}\n"
+            "请直接回答学生的问题，口语化、简洁。"
+        )
+        answer_text = self._call_model(_VOICE_SYSTEM_PROMPT, user_text)
 
         result: Dict[str, Any] = {
             "status": "SOLVED",
@@ -829,9 +812,6 @@ class Router:
             "transcript": transcript,
             "effective_remaining_quota": self.effective_remaining(device_id),
         }
-        if is_card_ask:
-            # 只有卡片追问才带这个标记（别的路径没有「对错」这回事）
-            result["correct"] = bool(correct)
         self._attach_audio(device_id, result)
         return result
 
