@@ -31,6 +31,11 @@ TickType_t xTaskGetTickCount(void);
 void vTaskDelay(TickType_t t);
 void vTaskDelayUntil(TickType_t *prev, TickType_t inc);
 
+/* 任务栈剩余水位（字节）—— 播放结束路径的诊断日志用。 */
+typedef void *TaskHandle_t;
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t xTask);
+
 #ifdef __cplusplus
 }
 #endif

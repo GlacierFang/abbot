@@ -50,6 +50,14 @@ unsigned long millis();
 void delay(unsigned long ms);
 uint32_t random(uint32_t howbig);
 
+/* ---- GPIO（抄自 cores/esp32/Arduino.h；hal_audio.cpp 用 pinMode/digitalWrite 静音功放）---- */
+#define INPUT 0x01
+#define OUTPUT 0x02
+#define LOW 0x0
+#define HIGH 0x1
+void pinMode(uint8_t pin, uint8_t mode);
+void digitalWrite(uint8_t pin, uint8_t val);
+
 /* ---- PSRAM（真实位置: cores/esp32/Arduino.h 间接 include 的 esp32-hal-psram.h）----
  * ui_display_port.cpp 用它决定 LVGL 缓冲放 PSRAM 还是 SRAM。 */
 bool psramFound();

@@ -358,6 +358,13 @@ hal_status_t hal_audio_play_wav_file(const char *path)
     s_play_aborted = false;
     s_stop_playback = false;
 
+    /* 诊断：播报前后的堆与任务栈水位 —— 真机在「快播完时重启」时，
+     * 串口最后这几行能区分「内存耗尽」与「看门狗/其它异常」。 */
+    Serial.printf("[%s] play start: int_free=%u int_largest=%u stack_left=%u\n", TAG,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)uxTaskGetStackHighWaterMark(NULL));
+
     File f = SD_MMC.open(path);
     if (!f) {
         Serial.printf("[%s] open %s failed\n", TAG, path);
@@ -443,6 +450,10 @@ hal_status_t hal_audio_play_wav_file(const char *path)
     i2s_driver_uninstall(I2S_NUM_0);
     s_state = AUDIO_IDLE;
     s_play_gen = 0;
+    Serial.printf("[%s] play done: int_free=%u int_largest=%u stack_left=%u aborted=%d\n", TAG,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)uxTaskGetStackHighWaterMark(NULL), (int)s_play_aborted);
     return HAL_OK;
 }
 

@@ -69,6 +69,17 @@ g++ -fsyntax-only \
 
 echo "OK: src/hal/hal_power.cpp 通过主机侧语法检查"
 
+# 音频 HAL（hal_audio.cpp）—— I2S 半双工 + WAV 播报。
+# 播报结束前后与断电/重启相关，必须能在主机侧编译。
+echo "=== 音频模块主机侧语法检查（stub 头，非固件编译）==="
+g++ -fsyntax-only \
+    -Wall -Wextra -Werror \
+    -Wformat=2 \
+    -I test/host_stubs -I include -I src \
+    src/hal/hal_audio.cpp
+
+echo "OK: src/hal/hal_audio.cpp 通过主机侧语法检查"
+
 # 语音录音纯逻辑单测（主机侧可跑）
 echo "=== 语音录音纯逻辑单测 ==="
 gcc -Wall -Wextra -Werror -I include -I src \

@@ -19,6 +19,8 @@ void *heap_caps_realloc(void *ptr, size_t size, uint32_t caps);
 void heap_caps_free(void *ptr);
 /* 剩余可用字节数 —— 录音前要确认 PSRAM 够放 320KB 缓冲（doc/03 ERR_PSRAM_OOM）。 */
 size_t heap_caps_get_free_size(uint32_t caps);
+/* 最大连续可用块 —— 诊断日志用（main.cpp / hal_display / hal_camera 已在用）。 */
+size_t heap_caps_get_largest_free_block(uint32_t caps);
 /* 已分配块的实际可用大小 —— lv_psram_realloc 回退拷贝时用来算安全长度。 */
 size_t heap_caps_get_allocated_size(void *ptr);
 
