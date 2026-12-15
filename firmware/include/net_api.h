@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.23"  /* 相机初始化按 QVGA 分配 DMA 缓冲（修 16px 字号后内部 RAM 不足） */
+#define NET_FW_VERSION "1.0.24"  /* 相机初始化按 QVGA 分配 DMA 缓冲（修 16px 字号后内部 RAM 不足） */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
