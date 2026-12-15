@@ -40,7 +40,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.27"  /* 摄像头 RAM guard / 失败停 XCLK / 学科卡记住位置 / 语音削峰防欠压 */
+#define NET_FW_VERSION "1.0.28"  /* 摄像头预览：垂直翻转 + 关闭字节交换（修反色） */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。

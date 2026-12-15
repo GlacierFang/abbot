@@ -241,6 +241,14 @@ static void cam_set_format(pixformat_t fmt, framesize_t size)
     if (s->set_framesize != NULL) {
         s->set_framesize(s, size);
     }
+    /* 2026-12-16：真机预览上下颠倒 → 按 OV5640 应用指南 §4.6（0x3820 bit1 垂直翻转 /
+     * 0x3821 bit0 水平镜像）把图像翻正。每次改 framesize 后都要重设（驱动会重写这两个寄存器）。 */
+    if (s->set_vflip != NULL) {
+        s->set_vflip(s, 1);
+    }
+    if (s->set_hmirror != NULL) {
+        s->set_hmirror(s, 0);
+    }
 }
 
 hal_status_t hal_camera_preview_start(void)
@@ -256,7 +264,10 @@ hal_status_t hal_camera_preview_start(void)
      * 二者必须一致 —— 预览拷贝路径要逐像素换一次字节，否则像素的两个字节
      * 颠倒了，颜色就是反的（红蓝互换/发青）。1.0.19 把这里改成 false 就是
      * 「反色」的直接来源，现在恢复成 true。 */
-    hal_camera_preview_set_swap(true);
+    /* 2026-12-16 真机：swap=true 时画面「反色」→ 关掉。
+     * OV5640 的 RGB565 是 MSB 先出（大端），与 LV_COLOR_16_SWAP=1 的 LVGL 缓冲同序，
+     * 再换一次字节反而把高低字节颠倒 → 颜色变样。 */
+    hal_camera_preview_set_swap(false);
     /* 切完格式先把驱动里残留的旧帧（JPEG 格式）丢掉。
      * 实测：切到 RGB565 后的第一帧还是 JPEG 数据（帧缓冲队列里还是旧格式的），
      * 而 fb->format 已标成 RGB565 → 长度只有 11KB → 被判“意外帧格式”丢弃。
