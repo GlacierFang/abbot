@@ -391,8 +391,13 @@ hal_status_t hal_camera_init(void)
     /* OV5640 走 RGB565 初始化（参考官方例程：2640 用 JPEG，564/国产用 RGB565）。
        之前 JPEG 初始化再运行时切 RGB565，预览一直取不到帧。 */
     config.pixel_format = PIXFORMAT_RGB565;
-    /* 缓冲按 SVGA 分配（抓拍 800x600），预览时再降到 QVGA。 */
-    config.frame_size = FRAMESIZE_SVGA;
+    /* 驱动按初始化时的 frame_size 预分配 DMA 缓冲（内部 RAM，需要连续块）。
+     * 之前设成 SVGA => 每帧 800x600x2=960KB，驱动要 32KB 的 DMA 连续块，
+     * 字号调大后内部最大连续块只剩 27KB → esp_camera_init 直接失败
+     * （cam_dma_config: DMA buffer 32000 Byte malloc failed）。
+     * 这里按预览用的 QVGA 分配（320x240x2=153KB，DMA 块小一个数量级），
+     * 抓拍时再升 SVGA 用 fmt2jpg 压缩。 */
+    config.frame_size = FRAMESIZE_QVGA;
     config.jpeg_quality = 10;
     config.fb_count = 1;
     config.fb_location = CAMERA_FB_IN_PSRAM;
@@ -405,6 +410,10 @@ hal_status_t hal_camera_init(void)
         Serial.printf("[%s] esp_camera_init failed: %s (0x%x)  <- 检查 SCCB(GPIO4/5) 与内存\n",
                       TAG, esp_err_to_name(err), (unsigned)err);
         Serial.printf("[%s] esp_camera_init failed: %s\n", TAG, esp_err_to_name(err));
+        Serial.printf("[%s] dma budget: internal_free=%u internal_largest=%u (帧=%ux%u@%u 字节)\n", TAG,
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                      (unsigned)320, (unsigned)240, (unsigned)1600);
         return HAL_ERR_IO;
     }
 
