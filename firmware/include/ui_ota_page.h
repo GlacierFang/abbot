@@ -25,6 +25,9 @@ void ui_ota_page_build(lv_obj_t *content);
 /** 立刻刷新一次正文（进入页面时调，让用户不用等下一个刷新周期）。 */
 void ui_ota_page_refresh(void);
 
+/** 请求检查更新（已在检查/下载/校验中则拒绝并返回 false）。 */
+bool ui_ota_page_request_check(void);
+
 #ifdef __cplusplus
 }
 #endif

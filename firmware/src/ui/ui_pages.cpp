@@ -454,6 +454,7 @@ static uint32_t s_pomo_last_ms = 0;
 static bool s_pomo_tick_ready = false;
 static lv_obj_t *s_pomo_time_label = NULL;
 static lv_obj_t *s_pomo_sub_label = NULL;
+static bool s_pomo_timer_ui = false; /* false=选时长，true=计时页 */
 
 static int s_focus_minutes = UI_DATA_FOCUS_DEFAULT;
 
@@ -492,6 +493,8 @@ static lv_obj_t *s_home_label[UI_HOME_ICON_COUNT];
 static lv_obj_t *s_home_sel_frame = NULL;
 static lv_obj_t *s_home_sched_title = NULL;
 static lv_obj_t *s_home_sched_body = NULL;
+#define HOME_SCHED_CELLS 10   /* 两行 × 5 列 */
+static lv_obj_t *s_home_sched_cells[HOME_SCHED_CELLS];
 static int s_home_sel = 0;
 static lv_obj_t *s_city_value_label = NULL;
 static lv_obj_t *s_sleep_value_label = NULL;
@@ -930,13 +933,19 @@ static void ui_build_oobe(lv_obj_t *content)
     lv_obj_set_style_text_align(s_oobe_state_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(s_oobe_state_label, 0, 312);
 
-    lv_obj_t *item1 = ui_make_list_item(content, "> [ 连接 Wi-Fi 网络 ]", NULL);
-    lv_obj_set_size(item1, 320, 34);
-    lv_obj_set_pos(item1, 0, 352);
+    lv_obj_t *item1 = ui_make_list_item(content, "连接 Wi-Fi 网络", NULL);
+    lv_obj_set_size(item1, 280, 44);
+    lv_obj_set_pos(item1, 20, 348);
+    lv_obj_set_style_bg_color(item1, UI_C_SELECT, 0);
+    lv_obj_set_style_bg_opa(item1, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(item1, 12, 0);
+    lv_obj_set_style_border_width(item1, 2, 0);
+    lv_obj_set_style_border_color(item1, UI_C_ACCENT, 0);
     lv_obj_t *item1_label = lv_obj_get_child(item1, 0);
     if (item1_label) {
-        lv_obj_set_width(item1_label, 316);
+        lv_obj_set_width(item1_label, 268);
         lv_obj_set_style_text_align(item1_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(item1_label, UI_C_ACCENT, 0);
     }
 }
 
@@ -1086,6 +1095,20 @@ static void ui_build_home(lv_obj_t *content)
     lv_obj_set_pos(s_home_sched_body, 8, 56);
     lv_obj_add_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
+
+    /* 今日课程改成横向网格：一行 5 节、最多两行 10 节。 */
+    for (int c = 0; c < HOME_SCHED_CELLS; c++) {
+        lv_obj_t *cell = lv_label_create(layer);
+        lv_label_set_text(cell, "");
+        lv_obj_set_width(cell, 60);
+        lv_label_set_long_mode(cell, LV_LABEL_LONG_CLIP);
+        lv_obj_set_style_text_font(cell, ui_pages_read_font(), 0);
+        lv_obj_set_style_text_color(cell, UI_C_TEXT, 0);
+        lv_obj_set_style_text_align(cell, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(cell, 8 + (c % 5) * 60, 56 + (c / 5) * 18);
+        lv_obj_add_flag(cell, LV_OBJ_FLAG_HIDDEN);
+        s_home_sched_cells[c] = cell;
+    }
 
     int i;
     for (i = 0; i < UI_HOME_ICON_COUNT; i++) {
@@ -1462,6 +1485,8 @@ static void ui_build_card_study(lv_obj_t *content)
 }
 
 /* 6. 番茄专注时钟 (PAGE_POMODORO) */
+static void ui_pomodoro_sync_grid(void);
+
 static void ui_build_pomodoro(lv_obj_t *content)
 {
     lv_obj_t *time = ui_make_title(content, "25:00");
@@ -1495,6 +1520,7 @@ static void ui_build_pomodoro(lv_obj_t *content)
         }
     }
     ui_pages_grid_set_origin(PAGE_POMODORO, 0, 110);
+    ui_pomodoro_sync_grid();
 
     lv_obj_t *note = ui_make_label(content, "到点会响一声提示音", false);
     ui_center_label(note);
@@ -1720,6 +1746,12 @@ static void ui_wifi_render_rows(void)
     char buf[UI_ITEM_TEXT_MAX];
     char meta[16];
     int i;
+    /* 扫描进行中：列表区留空，只在顶部显示「正在扫描…」，不要一上来就甩一个重新扫描按钮。 */
+    if (s_wifi_conn.phase == WIFI_CONN_SCANNING) {
+        ui_pages_grid_set_count(PAGE_WIFI_SCAN, 0);
+        ui_pages_grid_render(PAGE_WIFI_SCAN);
+        return;
+    }
     for (i = 0; i < s_wifi_ap_count && i < WIFI_MODEL_MAX_APS; i++) {
         int connected = (s_wifi_connected_ssid[0] != '\0' &&
                          strcmp(s_wifi_aps[i].ssid, s_wifi_connected_ssid) == 0);
@@ -1737,6 +1769,7 @@ static void ui_wifi_render_rows(void)
         }
         ui_pages_grid_set_value(PAGE_WIFI_SCAN, i, meta);
     }
+    /* 有结果：列表 + 末尾「重新扫描」；没结果：只显示「重新扫描」。 */
     ui_pages_grid_set_text(PAGE_WIFI_SCAN, s_wifi_ap_count, "重新扫描");
     ui_pages_grid_set_value(PAGE_WIFI_SCAN, s_wifi_ap_count, "再扫一次");
 
@@ -1751,11 +1784,14 @@ static void ui_wifi_render_status(void)
     }
     const char *text = wifi_conn_hint(&s_wifi_conn);
     if (s_wifi_conn.phase == WIFI_CONN_SCANNING) {
-        text = "正在搜索附近的无线网络…";
+        text = "正在扫描附近的 WiFi…";
+        lv_obj_set_style_text_color(s_wifi_status_label, UI_C_ACCENT, 0);
     } else if (s_wifi_conn.phase == WIFI_CONN_IDLE && s_wifi_ap_count == 0) {
-        text = "附近没搜到无线网络，请靠近路由器";
+        text = "附近没搜到 WiFi，请靠近路由器后重试";
+        lv_obj_set_style_text_color(s_wifi_status_label, UI_C_SUBTEXT, 0);
     } else if (s_wifi_conn.phase == WIFI_CONN_IDLE) {
         text = "";
+        lv_obj_set_style_text_color(s_wifi_status_label, UI_C_SUBTEXT, 0);
     }
     lv_label_set_text(s_wifi_status_label, text);
 }
@@ -1827,6 +1863,7 @@ void ui_pages_wifi_scan_tick(uint32_t now_ms)
             ui_wifi_take_scan_results();
         } else if (wifi_conn_scan_expired(&s_wifi_conn, now_ms)) {
             wifi_conn_scan_finish(&s_wifi_conn, 0);
+            ui_wifi_render_rows();
             ui_wifi_render_status();
         }
     }
@@ -2378,12 +2415,17 @@ static void ui_build_ota(lv_obj_t *content)
 
     ui_ota_page_build(card);
 
-    lv_obj_t *item = ui_make_list_item(content, "> [ 检查更新 ]", NULL);
-    lv_obj_set_size(item, 220, 36);
+    lv_obj_t *item = ui_make_list_item(content, "检查更新", NULL);
+    lv_obj_set_size(item, 240, 44);
     lv_obj_align(item, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_set_style_bg_color(item, UI_C_SELECT, 0);
+    lv_obj_set_style_bg_opa(item, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(item, 12, 0);
+    lv_obj_set_style_border_width(item, 2, 0);
+    lv_obj_set_style_border_color(item, UI_C_ACCENT, 0);
     lv_obj_t *item_label = lv_obj_get_child(item, 0);
     if (item_label != NULL) {
-        lv_obj_set_width(item_label, 212);
+        lv_obj_set_width(item_label, 228);
         lv_obj_set_style_text_align(item_label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(item_label, UI_C_ACCENT, 0);
     }
@@ -3040,6 +3082,30 @@ void ui_pages_cursor_reset(ui_page_t page)
 
 /* ===================== 番茄钟（doc/03 §五 第 8 页） ===================== */
 
+static void ui_pomodoro_sync_grid(void)
+{
+    if (s_pomo_timer_ui) {
+        const char *act = "开始";
+        if (s_pomo_state == POMO_RUNNING) {
+            act = "暂停";
+        } else if (s_pomo_state == POMO_PAUSED) {
+            act = "继续";
+        } else if (s_pomo_state == POMO_DONE) {
+            act = "再来一次";
+        }
+        ui_pages_grid_set_text(PAGE_POMODORO, 0, act);
+        ui_pages_grid_set_text(PAGE_POMODORO, 1, "重新选择");
+        ui_pages_grid_set_count(PAGE_POMODORO, 2);
+    } else {
+        ui_pages_grid_set_text(PAGE_POMODORO, 0, "15 分钟");
+        ui_pages_grid_set_text(PAGE_POMODORO, 1, "25 分钟");
+        ui_pages_grid_set_text(PAGE_POMODORO, 2, "45 分钟");
+        ui_pages_grid_set_text(PAGE_POMODORO, 3, "自定义");
+        ui_pages_grid_set_count(PAGE_POMODORO, 4);
+    }
+    ui_pages_grid_render(PAGE_POMODORO);
+}
+
 static void ui_pomodoro_render(void)
 {
     if (s_pomo_time_label == NULL) {
@@ -3055,12 +3121,12 @@ static void ui_pomodoro_render(void)
         return;
     }
     const char *sub = "专注中";
-    if (s_pomo_state == POMO_PAUSED) {
+    if (!s_pomo_timer_ui || s_pomo_state == POMO_IDLE) {
+        sub = "选择专注时长";
+    } else if (s_pomo_state == POMO_PAUSED) {
         sub = "已暂停";
     } else if (s_pomo_state == POMO_DONE) {
         sub = "已完成，专注结束";
-    } else if (s_pomo_state == POMO_IDLE) {
-        sub = "选一个时长";
     } else if (s_pomo_state == POMO_READY) {
         sub = "准备开始";
     }
@@ -3069,12 +3135,19 @@ static void ui_pomodoro_render(void)
 
 void ui_pages_pomodoro_reset(void)
 {
-    s_focus_minutes = UI_DATA_FOCUS_DEFAULT;
-    s_pomo_total_ms = (uint32_t)s_focus_minutes * 60000u;
-    s_pomo_remain_ms = s_pomo_total_ms;
-    s_pomo_state = POMO_IDLE;
-    s_pomo_tick_ready = false;
+    if (s_pomo_state == POMO_IDLE) {
+        s_pomo_timer_ui = false;
+        s_focus_minutes = UI_DATA_FOCUS_DEFAULT;
+        s_pomo_total_ms = (uint32_t)s_focus_minutes * 60000u;
+        s_pomo_remain_ms = s_pomo_total_ms;
+        s_pomo_tick_ready = false;
+    } else {
+        /* 正在跑 / 暂停 / 已完成：保留计时，只看计时页 */
+        s_pomo_timer_ui = true;
+    }
+    ui_pages_cursor_reset(PAGE_POMODORO);
     ui_pomodoro_render();
+    ui_pomodoro_sync_grid();
 }
 
 void ui_pages_pomodoro_tick(uint32_t now_ms)
@@ -3117,6 +3190,7 @@ void ui_pages_pomodoro_toggle(void)
     s_pomo_state = next;
     s_pomo_tick_ready = false;
     ui_pomodoro_render();
+    ui_pomodoro_sync_grid();
 }
 
 bool ui_pages_pomodoro_set_preset(int minutes)
@@ -3134,41 +3208,43 @@ bool ui_pages_pomodoro_set_preset(int minutes)
 
 int ui_pages_pomodoro_select_item(int idx)
 {
-    if (s_pomo_state == POMO_RUNNING || s_pomo_state == POMO_PAUSED) {
-        if (idx == POMO_ITEM_START) {
+    if (s_pomo_timer_ui) {
+        if (idx == 0) {
+            if (s_pomo_state == POMO_IDLE) {
+                return 0;
+            }
+            if (s_pomo_state == POMO_DONE) {
+                s_pomo_remain_ms = s_pomo_total_ms;
+                s_pomo_state = POMO_READY;
+                s_pomo_tick_ready = false;
+                ui_pomodoro_render();
+                ui_pomodoro_sync_grid();
+                return 0;
+            }
             ui_pages_pomodoro_toggle();
+            return 0;
+        }
+        if (idx == 1) {
+            ui_pages_pomodoro_stop();
             return 0;
         }
         return 0;
     }
 
+    /* 选时长页：前三个是预设，第四个是自定义 */
     switch (idx) {
     case POMO_ITEM_PRESET0:
-        ui_pages_pomodoro_set_preset(UI_DATA_FOCUS_PRESETS[0]);
-        s_pomo_state = POMO_READY;
-        ui_pomodoro_render();
-        return 0;
     case POMO_ITEM_PRESET1:
-        ui_pages_pomodoro_set_preset(UI_DATA_FOCUS_PRESETS[1]);
-        s_pomo_state = POMO_READY;
-        ui_pomodoro_render();
-        return 0;
     case POMO_ITEM_PRESET2:
-        ui_pages_pomodoro_set_preset(UI_DATA_FOCUS_PRESETS[2]);
+        ui_pages_pomodoro_set_preset(UI_DATA_FOCUS_PRESETS[idx]);
         s_pomo_state = POMO_READY;
+        s_pomo_timer_ui = true;
+        ui_pages_cursor_reset(PAGE_POMODORO);
         ui_pomodoro_render();
+        ui_pomodoro_sync_grid();
         return 0;
     case POMO_ITEM_CUSTOM:
         return 1;
-    case POMO_ITEM_START:
-        if (s_pomo_state == POMO_IDLE) {
-            return 0;
-        }
-        s_pomo_remain_ms = s_pomo_total_ms;
-        s_pomo_state = POMO_RUNNING;
-        s_pomo_tick_ready = false;
-        ui_pomodoro_render();
-        return 0;
     default:
         break;
     }
@@ -3184,7 +3260,10 @@ bool ui_pages_pomodoro_set_custom(int minutes)
         return false;
     }
     s_pomo_state = POMO_READY;
+    s_pomo_timer_ui = true;
+    ui_pages_cursor_reset(PAGE_POMODORO);
     ui_pomodoro_render();
+    ui_pomodoro_sync_grid();
     return true;
 }
 
@@ -3211,9 +3290,12 @@ bool ui_pages_pomodoro_duration_locked(void)
 void ui_pages_pomodoro_stop(void)
 {
     s_pomo_state = POMO_IDLE;
-    s_pomo_remain_ms = 0;
+    s_pomo_timer_ui = false;
+    s_pomo_remain_ms = (uint32_t)s_focus_minutes * 60000u;
     s_pomo_tick_ready = false;
+    ui_pages_cursor_reset(PAGE_POMODORO);
     ui_pomodoro_render();
+    ui_pomodoro_sync_grid();
 }
 
 int ui_pages_focus_minutes(void)
@@ -3550,40 +3632,46 @@ void ui_pages_refresh_home(void)
     if (rc != UI_DATA_OK) {
         lv_obj_add_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
+        for (int c = 0; c < HOME_SCHED_CELLS; c++) {
+            if (s_home_sched_cells[c] != NULL) {
+                lv_obj_add_flag(s_home_sched_cells[c], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
         return;
     }
 
     snprintf(buf, sizeof(buf), "今天 %s", ui_weekday_cn(&today));
     lv_label_set_text(s_home_sched_title, buf);
 
-    /* 有课表但当天一节课都没有 → 明确写「今日休息」。
-     * 以前是整块隐藏，用户看着像是没配好课表。 */
     if (count == 0) {
         lv_label_set_text(s_home_sched_body, "今日休息");
         lv_obj_clear_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
+        for (int c = 0; c < HOME_SCHED_CELLS; c++) {
+            if (s_home_sched_cells[c] != NULL) {
+                lv_obj_add_flag(s_home_sched_cells[c], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
         return;
     }
 
-    size_t pos = 0;
-    uint32_t i;
-    int n;
-    for (i = 0; i < count && i < 6 && pos < sizeof(buf); i++) {
-        unsigned per = (lessons[i].period > 0) ? lessons[i].period : (i + 1);
-        n = snprintf(buf + pos, sizeof(buf) - pos, "%s第%u节 %s",
-                     (i == 0) ? "" : "\n", per, lessons[i].subject);
-        if (n <= 0) {
-            break;
-        }
-        pos += (size_t)n;
-    }
-    if (count > 6 && pos < sizeof(buf)) {
-        snprintf(buf + pos, sizeof(buf) - pos, "\n……");
-    }
-    lv_label_set_text(s_home_sched_body, buf);
-
+    lv_obj_add_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_home_sched_title, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(s_home_sched_body, LV_OBJ_FLAG_HIDDEN);
+    for (int c = 0; c < HOME_SCHED_CELLS; c++) {
+        lv_obj_t *cell = s_home_sched_cells[c];
+        if (cell == NULL) {
+            continue;
+        }
+        if ((uint32_t)c < count) {
+            unsigned per = (lessons[c].period > 0) ? lessons[c].period
+                                                    : (unsigned)(c + 1);
+            snprintf(buf, sizeof(buf), "%u %s", per, lessons[c].subject);
+            lv_label_set_text(cell, buf);
+            lv_obj_clear_flag(cell, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(cell, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
 }
 
 /* ===================== 天气与城市（doc/05 §5.2） ===================== */

@@ -143,16 +143,36 @@ void ui_ota_page_refresh(void)
     }
 }
 
-static void ota_page_timer_cb(lv_timer_t *timer)
+bool ui_ota_page_request_check(void)
 {
     ota_status_t st;
+    ota_get_status(&st);
+    if (st.state == OTA_STATE_PRECHECK || st.state == OTA_STATE_CHECKING ||
+        st.state == OTA_STATE_DOWNLOADING || st.state == OTA_STATE_VERIFYING ||
+        st.state == OTA_STATE_REBOOTING) {
+        return false;
+    }
+    net_request_t req = {};
+    req.op = NET_OP_OTA_CHECK;
+    if (hal_net_request_queue() == NULL ||
+        xQueueSend(hal_net_request_queue(), &req, 0) != pdTRUE) {
+        return false;
+    }
+    return true;
+}
+
+static void ota_page_timer_cb(lv_timer_t *timer)
+{
+    char fresh[OTA_TEXT_MAX];
     (void)timer;
 
-    ota_get_status(&st);
-    if (st.seq == s_ota_seq) {
-        return; /* 状态没变 -> 不重画 */
+    ota_page_render(fresh, sizeof(fresh));
+    if (strcmp(fresh, s_ota_text) != 0) {
+        snprintf(s_ota_text, sizeof(s_ota_text), "%s", fresh);
+        if (s_ota_body != NULL) {
+            lv_label_set_text(s_ota_body, s_ota_text);
+        }
     }
-    ui_ota_page_refresh();
 }
 
 void ui_ota_page_build(lv_obj_t *content)

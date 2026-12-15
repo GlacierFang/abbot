@@ -419,6 +419,7 @@ void ui_router_go(ui_page_t page)
         break;
     case PAGE_OTA:
         ui_ota_page_refresh();
+        ui_ota_page_request_check();
         break;
     case PAGE_WIFI_SCAN:
         ui_pages_wifi_scan_enter((uint32_t)millis());
@@ -648,12 +649,13 @@ static void ui_page_action(ui_page_t page)
         }
         snprintf(s_city_current, sizeof(s_city_current), "%s", report);
         s_city_synced = true;
+        /* 先把新城市报给服务端，再马上心跳拿天气；之前心跳和城市上报同时发，
+           经常拿回旧城市的天气，得等下一次心跳。 */
         ui_city_post_to_net(report, code);
         ui_pages_set_city_label(zh);
         s_hb_followups = 1;
-        s_hb_due_ms = (uint32_t)millis() + 1000;
-        ui_heartbeat_post();
-        ui_toast("已保存，稍后显示当地天气");
+        s_hb_due_ms = (uint32_t)millis() + 600;
+        ui_toast("已保存，正在更新天气…");
         ui_router_go(PAGE_SETTINGS);
         break;
     }
@@ -735,17 +737,13 @@ static void ui_page_action(ui_page_t page)
             }
         }
         break;
-    case PAGE_OTA: {
-        net_request_t req = {};
-        req.op = NET_OP_OTA_CHECK;
-        if (hal_net_request_queue() == NULL ||
-            xQueueSend(hal_net_request_queue(), &req, 0) != pdTRUE) {
-            ui_toast("网络未准备好，请稍候");
+    case PAGE_OTA:
+        if (ui_ota_page_request_check()) {
+            ui_toast("正在检查更新…");
         } else {
-            ui_toast("正在检查更新");
+            ui_toast("正在处理中，请稍候");
         }
         break;
-    }
     default:
         break;
     }

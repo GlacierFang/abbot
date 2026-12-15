@@ -30,6 +30,7 @@ void setup()
 {
     Serial.begin(115200);
     const uint32_t t0 = millis();
+    uint32_t boot_shown_ms = 0;
     while (!Serial && (millis() - t0) < 1000) {
         delay(10);
     }
@@ -165,6 +166,7 @@ void setup()
 
         Serial.printf("[%s] boot image drawn\n", TAG);
         hal_display_flush();
+        boot_shown_ms = millis();
 
         /* 红/绿/蓝整屏自检已移除（2026-12-14）。
          * 它只在 bring-up 阶段有意义——那块屏没有 MISO，纯色是当时唯一
@@ -216,6 +218,14 @@ void setup()
     if (hal_power_init() != HAL_OK) {
         Serial.printf("[%s] power init failed\n", TAG);
         peripherals_ok = false;
+    }
+
+    /* 开机图至少停留 3 秒（现在一闪就被 UI 首帧盖住）。 */
+    if (boot_shown_ms != 0) {
+        uint32_t held = (uint32_t)(millis() - boot_shown_ms);
+        if (held < 3000u) {
+            delay(3000u - held);
+        }
     }
 
     /* 8. 双核任务 */
