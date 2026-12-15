@@ -49,6 +49,8 @@ static const char *TAG = "hal_camera";
 #define OV5640_MCU_CTRL      0x3000 /* AF MCU 控制 */
 
 #define OV5640_AF_TRIG_SINGLE    0x03
+#define OV5640_AF_TRIG_CONTINUOUS 0x04
+#define OV5640_AF_CMD_PAUSE      0x06
 #define OV5640_FW_STATUS_FOCUSED 0x10
 
 /* AF 固件装载区起始地址 */
@@ -129,7 +131,40 @@ static void cam_load_af_firmware(void)
 
     /* 启动 AF MCU */
     cam_write_reg(OV5640_MCU_CTRL, 0x00);
-    Serial.printf("[%s] AF firmware loaded: %u bytes\n", TAG, (unsigned)n);
+
+    /* 官方文档 §4.10.4：固件下载完要检查 AFC on —— 0x3001 bit6=0、0x3005 bit6=1 */
+    {
+        uint8_t v = 0;
+        if (cam_read_reg(0x3001, &v)) {
+            cam_write_reg(0x3001, (uint8_t)(v & ~0x40));
+        }
+        if (cam_read_reg(0x3005, &v)) {
+            cam_write_reg(0x3005, (uint8_t)(v | 0x40));
+        }
+    }
+    uint8_t fwst = 0;
+    if (cam_read_reg(OV5640_CMD_FW_STATUS, &fwst)) {
+        /* 文档：0x7F=已下载未运行，0x7E=启动中，0x70=Idle，0x00=对焦中，0x10=合焦 */
+        Serial.printf("[%s] AF fw loaded: %u bytes, fw_status=0x%02X\n", TAG, (unsigned)n, fwst);
+    } else {
+        Serial.printf("[%s] AF fw loaded: %u bytes, fw_status read FAILED\n", TAG, (unsigned)n);
+    }
+}
+
+/** 持续自动对焦（0x3022 = 0x04）：预览期间由 AF MCU 自己追焦，场景变了不用人管。
+ *  之前只发过单次对焦 0x03（进页面一次 + 抓拍前一次），镜头动了就不管了 ——
+ *  用户 2026-12-16 反馈「没有自动对焦」。 */
+static void cam_af_continuous(void)
+{
+    if (!s_initialized) {
+        return;
+    }
+    if (!hal_i2c_acquire()) {
+        return;
+    }
+    bool ok = cam_write_reg(OV5640_CMD_MAIN, OV5640_AF_TRIG_CONTINUOUS);
+    hal_i2c_release();
+    Serial.printf("[%s] AF continuous %s\n", TAG, ok ? "started" : "write FAILED");
 }
 
 /**
@@ -143,18 +178,28 @@ static bool cam_af_focus(void)
     af_state_start(&s_af, t0);
     if (!cam_write_reg(OV5640_CMD_MAIN, OV5640_AF_TRIG_SINGLE)) {
         af_state_force(&s_af, AF_STATE_TIMEOUT);
+        Serial.printf("[%s] AF trigger write FAILED\n", TAG);
         return false;
     }
-    while (millis() - t0 < AF_POLL_TIMEOUT_MS) {
+    uint8_t last = 0;
+    for (;;) {
+        if (millis() - t0 >= AF_POLL_TIMEOUT_MS) {
+            break;
+        }
         uint8_t st = 0;
-        if (cam_read_reg(OV5640_CMD_FW_STATUS, &st) && st == OV5640_FW_STATUS_FOCUSED) {
+        bool okr = cam_read_reg(OV5640_CMD_FW_STATUS, &st);
+        if (okr && st == OV5640_FW_STATUS_FOCUSED) {
             af_state_force(&s_af, AF_STATE_FOCUSED);
+            Serial.printf("[%s] AF focused in %ums (0x3029=0x%02X)\n", TAG,
+                          (unsigned)(millis() - t0), st);
             return true;
         }
+        last = okr ? st : 0xFF;
         delay(10);
     }
     af_state_force(&s_af, AF_STATE_TIMEOUT);
-    Serial.printf("[%s] AF timeout %dms -> capture anyway\n", TAG, AF_POLL_TIMEOUT_MS);
+    Serial.printf("[%s] AF timeout %dms -> capture anyway (last 0x3029=0x%02X, 0x00=focusing 0x70=idle 0x7F=fw-not-run)\n",
+                  TAG, AF_POLL_TIMEOUT_MS, last);
     return false;
 }
 
@@ -223,6 +268,7 @@ static void cam_restore_after_capture(void)
     /* 联合检查实时预览开关：若抓拍期间用户已退出拍题页，直接切回 JPEG 待机 */
     if (s_preview_active && preview_pool_is_active()) {
         cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_QVGA);
+        cam_af_continuous();   /* 抓拍完回到预览：恢复持续对焦 */
     } else {
         s_preview_active = false;
         cam_set_format(PIXFORMAT_JPEG, FRAMESIZE_HVGA);
@@ -268,6 +314,7 @@ hal_status_t hal_camera_preview_start(void)
      * OV5640 的 RGB565 是 MSB 先出（大端），与 LV_COLOR_16_SWAP=1 的 LVGL 缓冲同序，
      * 再换一次字节反而把高低字节颠倒 → 颜色变样。 */
     hal_camera_preview_set_swap(false);
+    cam_af_continuous();   /* 预览期间持续对焦（0x04） */
     /* 切完格式先把驱动里残留的旧帧（JPEG 格式）丢掉。
      * 实测：切到 RGB565 后的第一帧还是 JPEG 数据（帧缓冲队列里还是旧格式的），
      * 而 fb->format 已标成 RGB565 → 长度只有 11KB → 被判“意外帧格式”丢弃。
@@ -547,6 +594,7 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
 
     /* 全程保持 RGB565（初始化格式），只把分辨率升到 SVGA，再用 fmt2jpg 压成 JPEG。
        之前运行时切 PIXFORMAT_JPEG 在 OV5640 上不可靠，而且会再次破坏预览。 */
+    const uint32_t cap_t0 = millis();
     s->set_framesize(s, FRAMESIZE_SVGA);
 
     /* 丢弃前 2 帧缓冲，等自动曝光/白平衡稳定；抓第 3 帧。 */
@@ -572,6 +620,13 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
         return HAL_ERR_TIMEOUT;
     }
 
+    /* 诊断（2026-12-16）：抓到的帧到底多大、有没有被截断 —— 识别不准时先看这行。
+     * 驱动帧缓冲是初始化（QVGA）时按 frame_size 分配的，抓拍升 SVGA 后若没跟上，
+     * 这里会看到 len 明显小于 width*height*2。 */
+    Serial.printf("[%s] capture fb: %ux%u fmt=%d len=%u (expect %u)\n", TAG,
+                  (unsigned)fb->width, (unsigned)fb->height, (int)fb->format,
+                  (unsigned)fb->len, (unsigned)(fb->width * fb->height * 2u));
+
     uint8_t *copy = NULL;
     size_t len = 0;
     if (fb->format == PIXFORMAT_RGB565) {
@@ -596,6 +651,9 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
         len = fb->len;
         esp_camera_fb_return(fb);
     }
+
+    Serial.printf("[%s] capture jpeg: %u bytes, total %ums\n", TAG, (unsigned)len,
+                  (unsigned)(millis() - cap_t0));
 
     /* 切回预览分辨率（格式也跟着回去：预览是 RGB565，否则抓拍是裸数据） */
     cam_restore_after_capture();

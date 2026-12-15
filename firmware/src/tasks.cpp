@@ -234,12 +234,18 @@ static void task_camera(void *arg)
                 if (preview_pool_acquire(&idx)) {
                     uint8_t *dst = preview_pool_pixels(idx);
                     static uint32_t grab_cnt = 0;
+                    static uint32_t grab_last_ms = 0;
+                    const uint32_t grab_t0 = millis();
                     if (dst != NULL && hal_camera_preview_grab(dst, PREVIEW_BYTES) == HAL_OK) {
                         preview_pool_commit(idx);
                         grab_cnt++;
                         if (grab_cnt <= 3 || (grab_cnt % 60u) == 0u) {
-                            Serial.printf("[%s] preview frame #%u committed (idx=%u)\n", TAG,
-                                          (unsigned)grab_cnt, (unsigned)idx);
+                            /* 诊断（2026-12-16）：grab 耗时 + 帧间隔 —— 判断「画面慢」是取帧慢还是渲染慢 */
+                            Serial.printf("[%s] preview frame #%u committed (idx=%u) grab=%ums interval=%ums\n",
+                                          TAG, (unsigned)grab_cnt, (unsigned)idx,
+                                          (unsigned)(millis() - grab_t0),
+                                          grab_last_ms ? (unsigned)(millis() - grab_last_ms) : 0u);
+                            grab_last_ms = millis();
                         }
                     } else {
                         preview_pool_give_back(idx);

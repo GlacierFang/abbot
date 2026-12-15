@@ -702,8 +702,11 @@ static void ui_page_action(ui_page_t page)
         }
         break;
     case PAGE_SOLVE_RESULT:
-        /* 识物结果没有追问问答：短按不再起录音（拍题结果照旧）。 */
         if (ui_pages_result_is_identify()) {
+            /* 识物结果：短按 = 重新拍照（回相机页，保持识物模式）。 */
+            s_identify_next = true;
+            ui_pages_camera_set_identify(true);
+            ui_router_go(PAGE_CAMERA);
             break;
         }
         ui_voice_enter("RESULT", "", "");

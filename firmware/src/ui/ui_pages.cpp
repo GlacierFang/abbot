@@ -473,6 +473,9 @@ static lv_obj_t *s_camera_tip = NULL;
 static bool s_camera_identify = false;   /* true = 拍照识物（不是拍题导学） */
 static lv_obj_t *s_camera_busy = NULL;
 static int s_camera_busy_flag = 0;
+static lv_obj_t *s_camera_mask = NULL;   /* 提交中遮罩（盖住冻结的取景画面） */
+static lv_obj_t *s_camera_title = NULL;  /* 标题：拍题导学 / 拍照识物 */
+static bool s_camera_frozen = false;     /* true = 提交中，不再接收新预览帧 */
 static lv_img_dsc_t s_preview_dsc[2];
 static uint8_t s_preview_desc = 0;
 static uint8_t s_preview_shown = 0;
@@ -491,7 +494,9 @@ static bool s_af_started = false;
 #define UI_AF_COLOR_FOCUSING lv_color_hex(0xEAB308)
 
 #define UI_AF_PREVIEW_CX 160
-#define UI_AF_PREVIEW_CY (PREVIEW_H / 2)
+/* 2026-12-16：取景框下移到标题下面（原来贴着顶，标题都没地方放，页面丑）。 */
+#define UI_CAMERA_PREVIEW_Y 34
+#define UI_AF_PREVIEW_CY (UI_CAMERA_PREVIEW_Y + PREVIEW_H / 2)
 
 static lv_obj_t *s_home_label[UI_HOME_ICON_COUNT];
 static lv_obj_t *s_home_sel_frame = NULL;
@@ -1162,6 +1167,12 @@ static void ui_build_camera(lv_obj_t *content)
         s_preview_dsc[i].data = NULL;
         s_preview_dsc[i].data_size = PREVIEW_BYTES;
     }
+
+    /* 2026-12-16 界面重排：标题 + 圆角取景框 + 提示，替换原来贴顶的裸图。 */
+    lv_obj_t *title = ui_make_title(content, "拍题导学");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
+    s_camera_title = title;
+
     lv_obj_t *img = lv_img_create(content);
     /* ⚠ 不要在这里用 data==NULL 的 dsc 调 lv_img_set_src：
        LVGL 的 lv_img_decoder_get_info 对 variable 源遇到 data==NULL 会直接
@@ -1169,9 +1180,12 @@ static void ui_build_camera(lv_obj_t *content)
        这种对象可能再也画不出来。等第一帧真到了再 set_src。 */
     lv_obj_set_size(img, PREVIEW_W, PREVIEW_H);
     lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_radius(img, 14, 0);
+    lv_obj_set_style_clip_corner(img, true, 0);
     lv_obj_set_style_border_width(img, 2, 0);
     lv_obj_set_style_border_color(img, UI_C_ACCENT, 0);
-    lv_obj_align(img, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_border_opa(img, LV_OPA_40, 0);
+    lv_obj_align(img, LV_ALIGN_TOP_MID, 0, UI_CAMERA_PREVIEW_Y);
     s_camera_img = img;
 
     lv_obj_t *box = lv_obj_create(content);
@@ -1179,28 +1193,55 @@ static void ui_build_camera(lv_obj_t *content)
     lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(box, 3, 0);
     lv_obj_set_style_border_color(box, UI_AF_COLOR_FOCUSING, 0);
+    lv_obj_set_style_radius(box, 10, 0);
+    lv_obj_set_style_pad_all(box, 0, 0);
     lv_obj_set_pos(box, UI_AF_PREVIEW_CX - UI_AF_BOX_W_FOCUSING / 2,
                    UI_AF_PREVIEW_CY - UI_AF_BOX_H_FOCUSING / 2);
     lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
     s_af_box = box;
 
+    /* 提交中遮罩：盖住取景画面（画面已冻结），中间转圈 + 文案 */
+    lv_obj_t *mask = lv_obj_create(content);
+    lv_obj_set_size(mask, PREVIEW_W, PREVIEW_H);
+    lv_obj_set_style_radius(mask, 14, 0);
+    lv_obj_set_style_clip_corner(mask, true, 0);
+    lv_obj_set_style_bg_color(mask, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(mask, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(mask, 0, 0);
+    lv_obj_set_style_pad_all(mask, 0, 0);
+    lv_obj_align(mask, LV_ALIGN_TOP_MID, 0, UI_CAMERA_PREVIEW_Y);
+    lv_obj_add_flag(mask, LV_OBJ_FLAG_HIDDEN);
+    s_camera_mask = mask;
+
+    lv_obj_t *spin = lv_spinner_create(mask, 1000, 60);
+    lv_obj_set_size(spin, 40, 40);
+    lv_obj_align(spin, LV_ALIGN_CENTER, 0, -18);
+    lv_obj_set_style_arc_width(spin, 4, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(spin, 4, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(spin, lv_color_hex(0xFFFFFF), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(spin, LV_OPA_40, LV_PART_MAIN);
+
+    lv_obj_t *busy = lv_label_create(mask);
+    lv_label_set_text(busy, "正在识别题目…");
+    lv_obj_set_style_text_color(busy, UI_C_ON_DARK, 0);
+    lv_obj_set_style_text_font(busy, &s_font_title, 0);
+    lv_obj_align(busy, LV_ALIGN_CENTER, 0, 30);
+    s_camera_busy = busy;
+
     lv_obj_t *tip = ui_make_label(content, "把题目放进取景框，保持平稳", false);
     ui_center_label(tip);
-    lv_obj_align(tip, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_align(tip, LV_ALIGN_TOP_MID, 0, UI_CAMERA_PREVIEW_Y + PREVIEW_H + 12);
+    lv_obj_set_style_text_color(tip, UI_C_SUBTEXT, 0);
     s_camera_tip = tip;
-
-    lv_obj_t *busy = ui_make_label(content, "正在识别题目…", false);
-    ui_center_label(busy);
-    lv_obj_align(busy, LV_ALIGN_BOTTOM_MID, 0, -8);
-    lv_obj_set_style_text_color(busy, UI_C_ACCENT, 0);
-    lv_obj_add_flag(busy, LV_OBJ_FLAG_HIDDEN);
-    s_camera_busy = busy;
 }
 
-/** 这次进拍照页是「识物」还是「拍题」—— 底部提示/忙碌文案跟着换。 */
+/** 这次进拍照页是「识物」还是「拍题」—— 标题/提示/忙碌文案跟着换。 */
 void ui_pages_camera_set_identify(bool on)
 {
     s_camera_identify = on;
+    if (s_camera_title != NULL) {
+        lv_label_set_text(s_camera_title, on ? "拍照识物" : "拍题导学");
+    }
     if (s_camera_tip != NULL) {
         lv_label_set_text(s_camera_tip, on ? "把要认的东西放进取景框" : "把题目放进取景框，保持平稳");
     }
@@ -1211,11 +1252,14 @@ void ui_pages_camera_set_identify(bool on)
 
 void ui_pages_camera_set_busy(int busy)
 {
-    if (s_camera_busy != NULL) {
+    /* 提交中：冻结取景（不再接收新预览帧，画面停在拍摄那一刻），
+     * 在冻结画面上盖半透明遮罩 + 转圈 + 「正在识别…」。 */
+    if (s_camera_mask != NULL) {
         if (busy) {
-            lv_obj_clear_flag(s_camera_busy, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_camera_mask, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_camera_mask);
         } else {
-            lv_obj_add_flag(s_camera_busy, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_camera_mask, LV_OBJ_FLAG_HIDDEN);
         }
     }
     if (s_camera_tip != NULL) {
@@ -1225,6 +1269,7 @@ void ui_pages_camera_set_busy(int busy)
             lv_obj_clear_flag(s_camera_tip, LV_OBJ_FLAG_HIDDEN);
         }
     }
+    s_camera_frozen = (busy != 0);
     s_camera_busy_flag = (busy != 0);
 }
 
@@ -1275,6 +1320,7 @@ void ui_pages_camera_enter(void)
     s_af_poll_tick = 0;
     s_af_timeout_shown = false;
     s_af_started = false; /* AF 等相机任务把驱动拉起来后再触发 */
+    s_camera_frozen = false;
     preview_pool_set_active(true);
 }
 
@@ -1290,6 +1336,10 @@ void ui_pages_camera_leave(void)
 void ui_pages_camera_tick(void)
 {
     uint8_t idx = 0;
+    /* 提交中：画面冻结在拍摄那一刻，新帧不再上屏 */
+    if (s_camera_frozen) {
+        return;
+    }
     if (!preview_pool_take(&idx)) {
         return;
     }
@@ -1354,6 +1404,12 @@ static void ui_solve_apply_identify(void)
     if (s_solve_title != NULL) {
         lv_label_set_text(s_solve_title, s_solve_identify ? "识别结果" : "解题步骤");
     }
+    /* 底栏提示跟着模式走：识物短按重拍（识物没有追问）。 */
+    if (s_pages[PAGE_SOLVE_RESULT].hint != NULL) {
+        ui_set_hint_text(s_pages[PAGE_SOLVE_RESULT].hint,
+                         s_solve_identify ? "上下滚动 | 短按重拍 | 长按退出"
+                                          : "上下滚动 | 短按追问 | 长按退出");
+    }
     if (s_solve_question != NULL) {
         if (s_solve_identify) {
             lv_obj_add_flag(s_solve_question, LV_OBJ_FLAG_HIDDEN);
@@ -1386,6 +1442,14 @@ static void ui_build_solve_result(lv_obj_t *content)
     lv_obj_t *title = ui_make_title(content, "解题步骤");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
     s_solve_title = title;
+    /* 标题下加一条强调色短横线，比光秃秃一行字精神一点 */
+    lv_obj_t *bar = lv_obj_create(content);
+    lv_obj_set_size(bar, 48, 3);
+    lv_obj_set_style_bg_color(bar, UI_C_ACCENT, 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(bar, 0, 0);
+    lv_obj_set_style_radius(bar, 2, 0);
+    lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 26);
 
     int i;
     for (i = 0; i < UI_SOLVE_LINES; i++) {
@@ -2924,7 +2988,7 @@ static const char *s_page_hints[PAGE_COUNT] = {
     [PAGE_SUBJECT_LIST] = "上下选择 | 短按进入 | 长按退出",
     [PAGE_CARD_STUDY]   = "左右翻卡 | 短按选择 | 长按退出",
     [PAGE_CAMERA]       = "短按拍照 | 长按退出",
-    [PAGE_SOLVE_RESULT] = "上下滚动 | 短按确定 | 长按退出",
+    [PAGE_SOLVE_RESULT] = "上下滚动 | 短按追问 | 长按退出",
     [PAGE_KEYBOARD]     = "方向键选择 | 短按输入 | 长按退出",
     [PAGE_OTA]          = "上下选择 | 短按确定 | 长按退出",
     [PAGE_POMODORO]     = "方向键选择 | 短按确认 | 长按退出",
