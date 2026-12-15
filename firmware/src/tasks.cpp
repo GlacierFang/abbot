@@ -740,7 +740,6 @@ static void task_net_worker(void *arg)
         net_request_t req = {};
         bool got = (q != NULL) && (xQueueReceive(q, &req, pdMS_TO_TICKS(100)) == pdTRUE);
 
-        net_wifi_service_shutdown();
         net_wifi_service_connect();
         net_wifi_connect_poll();
         net_wifi_service_scan();

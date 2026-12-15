@@ -260,17 +260,6 @@ void net_poll_device_status(void);
  */
 bool net_get_device_status(net_device_status_t *out);
 
-/* ---------- 关机：停 Wi-Fi（doc/02 §3.6 关机契约） ----------
- *
- * 跨核铁律同 §4.1：UI 核（Core 1）只发请求，网络任务（Core 0）执行关射频。
- * 关射频**不动 NVS 里保存的 SSID/密码** —— 深睡唤醒后照常自动重连。
- */
-
-/** UI 核调用：请求关机时停 Wi-Fi（幂等；只置标志，不碰 WiFi 驱动）。 */
-void net_wifi_request_shutdown(void);
-/** 网络任务调用：执行挂起的停 Wi-Fi 请求。返回 true = 本轮真的关了射频。 */
-bool net_wifi_service_shutdown(void);
-
 /* ===================== 登记与时间 ===================== */
 bool net_sync_ntp_time(void);
 

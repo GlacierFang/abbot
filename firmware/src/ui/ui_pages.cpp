@@ -1565,7 +1565,6 @@ static void ui_build_settings(lv_obj_t *content)
     s_storage_value_label = val;
     ui_pages_grid_add(PAGE_SETTINGS, "休眠时间", &val);
     s_sleep_value_label = val;
-    ui_pages_grid_add(PAGE_SETTINGS, "关机", NULL);
 
     ui_levels_load();
     if (s_city_value_label != NULL) {
@@ -3076,43 +3075,6 @@ static void ui_cursor_render(ui_page_t page)
     }
 }
 
-/* ===================== 关机项（doc/02 §3.6 关机契约） ===================== */
-
-static void ui_settings_shutdown_set_text(const char *text)
-{
-    if (text == NULL) {
-        return;
-    }
-    if (s_grid_cols[PAGE_SETTINGS] > 0) {
-        ui_pages_grid_set_text(PAGE_SETTINGS, UI_SETTINGS_SHUTDOWN_ITEM, text);
-        ui_pages_grid_render(PAGE_SETTINGS);
-        return;
-    }
-    if (s_item_count[PAGE_SETTINGS] <= UI_SETTINGS_SHUTDOWN_ITEM) {
-        return;
-    }
-    ui_item_t *item = &s_items[PAGE_SETTINGS][UI_SETTINGS_SHUTDOWN_ITEM];
-    if (item->label == NULL) {
-        return;
-    }
-    snprintf(item->text, UI_ITEM_TEXT_MAX, "%s", text);
-    ui_cursor_render(PAGE_SETTINGS);
-}
-
-void ui_pages_settings_shutdown_armed(bool armed)
-{
-    ui_settings_shutdown_set_text(armed ? "关机（长按确认）" : "关机");
-}
-
-#define UI_ACTION_SHUTDOWN 100
-
-void ui_pages_settings_shutdown_confirm(void)
-{
-    ui_confirm_open("关机？", "设备将进入休眠；按摇杆中心键可唤醒。", "关机", "取消",
-                    UI_ACTION_SHUTDOWN);
-}
-
-
 /* 设置页「休眠时间」显示：0 显示「关闭」，其余显示「N 分钟」 */
 void ui_pages_settings_sleep_text(int minutes)
 {
@@ -3126,14 +3088,6 @@ void ui_pages_settings_sleep_text(int minutes)
         snprintf(buf, sizeof(buf), "%d 分钟", minutes);
         lv_label_set_text(s_sleep_value_label, buf);
     }
-}
-
-void ui_pages_settings_shutdown_status(const char *text)
-{
-    if (text == NULL) {
-        return;
-    }
-    ui_settings_shutdown_set_text(text);
 }
 
 int ui_pages_cursor_move(ui_page_t page, int delta)

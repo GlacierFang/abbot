@@ -23,7 +23,6 @@
 #include "ui_error.h"
 #include "ui_pages.h"
 #include "ui_ota_page.h"
-#include "ui_shutdown.h"
 #include "ui_weather.h"
 #include "wifi_model.h"
 #include "voice_capture.h"
@@ -594,10 +593,6 @@ static void ui_page_action(ui_page_t page)
             ui_pages_storage_enter();
             ui_router_go(PAGE_STORAGE);
             break;
-        case 7:
-            /* 单击 → 弹出确认框（确定/取消），不再要求长按。 */
-            ui_pages_settings_shutdown_confirm();
-            break;
         case 6: {
             /* 休眠时长：1/3/5/10/30/60 分钟 → 关闭，循环。 */
             static const int kChoices[] = {1, 3, 5, 10, 30, 60, 0};
@@ -1038,13 +1033,8 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
             int choice = ui_confirm_select();
             if (choice == UI_CONFIRM_CHOICE_OK) {
                 int pending = ui_confirm_pending_action();
-                if (pending == 100) {
-                    ui_shutdown_request();
-                    ui_shutdown_confirm();
-                } else {
-                    /* 确定：执行待办操作（存储卡页的格式化 / 恢复出厂） */
-                    ui_pages_storage_commit(pending);
-                }
+                /* 确定：执行待办操作（存储卡页的格式化 / 恢复出厂） */
+                ui_pages_storage_commit(pending);
             }
             break;
         }
@@ -1106,11 +1096,6 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
         ui_page_side(s_current, (gesture == GESTURE_LEFT) ? -1 : 1);
         break;
     case GESTURE_LONG:
-        if (s_current == PAGE_SETTINGS && ui_shutdown_armed() &&
-            ui_pages_cursor_index(s_current) == UI_SETTINGS_SHUTDOWN_ITEM) {
-            ui_shutdown_confirm();
-            break;
-        }
         if (s_in_book) {
             switch (s_current_book) {
             case PAGE_READER:
@@ -1304,14 +1289,6 @@ void ui_router_tick(void)
         s_status_next_ms = now + 1000;
         ui_status_refresh();
     }
-
-    if (ui_shutdown_armed()) {
-        if (s_current != PAGE_SETTINGS ||
-            ui_pages_cursor_index(s_current) != UI_SETTINGS_SHUTDOWN_ITEM) {
-            ui_shutdown_cancel();
-        }
-    }
-    ui_shutdown_tick(now);
 
     if (s_overlay_visible[OVERLAY_TOAST] &&
         (uint32_t)(now - s_toast_shown_at) >= TOAST_AUTO_HIDE_MS) {

@@ -147,7 +147,7 @@ static int s_host_sleep_minutes = 10;
 void hal_power_set_sleep_minutes(int minutes) { s_host_sleep_minutes = minutes; }
 int hal_power_get_sleep_minutes(void) { return s_host_sleep_minutes; }
 hal_status_t hal_recover_after_sleep(void) { return HAL_OK; }
-/* 关机复用休眠路径后 ui_shutdown 会请求整屏重绘；host 只画界面，给个空实现。 */
+/* 休眠/唤醒路径会请求整屏重绘；host 只画界面，给个空实现。 */
 void hal_display_request_redraw(void) {}
 void hal_display_note_redraw_done(void) {}
 void hal_display_note_redraw_if_requested(void) {}
@@ -1083,7 +1083,6 @@ nc_status_t nc_base64_encode(const uint8_t *in, size_t len, char *out, size_t ou
 
 #include "net_api.h"
 
-void net_wifi_request_shutdown(void) {}
 bool net_clock_is_unverified(void) { return false; }
 
 /* ------------------------------------------------------------------ 模拟设备状态
