@@ -1364,8 +1364,20 @@ static void ui_build_solve_result(lv_obj_t *content)
     ui_use_reading_font(q);
     s_solve_question = q;
 
-    lv_obj_t *menu = ui_make_list_item(content, "> [ 口述你的思路 ]", NULL);
-    lv_obj_align(menu, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_t *menu = ui_make_list_item(content, "口述你的思路", NULL);
+    lv_obj_set_size(menu, 280, 44);
+    lv_obj_align(menu, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_set_style_bg_color(menu, UI_C_SELECT, 0);
+    lv_obj_set_style_bg_opa(menu, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(menu, 12, 0);
+    lv_obj_set_style_border_width(menu, 2, 0);
+    lv_obj_set_style_border_color(menu, UI_C_ACCENT, 0);
+    lv_obj_t *menu_label = lv_obj_get_child(menu, 0);
+    if (menu_label != NULL) {
+        lv_obj_set_width(menu_label, 268);
+        lv_obj_set_style_text_align(menu_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(menu_label, UI_C_ACCENT, 0);
+    }
 
     ui_solve_set_body("1. 先圈出已知条件\n2. 找出它们之间的联系\n3. 一步一步往下推\n4. 回头检查每一步");
 }
@@ -4281,10 +4293,15 @@ static void ui_book_menu_render(void)
             snprintf(text, sizeof(text), "返回书架");
             break;
         }
-        char line[96];
-        snprintf(line, sizeof(line), "%s%s", (i == s_book_menu_sel) ? "> " : "  ", text);
-        lv_obj_t *row = ui_make_label(content, line, false);
-        lv_obj_align(row, LV_ALIGN_TOP_LEFT, 0, 56 + i * 40);
+        lv_obj_t *row = ui_make_label(content, text, false);
+        bool sel = (i == s_book_menu_sel);
+        lv_obj_set_width(row, 300);
+        lv_obj_set_pos(row, 6, 52 + i * 44);
+        lv_obj_set_style_pad_all(row, 10, 0);
+        lv_obj_set_style_radius(row, 10, 0);
+        lv_obj_set_style_bg_opa(row, sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(row, UI_C_SELECT, 0);
+        lv_obj_set_style_text_color(row, sel ? UI_C_ACCENT : UI_C_TEXT, 0);
     }
 }
 
@@ -4407,11 +4424,15 @@ static void ui_book_toc_render(void)
         if (idx >= s_chapter_count) {
             break;
         }
-        char line[64];
-        snprintf(line, sizeof(line), "%s%s", (idx == s_book_toc_sel) ? "> " : "  ",
-                 s_toc_titles[i]);
-        lv_obj_t *row = ui_make_label(content, line, false);
-        lv_obj_align(row, LV_ALIGN_TOP_LEFT, 0, 56 + i * 40);
+        lv_obj_t *row = ui_make_label(content, s_toc_titles[i], false);
+        bool sel = (idx == s_book_toc_sel);
+        lv_obj_set_width(row, 300);
+        lv_obj_set_pos(row, 6, 52 + i * 40);
+        lv_obj_set_style_pad_all(row, 6, 0);
+        lv_obj_set_style_radius(row, 8, 0);
+        lv_obj_set_style_bg_opa(row, sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(row, UI_C_SELECT, 0);
+        lv_obj_set_style_text_color(row, sel ? UI_C_ACCENT : UI_C_TEXT, 0);
         ui_use_reading_font(row);
     }
 }
