@@ -249,6 +249,9 @@ void ui_book_guard_parse(const char *json, size_t len, ui_book_guard_t *out)
             out->curfew.start_min = sa;
             out->curfew.end_min = eb;
             out->curfew.valid = true;
+        } else if (a[0] == 0 && b[0] == 0) {
+            /* curfew_window: [] 或 ["",""] → 显式关闭休息锁 */
+            out->curfew.valid = false;
         }
     }
 

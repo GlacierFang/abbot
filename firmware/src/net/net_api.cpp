@@ -2069,12 +2069,51 @@ static bool net_download_one(const char *rel_path, const char *token, const char
     return true;
 }
 
+/* 服务端下发的阅读护栏（reading_guard）合并进 /config/profile.json：
+ * 把新字段插到对象最前面（解析器取第一个同名键），已有其它档案字段原样保留。 */
+static void net_apply_reading_guard(const char *json, size_t len)
+{
+    const char *obj = NULL;
+    size_t obj_len = 0;
+    if (nr_json_get_object(json, len, "reading_guard", &obj, &obj_len) != 0) {
+        return;
+    }
+    char cs[16] = { 0 };
+    char ce[16] = { 0 };
+    nr_json_get_string(obj, obj_len, "curfew_start", cs, sizeof cs);
+    nr_json_get_string(obj, obj_len, "curfew_end", ce, sizeof ce);
+    int lim = nr_json_get_int(obj, obj_len, "daily_limit_min", 45);
+    char snippet[128];
+    if (cs[0] != 0 && ce[0] != 0) {
+        snprintf(snippet, sizeof snippet, "\"curfew_window\":[\"%s\",\"%s\"],\"daily_book_limit_min\":%d", cs, ce, lim);
+    } else {
+        snprintf(snippet, sizeof snippet, "\"curfew_window\":[],\"daily_book_limit_min\":%d", lim);
+    }
+    static char old[1024];
+    uint32_t n = 0;
+    if (ui_data_read_text(UI_DATA_PATH_PROFILE, old, sizeof old, &n) != UI_DATA_OK || n < 2) {
+        return;
+    }
+    if (strstr(old, snippet) != NULL) {
+        return;   /* 已是最新，不重复写卡 */
+    }
+    const char *brace = strchr(old, 123);
+    if (brace == NULL) {
+        return;
+    }
+    static char out[1280];
+    size_t head = (size_t)(brace - old) + 1;
+    snprintf(out, sizeof out, "%.*s%s,%s", (int)head, old, snippet, brace + 1);
+    ui_data_write_text(UI_DATA_PATH_PROFILE, out, (uint32_t)strlen(out));
+}
+
 bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
 {
     if (bootstrap_json == NULL || len == 0) {
         return false;
     }
     bool parsed = false;
+    net_apply_reading_guard(bootstrap_json, len);
 
     /* 课表是对象，不是数组 */
     const char *obj = NULL;

@@ -275,7 +275,12 @@ async def api_register(req: Request):
             "payload": json.dumps(
                 {
                     "device_secret": secret_hex,
-                    "server_time": int(time.time()),
+                    "reading_guard": {
+            "curfew_start": str((settings.section("reading") or {}).get("curfew_start") or ""),
+            "curfew_end": str((settings.section("reading") or {}).get("curfew_end") or ""),
+            "daily_limit_min": int((settings.section("reading") or {}).get("daily_limit_min") or 0),
+        },
+        "server_time": int(time.time()),
                     "registered": created,
                 },
                 ensure_ascii=False,
@@ -971,6 +976,28 @@ async def admin_config_post(req: Request):
             raw.setdefault("quota", {})["daily_limit"] = int(data["daily_quota"])
         except (TypeError, ValueError):
             return JSONResponse({"ok": False, "msg": "配额要填数字"}, status_code=400)
+    # 阅读护栏（强制休息时段 / 每日阅读上限）
+    if "reading_curfew_start" in data or "reading_curfew_end" in data:
+        import re as _re
+        rd = raw.setdefault("reading", {})
+        a = str(data.get("reading_curfew_start") or "").strip()
+        b = str(data.get("reading_curfew_end") or "").strip()
+        def _ok_hhmm(x: str) -> bool:
+            return x == "" or bool(_re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", x))
+        if not _ok_hhmm(a) or not _ok_hhmm(b):
+            return JSONResponse({"ok": False, "msg": "休息时间格式要 HH:MM"}, status_code=400)
+        if (a == "") != (b == ""):
+            return JSONResponse({"ok": False, "msg": "休息起止要么都填，要么都留空"}, status_code=400)
+        rd["curfew_start"] = a
+        rd["curfew_end"] = b
+    if "reading_daily_limit_min" in data:
+        try:
+            lim = int(data["reading_daily_limit_min"])
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "msg": "阅读上限要填数字"}, status_code=400)
+        if lim < 0 or lim > 1440:
+            return JSONResponse({"ok": False, "msg": "阅读上限 0~1440 分钟"}, status_code=400)
+        raw.setdefault("reading", {})["daily_limit_min"] = lim
     if not settings.save(raw):
         return JSONResponse({"ok": False, "msg": "保存失败"}, status_code=500)
     return JSONResponse({"ok": True, "msg": "已保存并生效"})

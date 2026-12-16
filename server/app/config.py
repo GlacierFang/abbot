@@ -60,6 +60,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "keep_versions": 5,
         "magic": "e9",
     },
+    "reading": {
+        "curfew_start": "22:00",
+        "curfew_end": "06:30",
+        "daily_limit_min": 45,
+    },
     "weather": {
         "city": "北京",
         "latitude": 39.9042,

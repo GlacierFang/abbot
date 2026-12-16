@@ -131,6 +131,14 @@
       <input id="cfgKey" type="password" placeholder="sk-••••••••••••">
       <label>每日深度导学配额</label>
       <input id="cfgQuota" type="number" min="0" max="999">
+      <h2 style="margin-top:18px">阅读护栏</h2>
+      <p class="sub" style="margin:0 0 8px">电子书阅读的强制休息时段与每日上限；休息起止留空 = 不启用休息锁。</p>
+      <label>休息时段开始（HH:MM）</label>
+      <input id="cfgCurfewStart" placeholder="22:00">
+      <label>休息时段结束（HH:MM）</label>
+      <input id="cfgCurfewEnd" placeholder="06:30">
+      <label>每日阅读上限（分钟，0 = 不限）</label>
+      <input id="cfgReadLimit" type="number" min="0" max="1440">
       <div class="msg" id="cfgMsg"></div>
       <div class="row" style="margin-top:12px"><button id="cfgSaveBtn" onclick="saveConfig()">保存并生效</button></div>
     </div>
@@ -435,10 +443,17 @@ async function loadConfig(){
   $('cfgText').value = (c.ai && c.ai.text_model) || '';
   $('cfgVision').value = (c.ai && c.ai.vision_model) || '';
   $('cfgQuota').value = (c.quota && c.quota.daily_limit) || '';
+  const rd = c.reading || {};
+  $('cfgCurfewStart').value = rd.curfew_start || '';
+  $('cfgCurfewEnd').value = rd.curfew_end || '';
+  $('cfgReadLimit').value = (rd.daily_limit_min !== undefined && rd.daily_limit_min !== null) ? rd.daily_limit_min : '';
 }
 async function saveConfig(){
   const btn = $('cfgSaveBtn');
   const body = {api_base_url:$('cfgBase').value, text_model:$('cfgText').value, vision_model:$('cfgVision').value, daily_quota:parseInt($('cfgQuota').value||'0',10)};
+  body.reading_curfew_start = ($('cfgCurfewStart').value || '').trim();
+  body.reading_curfew_end = ($('cfgCurfewEnd').value || '').trim();
+  body.reading_daily_limit_min = parseInt($('cfgReadLimit').value || '0', 10);
   await withBusyButton(btn, '⟳ 保存中…', async ()=>{
     const r = await api('/admin/api/config', {method:'POST', body:body});
     if(r.j.ok){ btnOk(btn,'✓ 已保存并生效'); show($('cfgMsg'), r.j.msg||'已保存','ok'); loadStatus(); }
