@@ -2136,7 +2136,8 @@ static void net_apply_reading_guard(const char *json, size_t len)
     }
     static char old[1024];
     uint32_t n = 0;
-    if (ui_data_read_text(UI_DATA_PATH_PROFILE, old, sizeof old, &n) != UI_DATA_OK || n < 2) {
+    int prc = ui_data_read_text(UI_DATA_PATH_PROFILE, old, sizeof old, &n);   /* 返回字节数，不是 UI_DATA_OK */
+    if (prc <= 0 || n < 2) {
         return;
     }
     if (strstr(old, snippet) != NULL) {

@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.43"  /* 书架每次重读阅读护栏配置（免重启生效） */
+#define NET_FW_VERSION "1.0.44"  /* 修 reading_guard 合并：ui_data_read_text 返回值判断 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
