@@ -471,7 +471,7 @@ static uint64_t storage_free_bytes(void)
  * 启动时（scaffold 完成、还没有任何写者）统一清一次：
  *   - 所有 *.tmp —— 纯垃圾（正式文件还在 / 缺失时已由自愈逻辑补好）；
  *   - 与正式文件同名的 *.bak —— 正式文件在，兜底那份就没用了；
- *   - /cache/tts/* —— 语音改为边下边播后不再落盘，这个目录整体退役；
+ *   - /cache/tts 下的文件 —— 语音改为边下边播后不再落盘，这个目录整体退役；
  *   - /cache/voice_tmp.wav —— 旧语音临时文件（AUDIO_TMP_PATH）。
  */
 static int s_sweep_removed = 0;
