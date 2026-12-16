@@ -73,6 +73,8 @@ public:
     static bool mode(wifi_mode_t m);
     bool setAutoReconnect(bool autoReconnect);
     bool setSleep(bool enabled);
+    bool reconnect();
+    bool disconnect(bool wifioff = false, bool eraseap = false);
     wl_status_t begin(const char *ssid, const char *passphrase = nullptr,
                       int32_t channel = 0, const uint8_t *bssid = nullptr, bool connect = true);
     static wl_status_t status();

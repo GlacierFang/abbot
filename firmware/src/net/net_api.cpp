@@ -466,6 +466,49 @@ static bool net_load_secret(uint8_t secret[NC_SECRET_LEN])
  * 需要管理台「解绑」后重新登记（这是合理的：清 NVS 等于换了一台设备）。
  */
 /* 本地已装书单（JSON 数组，书名去掉后缀）：上报服务端，已在本地的书不再下发。 */
+/* 本地已装学科包清单（JSON 数组）：/subjects 下有 meta.json 的子目录就是包。
+ * net 任务不直接扫盘，走 ui_data_list_files / ui_data_file_exists（存储队列）。 */
+static const char *net_local_packs_json(void)
+{
+    static char j[512];
+    static ui_data_file_t files[UI_DATA_MAX_FILES];
+    uint32_t n = 0;
+    size_t off = 1;
+    j[0] = 91;
+    if (ui_data_list_files("/subjects", files, UI_DATA_MAX_FILES, &n) == UI_DATA_OK) {
+        for (uint32_t i = 0; i < n; i++) {
+            const char *name = files[i].name;
+            size_t len = strlen(name);
+            if (len == 0 || len >= 56) {
+                continue;
+            }
+            if (len > 5 && strcasecmp(name + len - 5, ".json") == 0) {
+                continue;
+            }
+            char meta[96];
+            snprintf(meta, sizeof meta, "/subjects/%s/meta.json", name);
+            if (ui_data_file_exists(meta) != UI_DATA_OK) {
+                continue;
+            }
+            if (off + len + 8 >= sizeof j) {
+                break;
+            }
+            if (off > 1) {
+                j[off++] = 44;
+            }
+            j[off++] = 34;
+            memcpy(j + off, name, len);
+            off += len;
+            j[off++] = 34;
+        }
+    }
+    j[off++] = 93;
+    j[off] = 0;
+    return j;
+}
+
+/* 本地已装学科包清单（JSON 数组）：/subjects 下有 meta.json 的子目录就是包。 */
+
 static const char *net_local_books_json(void)
 {
     static char j[768];
@@ -2064,8 +2107,10 @@ static bool net_download_one(const char *rel_path, const char *token, const char
     bool dl_ok = net_is_epub_path(rel_path) ? net_stream_download_to_card(url, dev_path) : net_download_signed_asset(url, dev_path, NULL);
     if (!dl_ok) {
         Serial.printf("[%s] 下载失败：%s\n", NET_TAG, dev_path);
+        net_net_note_result(false);
         return false;
     }
+    net_net_note_result(true);
     return true;
 }
 
@@ -2559,7 +2604,7 @@ bool net_sync_bootstrap_auto(int *out_biz_code, char **out_resp_json)
     const char *city = net_get_city();
     const char *city_code = net_get_city_code();
     int need = nr_build_bootstrap_plain_ex(net_device_id(), NET_FW_VERSION, (int)soc, 0,
-                                           "[]", net_local_books_json(), city, city_code, NULL, 0);
+                                           net_local_packs_json(), net_local_books_json(), city, city_code, NULL, 0);
     if (need <= 0) {
         return false;
     }
@@ -2568,7 +2613,7 @@ bool net_sync_bootstrap_auto(int *out_biz_code, char **out_resp_json)
         return false;
     }
     if (nr_build_bootstrap_plain_ex(net_device_id(), NET_FW_VERSION, (int)soc, 0,
-                                    "[]", net_local_books_json(), city, city_code, plain, (size_t)need) < 0) {
+                                    net_local_packs_json(), net_local_books_json(), city, city_code, plain, (size_t)need) < 0) {
         free(plain);
         return false;
     }
@@ -2698,3 +2743,45 @@ bool net_study_voice(const char *context_page, const char *pack_id, const char *
     return ok;
 }
 
+
+/* ---------- 网络失败计数 + WiFi 自愈 ---------- */
+static int g_net_fail_streak = 0;
+static uint32_t g_last_wifi_reset_ms = 0;
+
+void net_net_note_result(bool ok)
+{
+    if (ok) {
+        g_net_fail_streak = 0;
+        return;
+    }
+    g_net_fail_streak++;
+    if (g_net_fail_streak >= 3 && (uint32_t)(millis() - g_last_wifi_reset_ms) > 30000u) {
+        g_last_wifi_reset_ms = millis();
+        g_net_fail_streak = 0;
+        Serial.printf("[%s] 连续网络失败 -> 重连 WiFi\n", NET_TAG);
+        WiFi.disconnect();
+        delay(50);
+        WiFi.reconnect();
+    }
+}
+
+void net_wifi_watchdog(void)
+{
+    static uint32_t last_ms = 0;
+    static bool was_down = false;
+    uint32_t now = millis();
+    if ((uint32_t)(now - last_ms) < 10000u) {
+        return;
+    }
+    last_ms = now;
+    if (WiFi.status() != WL_CONNECTED) {
+        if (!was_down) {
+            was_down = true;
+            Serial.printf("[%s] WiFi 断开 -> 自动重连\n", NET_TAG);
+        }
+        net_wifi_init_auto_connect();
+    } else if (was_down) {
+        was_down = false;
+        Serial.printf("[%s] WiFi 已恢复连接\n", NET_TAG);
+    }
+}

@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.41"  /* 管理台可配阅读护栏（休息时段/每日上限）并下发设备 */
+#define NET_FW_VERSION "1.0.42"  /* 上报 local_packs 停止重复下载 + WiFi 断线/DNS 自愈 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
@@ -224,6 +224,11 @@ uint32_t net_wifi_scan_seq(void);
 bool net_wifi_submit_connect(const char *ssid, const char *password);
 /** 网络任务调用：取走连接请求并发起连接（非阻塞）。返回 true = 处理了一个请求。 */
 bool net_wifi_service_connect(void);
+void net_net_note_result(bool ok);
+void net_wifi_watchdog(void);
+/* 网络失败计数（连续 3 次触发 WiFi 重连） / WiFi 看门狗（任务循环每 ~10s 调一次） */
+void net_net_note_result(bool ok);
+void net_wifi_watchdog(void);
 /**
  * 网络任务调用：推进连接。
  * 返回：1 = 已连上；0 = 还在连；-1 = 连不上（超时或密码不对）。

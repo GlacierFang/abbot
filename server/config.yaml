@@ -16,12 +16,10 @@ speech:
   api_key: ''
   asr_model: asr-1.0
   tts_model: speech-02-hd
-  tts_voice: "Chinese (Mandarin)_Warm_Girl"
-  tts_speed: 0.8
-  # MiniMax 文档建议华北地区接入 api-bj 域名，TTS 首包延迟更低
-  # （wss://api-bj.minimaxi.com/ws/v1/t2a_v2 同一域名）。留空则回落到 ai.base_url。
-  tts_base_url: "https://api-bj.minimaxi.com"
+  tts_voice: Chinese (Mandarin)_Warm_Girl
+  tts_base_url: https://api-bj.minimaxi.com
   asr_language: zh
+  tts_speed: 0.8
 books:
   max_upload_mb: 80
   clean_timeout_seconds: 180
@@ -32,8 +30,8 @@ ota:
   keep_versions: 5
   magic: e9
 reading:
-  curfew_start: "22:00"
-  curfew_end: "06:30"
+  curfew_start: 00:00
+  curfew_end: 06:30
   daily_limit_min: 45
 weather:
   city: 北京
