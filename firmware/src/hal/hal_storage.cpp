@@ -40,6 +40,8 @@ static void *s_sdmmc_guard = NULL;
 
 /* 前置声明：回收要删 /cache 下的 wav，而音频任务可能正开着它播 -> 先等它播完。 */
 static void hal_storage_wait_audio_idle(void);
+/* 前置声明：启动清扫（实现在回收收集器旁边）。 */
+static void hal_storage_sweep_junk(void);
 
 /* doc/04 §2.1 标准目录树 */
 static const char *kDirs[] = {
@@ -48,7 +50,6 @@ static const char *kDirs[] = {
     "/books",
     "/records",
     "/cache",
-    "/cache/tts",
     "/logs",
 };
 
@@ -246,6 +247,8 @@ hal_status_t hal_storage_init_and_scaffold(void)
     /* 2026-12-16：不再预留这 8KB 保险块 —— 内部 RAM 现在要留给摄像头的 32KB guard
      * （进拍照页时 esp_camera_init 要 30720 字节连续块，见 hal_camera.cpp）。
      * 这块保险本来只是「把堆顶部锁住减少碎片」的锦上添花，撤掉不影响功能。 */
+
+    hal_storage_sweep_junk();
 
     Serial.printf("[%s] scaffold done, /records usage=%llu\n", TAG,
                   (unsigned long long)dir_usage("/records", 0));
@@ -459,6 +462,91 @@ static uint64_t storage_free_bytes(void)
  * 递归收集「可回收」的候选文件（只收 DELETE / TRIM 两类，KEEP 直接跳过）。
  * depth 0 = 只看这一层。
  */
+/* ---------- 启动清扫：残留 .tmp / 过期 .bak / 旧语音缓存 ----------
+ *
+ * 为什么要有这一步：原子写掉电会留下 <file>.tmp（半截文件），成功后还会留着
+ * <file>.bak（上一版）。它们平时只在「空间不足回收」时才被顺带删，于是卡上
+ * 越攒越多，用户看到一堆 .tmp 觉得莫名其妙。
+ *
+ * 启动时（scaffold 完成、还没有任何写者）统一清一次：
+ *   - 所有 *.tmp —— 纯垃圾（正式文件还在 / 缺失时已由自愈逻辑补好）；
+ *   - 与正式文件同名的 *.bak —— 正式文件在，兜底那份就没用了；
+ *   - /cache/tts/* —— 语音改为边下边播后不再落盘，这个目录整体退役；
+ *   - /cache/voice_tmp.wav —— 旧语音临时文件（AUDIO_TMP_PATH）。
+ */
+static int s_sweep_removed = 0;
+
+static bool path_ends_with(const char *path, const char *suffix)
+{
+    size_t lp = strlen(path);
+    size_t ls = strlen(suffix);
+    return ls <= lp && strcmp(path + (lp - ls), suffix) == 0;
+}
+
+static void sweep_junk_dir(const char *dir_path, int depth)
+{
+    File dir = SD_MMC.open(dir_path);
+    if (!dir) {
+        return;
+    }
+    for (;;) {
+        File entry = dir.openNextFile();
+        if (!entry) {
+            break;
+        }
+        String raw = entry.name();
+        const char *name = entry_basename(raw.c_str());
+        bool is_dir = entry.isDirectory();
+        entry.close();
+        if (name[0] == 0 || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+            continue;
+        }
+        String full = String(dir_path);
+        size_t plen = strlen(dir_path);
+        if (plen == 0 || dir_path[plen - 1] != '/') {
+            full += "/";
+        }
+        full += name;
+        if (is_dir) {
+            if (depth > 0) {
+                sweep_junk_dir(full.c_str(), depth - 1);
+            }
+            continue;
+        }
+        const char *p = full.c_str();
+        bool junk = path_ends_with(p, ".tmp");
+        if (!junk && path_ends_with(p, ".bak")) {
+            String main_path(full.substring(0, full.length() - 4));
+            junk = path_exists(main_path.c_str());
+        }
+        if (!junk && strncmp(p, "/cache/tts/", 11) == 0) {
+            junk = true;
+        }
+        if (!junk && strcmp(p, "/cache/voice_tmp.wav") == 0) {
+            junk = true;
+        }
+        if (junk && SD_MMC.remove(p)) {
+            s_sweep_removed++;
+            Serial.printf("[%s] 清扫删除 %s\n", TAG, p);
+        }
+    }
+    dir.close();
+}
+
+/** 启动清扫（幂等；只在 scaffold 之后、其它写者之前调一次）。 */
+static void hal_storage_sweep_junk(void)
+{
+    if (g_card_maintenance) {
+        return;
+    }
+    s_sweep_removed = 0;
+    sweep_junk_dir("/", 3);
+    SD_MMC.rmdir("/cache/tts"); /* 已退役；空了才删得掉 */
+    if (s_sweep_removed > 0) {
+        Serial.printf("[%s] 启动清扫：删除 %d 个残留文件\n", TAG, s_sweep_removed);
+    }
+}
+
 static void reclaim_collect(const char *dir_path, int depth)
 {
     File dir = SD_MMC.open(dir_path);
@@ -812,6 +900,10 @@ static hal_status_t atomic_write(const char *path, const uint8_t *data, uint32_t
         remove_if_exists(tmp.c_str());
         return HAL_ERR_IO;
     }
+    /* 成功之后 .bak 就没用了：它只在「正式文件已改名、.tmp 还没改过来」那段
+     * 掉电窗口里兜底。留着它等于卡上每个可写文件永久多一份旧副本，
+     * 用户看着像一堆莫名其妙的 .bak。 */
+    remove_if_exists(bak.c_str());
     return HAL_OK;
 }
 

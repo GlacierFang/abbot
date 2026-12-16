@@ -209,15 +209,6 @@ typedef struct {
     uint32_t voice_gen;
 } audio_msg_t;
 
-/**
- * 语音音频的临时文件路径（L-2 音频通道）。
- *
- * 放在 TF 卡上是因为 hal_audio_play_wav_file() 从 SD 卡读文件；
- * 但它**不是缓存** —— 播完由 UI 立刻删掉（口径 7：不缓存、不落盘、不排队、不补传）。
- *
- * 名字固定：同一时刻只播一段音频，固定名让「残留」这件事只有一个可查的路径。
- */
-#define AUDIO_TMP_PATH "/cache/voice_tmp.wav"
 
 /* storage_asset_job_t / storage_req_t / hal_storage_req_queue() 已移入 storage_io.h：
  * 那里只依赖 FreeRTOS 与标准 C，UI 侧纯 C 读卡层可以直接包含。 */
