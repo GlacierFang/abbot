@@ -463,6 +463,43 @@ static bool net_load_secret(uint8_t secret[NC_SECRET_LEN])
  * 设备丢了密钥（NVS 被清）→ proof 变了 → 服务端拒绝回吐密钥 →
  * 需要管理台「解绑」后重新登记（这是合理的：清 NVS 等于换了一台设备）。
  */
+/* 本地已装书单（JSON 数组，书名去掉后缀）：上报服务端，已在本地的书不再下发。 */
+static const char *net_local_books_json(void)
+{
+    static char j[768];
+    static ui_data_file_t files[UI_DATA_MAX_FILES];
+    uint32_t n = 0;
+    size_t off = 1;
+    j[0] = 91;
+    if (ui_data_list_files(UI_DATA_DIR_BOOKS, files, UI_DATA_MAX_FILES, &n) == UI_DATA_OK) {
+        for (uint32_t i = 0; i < n; i++) {
+            const char *name = files[i].name;
+            size_t len = strlen(name);
+            size_t blen = 0;
+            if (len > 5 && strcmp(name + len - 4, ".txt") == 0) {
+                blen = len - 4;
+            } else if (len > 6 && strcmp(name + len - 5, ".epub") == 0) {
+                blen = len - 5;
+            } else {
+                continue;
+            }
+            if (blen >= 56 || off + blen + 8 >= sizeof j) {
+                continue;
+            }
+            if (off > 1) {
+                j[off++] = 44;
+            }
+            j[off++] = 34;
+            memcpy(j + off, name, blen);
+            off += blen;
+            j[off++] = 34;
+        }
+    }
+    j[off++] = 93;
+    j[off] = 0;
+    return j;
+}
+
 static bool net_bootstrap_key(uint8_t key[NC_SECRET_LEN])
 {
     char hex[NC_SECRET_LEN * 2 + 1] = { 0 };
@@ -2217,7 +2254,7 @@ bool net_sync_bootstrap_auto(int *out_biz_code, char **out_resp_json)
     const char *city = net_get_city();
     const char *city_code = net_get_city_code();
     int need = nr_build_bootstrap_plain_ex(net_device_id(), NET_FW_VERSION, (int)soc, 0,
-                                           "[]", "[]", city, city_code, NULL, 0);
+                                           "[]", net_local_books_json(), city, city_code, NULL, 0);
     if (need <= 0) {
         return false;
     }
@@ -2226,7 +2263,7 @@ bool net_sync_bootstrap_auto(int *out_biz_code, char **out_resp_json)
         return false;
     }
     if (nr_build_bootstrap_plain_ex(net_device_id(), NET_FW_VERSION, (int)soc, 0,
-                                    "[]", "[]", city, city_code, plain, (size_t)need) < 0) {
+                                    "[]", net_local_books_json(), city, city_code, plain, (size_t)need) < 0) {
         free(plain);
         return false;
     }
