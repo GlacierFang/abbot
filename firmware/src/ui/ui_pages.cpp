@@ -4093,9 +4093,9 @@ bool ui_pages_reader_guard_check(void)
     if (!s_bookmarks_loaded) {
         ui_book_load_marks();
     }
-    if (!s_book_guard_loaded) {
-        ui_book_load_guard();
-    }
+    /* 每次进书架都重读护栏配置：服务端改完阅读时段/上限，bootstrap 会合并写进 profile.json，
+     * 不重读的话页面还用开机时那份旧值（要重启才生效）。 */
+    ui_book_load_guard();
     ui_book_daily_rollover_check();
 
     if (ui_data_local_minutes(&now_min) == UI_DATA_OK &&
