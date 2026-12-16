@@ -134,9 +134,24 @@ static void test_line_start(void)
     CHECK(storage_reclaim_line_start(buf, 0) == 0, "空缓冲安全");
 }
 
+static void test_boot_junk(void)
+{
+    CHECK(storage_reclaim_boot_junk("/records/progress.json.tmp", false), ".tmp 是垃圾");
+    CHECK(storage_reclaim_boot_junk("/subjects/m6_math_1/meta.json.tmp", true), "子目录 .tmp 也是垃圾");
+    CHECK(storage_reclaim_boot_junk("/config/profile.json.bak", true), ".bak 且正式文件在 → 垃圾");
+    CHECK(!storage_reclaim_boot_junk("/config/profile.json.bak", false), ".bak 但正式文件缺 → 留着兜底");
+    CHECK(storage_reclaim_boot_junk("/cache/tts/abc.wav", false), "退役语音缓存目录");
+    CHECK(storage_reclaim_boot_junk("/cache/voice_tmp.wav", false), "旧语音临时文件");
+    CHECK(!storage_reclaim_boot_junk("/records/progress.json", true), "正式数据文件不是垃圾");
+    CHECK(!storage_reclaim_boot_junk("/cache/weather.json", true), "天气缓存不在启动清扫范围");
+    CHECK(!storage_reclaim_boot_junk(NULL, true), "NULL 安全");
+    CHECK(!storage_reclaim_boot_junk("", true), "空路径安全");
+}
+
 int main(void)
 {
     test_classify();
+    test_boot_junk();
     test_sort_oldest_first();
     test_plan();
     test_line_start();

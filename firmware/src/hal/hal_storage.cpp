@@ -514,17 +514,12 @@ static void sweep_junk_dir(const char *dir_path, int depth)
             continue;
         }
         const char *p = full.c_str();
-        bool junk = path_ends_with(p, ".tmp");
-        if (!junk && path_ends_with(p, ".bak")) {
+        bool main_exists = false;
+        if (path_ends_with(p, ".bak")) {
             String main_path(full.substring(0, full.length() - 4));
-            junk = path_exists(main_path.c_str());
+            main_exists = path_exists(main_path.c_str());
         }
-        if (!junk && strncmp(p, "/cache/tts/", 11) == 0) {
-            junk = true;
-        }
-        if (!junk && strcmp(p, "/cache/voice_tmp.wav") == 0) {
-            junk = true;
-        }
+        bool junk = storage_reclaim_boot_junk(p, main_exists);
         if (junk && SD_MMC.remove(p)) {
             s_sweep_removed++;
             Serial.printf("[%s] 清扫删除 %s\n", TAG, p);

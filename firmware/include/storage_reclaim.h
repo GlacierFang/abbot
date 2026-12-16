@@ -65,6 +65,17 @@ storage_reclaim_class_t storage_reclaim_classify(const char *path);
  * 候选按 mtime 升序排序（**最老的最先回收**）；mtime 相同则大的在前。
  * 就地排序。
  */
+/**
+ * 启动清扫判据：开机时这个文件是不是可直接删的残留垃圾。
+ *
+ * 与 storage_reclaim_classify() 不是一回事：那个管「空间不够时谁可回收」，
+ * 这里管「开机还没人写卡时，谁明显是上次掉电的垃圾」：
+ *   - *.tmp：原子写掉电留下的半截文件；
+ *   - *.bak 且正式文件存在：上一版备份，正式文件已经在就不需要兜底；
+ *   - /cache/tts 下的文件与 /cache/voice_tmp.wav：语音改边下边播后退役的旧缓存。
+ */
+bool storage_reclaim_boot_junk(const char *path, bool main_exists);
+
 void storage_reclaim_sort_oldest_first(storage_reclaim_item_t *items, int count);
 
 /**

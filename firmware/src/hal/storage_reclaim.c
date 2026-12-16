@@ -62,6 +62,24 @@ storage_reclaim_class_t storage_reclaim_classify(const char *path)
     return STORAGE_RECLAIM_KEEP;
 }
 
+/** 启动清扫判据（见头文件说明）。 */
+bool storage_reclaim_boot_junk(const char *path, bool main_exists)
+{
+    if (path == NULL || path[0] == 0) {
+        return false;
+    }
+    if (has_suffix(path, ".tmp")) {
+        return true;
+    }
+    if (has_suffix(path, ".bak")) {
+        return main_exists;
+    }
+    if (has_prefix(path, "/cache/tts/")) {
+        return true;
+    }
+    return strcmp(path, "/cache/voice_tmp.wav") == 0;
+}
+
 void storage_reclaim_sort_oldest_first(storage_reclaim_item_t *items, int count)
 {
     if (items == NULL || count < 2) {
