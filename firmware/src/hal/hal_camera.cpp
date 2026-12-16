@@ -71,7 +71,8 @@ static bool s_initialized = false;
  * 进拍照页调 esp_camera_init 之前把它还回去，那一刻就有一个 32KB 的连续块可用。
  * 这是 hal_storage 里 sdmmc guard 的同一套思路，只是规格换成了摄像头要的大小。
  * ------------------------------------------------------------------ */
-#define CAM_RAM_GUARD_BYTES (32 * 1024)
+#define CAM_RAM_GUARD_BYTES (40 * 1024)   /* 首次预留 40KB：相机 init/deinit 会在块里留 ~2KB 碎片，大一点才能反复重占 */
+#define CAM_RAM_GUARD_RETRY (32 * 1024)   /* 退出后重占只用 32KB（最大连续块已变小） */
 static void *s_cam_ram_guard = NULL;
 static bool s_guard_logged = false;
 
@@ -80,12 +81,16 @@ void hal_camera_reserve_ram(void)
     if (s_cam_ram_guard != NULL) {
         return;
     }
-    s_cam_ram_guard = heap_caps_malloc(CAM_RAM_GUARD_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t want = s_guard_logged ? CAM_RAM_GUARD_RETRY : CAM_RAM_GUARD_BYTES;
+    s_cam_ram_guard = heap_caps_malloc(want, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (s_cam_ram_guard == NULL && want > CAM_RAM_GUARD_RETRY) {
+        s_cam_ram_guard = heap_caps_malloc(CAM_RAM_GUARD_RETRY, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
     if (!s_guard_logged) {
         s_guard_logged = true;
         Serial.printf("[%s] camera ram guard: %s (%uKB) internal_free=%u largest=%u\n", TAG,
                       s_cam_ram_guard != NULL ? "ok" : "SKIPPED",
-                      (unsigned)(CAM_RAM_GUARD_BYTES / 1024),
+                      (unsigned)(want / 1024),
                       (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     }

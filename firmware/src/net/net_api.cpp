@@ -1851,6 +1851,7 @@ static bool net_is_epub_path(const char *rel_path)
     return n > 5 && strcasecmp(rel_path + n - 5, ".epub") == 0;
 }
 
+/* 大文件流式下载到 TF：HTTP 分块读 → 存储任务追加写；断线用 Range 从已收字节续传 */
 static bool net_stream_download_to_card(const char *url, const char *dev_path)
 {
     const char *scheme = strstr(url, "://");
@@ -1876,100 +1877,133 @@ static bool net_stream_download_to_card(const char *url, const char *dev_path)
     memcpy(host, host_start, host_len);
     host[host_len] = 0;
     const char *path = slash;
-    WiFiClient client;
-    if (!client.connect(host, port, NET_HTTP_TIMEOUT_MS)) {
-        return false;
-    }
-    client.setTimeout((uint32_t)(NET_HTTP_TIMEOUT_MS / 1000));
-    client.print("GET ");
-    client.print(path);
-    client.println(" HTTP/1.1");
-    client.print("Host: ");
-    client.println(host);
-    client.print("X-Device-Id: ");
-    client.println(net_device_id());
-    client.println("Connection: close");
-    client.println();
-    char head[512];
-    size_t head_len = 0;
-    bool head_done = false;
-    uint32_t t0 = millis();
-    while (!head_done && (millis() - t0) < NET_HTTP_TIMEOUT_MS) {
-        int c = client.read();
-        if (c < 0) {
-            if (!client.connected()) {
-                break;
-            }
-            delay(2);
-            continue;
-        }
-        if (head_len + 1 >= sizeof(head)) {
-            client.stop();
-            return false;
-        }
-        head[head_len++] = (char)c;
-        if (head_len >= 4 && head[head_len - 4] == 13 && head[head_len - 3] == 10 && head[head_len - 2] == 13 && head[head_len - 1] == 10) {
-            head_done = true;
-        }
-    }
-    head[head_len] = 0;
-    if (!head_done || strncmp(head, "HTTP/1.", 7) != 0 || atoi(head + 9) != 200) {
-        client.stop();
-        return false;
-    }
-    char len_text[24];
-    if (!net_header_value(head, head_len, "Content-Length", len_text, sizeof len_text)) {
-        client.stop();
-        return false;
-    }
-    uint32_t total_expect = (uint32_t)strtoul(len_text, NULL, 10);
-    if (total_expect == 0) {
-        client.stop();
-        return false;
-    }
-    char sha_expect[NC_SHA256_HEX_LEN + 1];
-    net_header_value(head, head_len, "X-File-Sha256", sha_expect, sizeof sha_expect);
     const uint32_t kChunk = 32u * 1024u;
     uint8_t *buf = (uint8_t *)heap_caps_malloc(kChunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (buf == NULL) {
-        client.stop();
         return false;
     }
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
     NET_SHA_STARTS(&sha);
     uint32_t total = 0;
-    bool ok = true;
-    while (total < total_expect) {
-        uint32_t want = total_expect - total;
-        if (want > kChunk) want = kChunk;
-        uint32_t got = 0;
-        while (got < want) {
-            int n = client.read(buf + got, (int)(want - got));
-            if (n > 0) {
-                got += (uint32_t)n;
+    uint32_t file_total = 0;
+    char sha_expect[NC_SHA256_HEX_LEN + 1];
+    sha_expect[0] = 0;
+    bool done = false;
+    for (int attempt = 0; attempt < 20 && !done; attempt++) {
+        WiFiClient client;
+        if (!client.connect(host, port, NET_HTTP_TIMEOUT_MS)) {
+            delay(300);
+            continue;
+        }
+        client.setTimeout((uint32_t)(NET_HTTP_TIMEOUT_MS / 1000));
+        client.print("GET ");
+        client.print(path);
+        client.println(" HTTP/1.1");
+        client.print("Host: ");
+        client.println(host);
+        client.print("X-Device-Id: ");
+        client.println(net_device_id());
+        if (total > 0) {
+            client.print("Range: bytes=");
+            client.print((unsigned long)total);
+            client.println("-");
+        }
+        client.println("Connection: close");
+        client.println();
+        char head[512];
+        size_t head_len = 0;
+        bool head_done = false;
+        uint32_t t0 = millis();
+        while (!head_done && (millis() - t0) < NET_HTTP_TIMEOUT_MS) {
+            int c = client.read();
+            if (c < 0) {
+                if (!client.connected()) {
+                    break;
+                }
+                delay(2);
                 continue;
             }
-            if (!client.connected()) {
+            if (head_len + 1 >= sizeof(head)) {
                 break;
             }
-            delay(2);
+            head[head_len++] = (char)c;
+            if (head_len >= 4 && head[head_len - 4] == 13 && head[head_len - 3] == 10 && head[head_len - 2] == 13 && head[head_len - 1] == 10) {
+                head_done = true;
+            }
         }
-        if (got == 0) {
-            ok = false;
+        head[head_len] = 0;
+        if (!head_done || strncmp(head, "HTTP/1.", 7) != 0) {
+            client.stop();
+            delay(200);
+            continue;
+        }
+        int status = atoi(head + 9);
+        if (status != 200 && status != 206) {
+            client.stop();
             break;
         }
-        NET_SHA_UPDATE(&sha, buf, got);
-        if (!net_storage_append_chunk_sync(dev_path, total, buf, got)) {
-            ok = false;
+        char len_text[24];
+        if (!net_header_value(head, head_len, "Content-Length", len_text, sizeof len_text)) {
+            client.stop();
             break;
         }
-        total += got;
+        uint32_t resp_len = (uint32_t)strtoul(len_text, NULL, 10);
+        if (sha_expect[0] == 0) {
+            net_header_value(head, head_len, "X-File-Sha256", sha_expect, sizeof sha_expect);
+        }
+        char crange[64];
+        if (net_header_value(head, head_len, "Content-Range", crange, sizeof crange)) {
+            const char *sl2 = strchr(crange, 47);
+            if (sl2 != NULL) {
+                file_total = (uint32_t)strtoul(sl2 + 1, NULL, 10);
+            }
+        } else if (status == 200) {
+            file_total = resp_len;
+        }
+        if (status == 200 && total > 0) {
+            /* 服务端没按 Range 回（返回整份）：从头来 */
+            total = 0;
+            mbedtls_sha256_free(&sha);
+            mbedtls_sha256_init(&sha);
+            NET_SHA_STARTS(&sha);
+        }
+        uint32_t got_resp = 0;
+        while (got_resp < resp_len) {
+            uint32_t want = resp_len - got_resp;
+            if (want > kChunk) want = kChunk;
+            uint32_t got = 0;
+            while (got < want) {
+                int n = client.read(buf + got, (int)(want - got));
+                if (n > 0) {
+                    got += (uint32_t)n;
+                    continue;
+                }
+                if (!client.connected()) {
+                    break;
+                }
+                delay(2);
+            }
+            if (got == 0) {
+                break;
+            }
+            NET_SHA_UPDATE(&sha, buf, got);
+            if (!net_storage_append_chunk_sync(dev_path, total, buf, got)) {
+                client.stop();
+                mbedtls_sha256_free(&sha);
+                heap_caps_free(buf);
+                return false;
+            }
+            total += got;
+            got_resp += got;
+        }
+        client.stop();
+        if (file_total > 0 && total >= file_total) {
+            done = true;
+        }
+        delay(100);
     }
-    client.stop();
-    if (ok && total != total_expect) {
-        ok = false;
-    }
+    bool ok = done && file_total > 0 && total == file_total;
     if (ok && sha_expect[0] != 0) {
         unsigned char digest[32];
         NET_SHA_FINISH(&sha, digest);
@@ -1988,7 +2022,15 @@ static bool net_stream_download_to_card(const char *url, const char *dev_path)
     heap_caps_free(buf);
     if (!ok) {
         Serial.printf("[%s] 流式下载失败：%s（已收 %u / %u）\n", NET_TAG, dev_path,
-                      (unsigned)total, (unsigned)total_expect);
+                      (unsigned)total, (unsigned)file_total);
+        storage_req_t dreq;
+        memset(&dreq, 0, sizeof dreq);
+        dreq.op = STORAGE_OP_DELETE;
+        snprintf(dreq.path, sizeof dreq.path, "%.*s", (int)sizeof dreq.path - 1, dev_path);
+        QueueHandle_t q = hal_storage_req_queue();
+        if (q != NULL) {
+            xQueueSend(q, &dreq, 0);
+        }
     }
     return ok;
 }

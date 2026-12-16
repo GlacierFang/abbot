@@ -489,18 +489,43 @@ async def api_download(req: Request, token: str = ""):
     sha = hashlib.sha256(target.read_bytes()).hexdigest()
     size = target.stat().st_size
 
+    # HTTP Range：大文件（漫画 epub）传到一半断了，设备可以从已收字节续传。
+    range_hdr = (req.headers.get("range") or "").strip()
+    start = 0
+    if range_hdr.startswith("bytes="):
+        try:
+            first = range_hdr[6:].split(",")[0].strip()
+            s0 = first.split("-")[0].strip()
+            start = int(s0) if s0 else 0
+        except (ValueError, IndexError):
+            start = 0
+    if start < 0 or start >= size:
+        return JSONResponse({"ok": False, "msg": "range not satisfiable"}, status_code=416)
+
     def stream():
         with open(target, "rb") as f:
+            if start:
+                f.seek(start)
             while True:
                 chunk = f.read(64 * 1024)
                 if not chunk:
                     break
                 yield chunk
 
+    headers = {
+        "Content-Length": str(size - start),
+        "X-File-Sha256": sha,
+        "Accept-Ranges": "bytes",
+    }
+    status_code = 200
+    if start > 0:
+        headers["Content-Range"] = f"bytes {start}-{size - 1}/{size}"
+        status_code = 206
     return StreamingResponse(
         stream(),
+        status_code=status_code,
         media_type="application/octet-stream",
-        headers={"Content-Length": str(size), "X-File-Sha256": sha},
+        headers=headers,
     )
 
 

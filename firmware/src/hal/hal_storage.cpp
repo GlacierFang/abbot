@@ -18,6 +18,7 @@
  */
 #include <Arduino.h>
 #include <SD_MMC.h>
+#include <sys/stat.h>
 #include <string.h>
 
 #include "board_config.h"
@@ -124,12 +125,14 @@ static bool hal_storage_sd_rw_probe(void)
 
 static bool path_exists(const char *path)
 {
-    File f = SD_MMC.open(path);
-    if (!f) {
+    if (path == NULL || path[0] == 0) {
         return false;
     }
-    f.close();
-    return true;
+    /* 用 stat 判存在：SD_MMC.open 探测缺失文件会刷 E 日志（no permits for creation） */
+    char full[160];
+    snprintf(full, sizeof full, "/sdcard%s", path);
+    struct stat st;
+    return stat(full, &st) == 0;
 }
 
 static bool ensure_dir(const char *path)
@@ -146,13 +149,10 @@ static bool ensure_dir(const char *path)
 
 static bool remove_if_exists(const char *path)
 {
-    if (path == NULL) {
+    if (!path_exists(path)) {
         return true;
     }
-    /* 直接 remove：不存在时返回 false 但不打 VFS 错误日志（先 open 探测缺失的 .bak
-     * 会让每次写老文件都刷一条 E 日志）。 */
-    SD_MMC.remove(path);
-    return true;
+    return SD_MMC.remove(path);
 }
 
 /* 目录内文件总字节数（递归，够用于空间判断） */
@@ -551,7 +551,9 @@ static void hal_storage_sweep_junk(void)
     }
     s_sweep_removed = 0;
     sweep_junk_dir("/", 3);
-    SD_MMC.rmdir("/cache/tts"); /* 已退役；空了才删得掉 */
+    if (path_exists("/cache/tts")) { /* 已退役；空了才删得掉（先判存在，避免 rmdir E 日志） */
+        SD_MMC.rmdir("/cache/tts");
+    }
     if (s_sweep_removed > 0) {
         Serial.printf("[%s] 启动清扫：删除 %d 个残留文件\n", TAG, s_sweep_removed);
     }

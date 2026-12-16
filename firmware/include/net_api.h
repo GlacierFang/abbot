@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.39"  /* 气泡合并/语音流完整性/阅读进度移除/epub流式下载/相机guard与XCLK/日志清理 */
+#define NET_FW_VERSION "1.0.40"  /* 相机 guard 重占(40K/32K) + epub Range 续传 + 去 remove/rmdir 日志噪音 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
