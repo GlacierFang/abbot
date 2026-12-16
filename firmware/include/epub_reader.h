@@ -1,7 +1,7 @@
 /*
  * epub_reader.h —— 漫画 EPUB（固定版式）直读器
  *
- * 原文件放 TF 卡 /books/*.epub，设备端解 ZIP + OPF/spine 找图 → JPEGDEC 缩放解码。
+ * 原文件放 TF 卡 /books 下的 .epub，设备端解 ZIP + OPF/spine 找图 → JPEGDEC 缩放解码。
  * 只支持「每页一张图」的固定版式漫画；纯文字 epub 继续走服务端清洗成 txt。
  * 所有大缓冲（zip 状态 / 页表 / JPEG / RGB565 帧缓冲）都在 PSRAM —— 内部 RAM
  * 要留给摄像头 30KB 连续 DMA 块。
