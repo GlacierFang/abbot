@@ -91,18 +91,16 @@ bool net_study_identify(const uint8_t *jpg_data, size_t jpg_len,
 }
 bool net_study_solve(const char *session_id, const char *pack_id, const char *card_id,
                      const uint8_t *jpg_data, size_t jpg_len,
-                     const uint8_t *pcm_data, size_t pcm_len, uint8_t hint_level,
-                     int *out_biz_code, char **out_resp_json)
+                     uint8_t hint_level, int *out_biz_code, char **out_resp_json)
 {
     (void)jpg_data;
-    (void)pcm_data;
     g_last_call = CALL_SOLVE;
     snprintf(g_last_session, sizeof g_last_session, "%s", session_id ? session_id : "");
     /* 当前卡片上下文（doc/05 §5.1）：原样带到 net 层 */
     snprintf(g_last_pack_id, sizeof g_last_pack_id, "%s", pack_id ? pack_id : "");
     snprintf(g_last_card_id, sizeof g_last_card_id, "%s", card_id ? card_id : "");
     g_last_jpg_len = jpg_len;
-    g_last_pcm_len = pcm_len;
+    g_last_pcm_len = 0; /* 边说边拍已废弃：solve 不再带 pcm */
     g_last_hint = hint_level;
     g_last_biz = 0;
     if (out_biz_code != NULL) {
