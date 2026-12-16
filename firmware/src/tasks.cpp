@@ -103,14 +103,9 @@ static void task_ui_fsm(void *arg)
                 cmd.payload = NULL;
             } else if (cmd.kind == UI_CMD_KIND_AUDIO_DONE) {
                 /*
-                 * 语音播完了（L-2 音频通道）：删掉临时音频文件。
-                 *
-                 * 口径 7：播完即删 —— TF 卡上不留音频残留。
-                 * 删文件走存储队列（UI 核不直接碰 TF 卡，doc/02 §4.2）。
+                 * 语音播完了（流式播报，边下边播）：不落盘，没有临时文件要删。
+                 * （旧链路「整段 WAV 落盘再播」已经退役 —— 删文件的活随之取消。）
                  */
-                if (cmd.voice_gen == 0 || hal_audio_tmp_owner_gen() == cmd.voice_gen) {
-                    hal_audio_delete_temp_file();
-                }
                 if (cmd.biz_code == 0 || cmd.biz_code == UI_CMD_AUDIO_ABORTED_BY_USER) {
                     if (cmd.voice_gen == 0 || cmd.voice_gen == hal_voice_gen_get()) {
                         ui_router_set_voice_status(UI_VOICE_STATE_NONE);
@@ -313,7 +308,6 @@ static void task_camera(void *arg)
             net_request_t nreq = {};
             nreq.op = req.identify ? NET_OP_IDENTIFY : NET_OP_SOLVE;
             nreq.hint_level = 0;
-            nreq.with_voice = req.with_voice;
             snprintf(nreq.session_id, sizeof(nreq.session_id), "%s", req.session_id);
             snprintf(nreq.pack_id, sizeof(nreq.pack_id), "%s", req.pack_id);
             snprintf(nreq.card_id, sizeof(nreq.card_id), "%s", req.card_id);
@@ -331,6 +325,10 @@ static void task_camera(void *arg)
 }
 
 /** 音频任务：录音分块与 TTS 播放 */
+/* 流式播报状态（边下边播）：op=7 置位、op=8 收口，期间 op=1 的 PCM 直接送功放。 */
+static bool s_audio_stream_active = false;
+static uint32_t s_audio_stream_gen = 0;
+
 static void task_audio(void *arg)
 {
     (void)arg;
@@ -359,6 +357,36 @@ static void task_audio(void *arg)
             break;
         case 3: /* 结束录音 */
             hal_audio_stop_record();
+            break;
+        case 7: /* 流式播报开始（边下边播） */
+            {
+                bool superseded = (msg.voice_gen != 0 && hal_voice_gen_get() != msg.voice_gen);
+                hal_audio_set_voice_gen_guard(msg.voice_gen);
+                if (!superseded) {
+                    /* 记一个「流式」状态：后续 op=1 直接送进功放，
+                     * 最后一次 op=8 才收口并回报 UI。 */
+                    s_audio_stream_active = true;
+                    s_audio_stream_gen = msg.voice_gen;
+                }
+            }
+            break;
+        case 8: /* 流式播报结束 */
+            {
+                bool superseded = (msg.voice_gen != 0 && hal_voice_gen_get() != msg.voice_gen);
+                if (s_audio_stream_active) {
+                    s_audio_stream_active = false;
+                    hal_audio_end_pcm_stream(s_audio_stream_gen);
+                }
+                if (msg.report_done) {
+                    ui_command_t done = {};
+                    done.kind = UI_CMD_KIND_AUDIO_DONE;
+                    done.biz_code = (superseded || hal_audio_play_aborted())
+                                        ? UI_CMD_AUDIO_ABORTED_BY_USER
+                                        : 0;
+                    done.voice_gen = msg.voice_gen;
+                    xQueueSend(hal_ui_command_queue(), &done, 0);
+                }
+            }
             break;
         case 4: /* 播放 WAV 文件 */
             {
@@ -689,38 +717,20 @@ static void task_net_worker(void *arg)
         if (audio_pending && audio_retry_due(&audio_retry, millis())) {
             if (hal_voice_gen_get() != audio_gen) {
                 audio_pending = false;
-                hal_audio_delete_temp_file();
                 Serial.printf("[%s] 语音已作废（用户抢占）\n", TAG);
             } else {
-                hal_audio_tmp_owner_set(audio_gen);
-                audio_fetch_result_t fr = net_fetch_audio_asset(audio_url, AUDIO_TMP_PATH);
-                if (fr == AUDIO_FETCH_OK) {
-                    audio_pending = false;
-                    if (hal_voice_gen_get() != audio_gen) {
-                        hal_audio_delete_temp_file();
-                        Serial.printf("[%s] 语音下载完成但已过期，丢弃\n", TAG);
-                    } else if (hal_audio_request_play_wav(AUDIO_TMP_PATH, audio_gen) != HAL_OK) {
-                        hal_audio_delete_temp_file();
-                        Serial.printf("[%s] 音频队列满，语音未播\n", TAG);
-                        ui_command_t vst = {};
-                        vst.kind = UI_CMD_KIND_AUDIO_STATE;
-                        vst.biz_code = UI_VOICE_STATE_FAILED;
-                        vst.voice_gen = audio_gen;
-                        xQueueSend(hal_ui_command_queue(), &vst, 0);
-                    } else {
-                        ui_command_t vst = {};
-                        vst.kind = UI_CMD_KIND_AUDIO_STATE;
-                        vst.biz_code = UI_VOICE_STATE_PLAYING;
-                        vst.voice_gen = audio_gen;
-                        xQueueSend(hal_ui_command_queue(), &vst, 0);
-                    }
+                /* 边下边播（2026-12-16）：不再整段落盘再播，
+                 * 直接流式取 PCM 投给音频任务，第一片到手就出声。 */
+                audio_fetch_result_t fr = net_stream_audio_to_speaker(audio_url, audio_gen);
+                audio_pending = false;
+                if (fr == AUDIO_FETCH_OK || fr == AUDIO_FETCH_ABORTED) {
+                    /* 播完/被抢占：op=8 里已回报 UI，这里不再发状态。 */
                 } else if (audio_retry_on_failure(&audio_retry, fr, millis())) {
-                    Serial.printf("[%s] 语音下载失败，第 %d 次尝试后重试\n",
+                    audio_pending = true;
+                    Serial.printf("[%s] 语音流式失败，第 %d 次尝试后重试\n",
                                   TAG, audio_retry.attempts_done);
                 } else {
-                    audio_pending = false;
-                    hal_audio_delete_temp_file();
-                    Serial.printf("[%s] 语音下载失败，重试用尽\n", TAG);
+                    Serial.printf("[%s] 语音流式失败，重试用尽\n", TAG);
                     ui_command_t vst = {};
                     vst.kind = UI_CMD_KIND_AUDIO_STATE;
                     vst.biz_code = UI_VOICE_STATE_FAILED;

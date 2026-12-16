@@ -84,11 +84,9 @@ static void test_solve_plain(void)
     prof.device_remaining_quota = 8;
 
     const uint8_t jpg[] = { 0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03 };
-    const uint8_t pcm[] = { 0x01, 0x02, 0x03, 0x04, 0x05 };
 
     int need = nr_build_solve_plain(&prof, "sess_1795412000", "m7_geo", "card_03",
-                                    jpg, sizeof jpg,
-                                    pcm, sizeof pcm, 1, NULL, 0);
+                                    jpg, sizeof jpg, 1, NULL, 0);
     CHECK(need > 0, "需要长度应为正");
 
     char *buf = (char *)malloc((size_t)need);
@@ -97,8 +95,7 @@ static void test_solve_plain(void)
         return;
     }
     int rc = nr_build_solve_plain(&prof, "sess_1795412000", "m7_geo", "card_03",
-                                  jpg, sizeof jpg,
-                                  pcm, sizeof pcm, 1, buf, (size_t)need);
+                                  jpg, sizeof jpg, 1, buf, (size_t)need);
     CHECK(rc == need, "返回长度应与预测量一致");
 
     printf("    明文: %s\n", buf);
@@ -146,10 +143,8 @@ static void test_solve_plain(void)
               "分块 Base64 与一次性编码逐字节一致");
     }
 
-    /* pcm_base64 = Base64(0102030405) */
-    CHECK(nr_json_get_string(buf, strlen(buf), "pcm_base64", val, sizeof val) > 0,
-          "pcm_base64 存在");
-    CHECK_STR(val, "AQIDBAU=", "pcm_base64 是标准 Base64");
+    /* 边说边拍已砍：solve 明文不再带 pcm_base64 */
+    CHECK(strstr(buf, "pcm_base64") == NULL, "solve 明文不应带 pcm_base64");
 
     free(buf);
 }
@@ -165,14 +160,14 @@ static void test_solve_plain_no_pcm(void)
 
     const uint8_t jpg[] = { 0xFF, 0xD8 };
     int need = nr_build_solve_plain(&prof, "s1", NULL, NULL, jpg, sizeof jpg,
-                                    NULL, 0, 0, NULL, 0);
+                                    0, NULL, 0);
     char *buf = (char *)malloc((size_t)need);
     if (buf == NULL) {
         CHECK(0, "分配缓冲区");
         return;
     }
     nr_build_solve_plain(&prof, "s1", NULL, NULL, jpg, sizeof jpg,
-                         NULL, 0, 0, buf, (size_t)need);
+                         0, buf, (size_t)need);
     CHECK(strstr(buf, "pcm_base64") == NULL, "无音频时不应出现 pcm_base64");
     /* 没有卡片上下文时也要带这两个键（值为空）—— 服务端据此区分「无上下文」 */
     CHECK(strstr(buf, "\"context\":{\"pack_id\":\"\",\"card_id\":\"\"}") != NULL,
@@ -784,6 +779,49 @@ static void test_ota_reply(void)
     CHECK(ota.size == 0, "无更新时 size 为 0");
 }
 
+/* ---------- WAV 容器头 → data 起点（边下边播） ---------- */
+static void test_wav_find_pcm(void)
+{
+    /* 标准 44 字节 WAV 头：12 + "fmt " chunk(24) + "data"(8) = 44 */
+    uint8_t wav[44];
+    memset(wav, 0, sizeof wav);
+    memcpy(wav, "RIFF", 4);
+    memcpy(wav + 8, "WAVE", 4);
+    memcpy(wav + 12, "fmt ", 4);
+    wav[16] = 16; /* fmt chunk size */
+    memcpy(wav + 36, "data", 4);
+
+    size_t skip = 0, need = 0;
+    CHECK(nr_wav_find_pcm(wav, 12, &skip, &need) == 0, "只有 12 字节：还没到 data");
+    CHECK(need > 0, "需要再读");
+    CHECK(nr_wav_find_pcm(wav, 44, &skip, &need) == 1, "44 字节：定位到 data");
+    CHECK(skip == 44, "data 起点 = 44");
+
+    /* data 不在标准位置（fmt 前还有别的 chunk）：也能扫到 */
+    uint8_t wav2[48];
+    memset(wav2, 0, sizeof wav2);
+    memcpy(wav2, "RIFF", 4);
+    memcpy(wav2 + 8, "WAVE", 4);
+    memcpy(wav2 + 12, "JUNK", 4);
+    wav2[16] = 8; /* JUNK 8 字节 → 下一个 chunk 在 12+8+8=28 */
+    memcpy(wav2 + 28, "data", 4);
+    CHECK(nr_wav_find_pcm(wav2, 48, &skip, &need) == 1, "跳过 JUNK 后找到 data");
+    CHECK(skip == 36, "data 起点 = 28 + 8");
+
+    /* 不是 WAV：整段裸 PCM */
+    uint8_t raw[12] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    CHECK(nr_wav_find_pcm(raw, 12, &skip, &need) == -1, "非 WAV → -1（按裸 PCM 播）");
+
+    /* 头异常：chunk 长度越界 */
+    uint8_t bad[44];
+    memset(bad, 0, sizeof bad);
+    memcpy(bad, "RIFF", 4);
+    memcpy(bad + 8, "WAVE", 4);
+    memcpy(bad + 12, "fmt ", 4);
+    bad[16] = 0xFF; bad[17] = 0xFF; bad[18] = 0xFF; bad[19] = 0x7F;
+    CHECK(nr_wav_find_pcm(bad, 44, &skip, &need) == -2, "异常 chunk 长度 → -2");
+}
+
 int main(void)
 {
     printf("=== abbot 设备端请求层测试（net_req）===\n");
@@ -802,6 +840,7 @@ int main(void)
     test_pending_assets();
     test_str_array();
     test_ota_reply();
+    test_wav_find_pcm();
     printf("\n=== %d PASS / %d FAIL ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

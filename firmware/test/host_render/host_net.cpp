@@ -909,7 +909,7 @@ static void host_net_worker(net_request_t req)
         nr_profile_t prof;
         load_profile(&prof);
         int n = nr_build_solve_plain(&prof, req.session_id, req.pack_id, req.card_id,
-                                     req.jpg, req.jpg_len, (const uint8_t *)req.pcm, req.pcm_bytes,
+                                     req.jpg, req.jpg_len,
                                      req.hint_level, plain, sizeof(plain));
         if (n <= 0) { s_done.store(true); return; }
         if (post_signed(NR_PATH_SOLVE, NULL, plain, strlen(plain), reply, sizeof(reply), &biz) != 0) {

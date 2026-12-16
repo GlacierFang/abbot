@@ -182,7 +182,6 @@ typedef struct {
 
 typedef struct {
     uint8_t want_uxga; /* 1=UXGA 抓拍, 0=HVGA 预览 */
-    uint8_t with_voice; /* 边说边拍 */
     uint8_t identify;   /* 1=识物（只回名称/类型/简介），0=拍题导学 */
     char session_id[32]; /* 本题会话号（doc/05 §5.1：同题追问沿用同一个） */
     /* 当前卡片上下文（doc/05 §5.1）：学生拍题时屏幕上正在看的那张知识点卡片。
@@ -194,7 +193,8 @@ typedef struct {
 
 typedef struct {
     uint8_t op;     /* 1=播放 PCM 分块 2=开始录音 3=结束录音 4=播放 WAV 文件
-                     * 5=播放设备端合成提示音（freq_hz / duration_ms） */
+                     * 5=播放设备端合成提示音（freq_hz / duration_ms）
+                     * 7=流式播放开始（voice_gen） 8=流式播放结束（report_done） */
     uint16_t len;   /* op=1 时的采样点数 */
     int16_t samples[320];
     char path[72]; /* op=4 时的文件路径 */
@@ -229,7 +229,13 @@ hal_status_t hal_storage_write_binary(const char *path, const uint8_t *data, uin
 void hal_camera_release_jpeg(uint8_t *jpg);
 /* 取一段 PCM：>=0 为实际取到的采样点数；<0 为 hal_status_t 错误码 */
 int hal_audio_read_chunk(int16_t *dst, size_t samples);
+/** 一次投给音频任务的 PCM 采样点数上限（单声道 16bit）。
+ *  与 hal_audio.cpp 的 AUDIO_CHUNK_MAX 一致：640 字节 = 20ms@16kHz。 */
+#define AUDIO_CHUNK_PCM_MAX 320
+
 hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples);
+/** 结束流式播报（收 TX、清淡入状态；与 hal_audio_write_pcm 配对）。 */
+void hal_audio_end_pcm_stream(uint32_t voice_gen);
 void hal_audio_set_muted(bool muted);
 
 /**
@@ -248,16 +254,15 @@ hal_status_t hal_audio_request_play_wav(const char *path, uint32_t voice_gen);
 hal_status_t hal_audio_request_ding(void);
 
 /**
- * 删掉语音音频临时文件（含原子写留下的 .tmp / .bak 兄弟文件）。
+ * 流式播报控制（边下边播，TTS 分段播放用）—— 音频消息 op=7 / op=8。
  *
- * 只投递请求给存储任务，不等回执 —— TF 卡由 task_storage 独占访问，
- * 调用方不直接扫盘（doc/02 §4.2）。
- *
- * 为什么连 .tmp / .bak 一起删：hal_storage 的原子写是「写 .tmp → 改名」，
- * 目标已存在时会把它改名成 .bak —— 只删主文件会留下 .bak 残留
- *（口径 7 要求播完 TF 卡无残留）。
+ * 旧链路是「整段 WAV 下完 → 落盘 → 播文件」，长句要等整段下载完才出声；
+ * 新链路把服务端分片 PCM（裸 16bit/16kHz 单声道）直接送进音频任务播。
+ * 约定：调用方（网络任务）在发送 PCM 之前先发 `stream_begin`，
+ * 全部送完后发 `stream_end`；中途若语音代次变了，音频任务立刻收口。
  */
-void hal_audio_delete_temp_file(void);
+hal_status_t hal_audio_request_stream_begin(uint32_t voice_gen);
+hal_status_t hal_audio_request_stream_end(uint32_t voice_gen, bool report_done);
 
 /* ---------- 播放让位守卫（F4-5：半双工，录音优先） ---------- */
 /**
@@ -276,17 +281,6 @@ void hal_audio_set_voice_gen_guard(uint32_t voice_gen);
 bool hal_audio_play_aborted(void);
 
 /* ---------- 语音播报代次（F4-5） ---------- */
-/**
- * 当前临时音频文件的**归属代次** —— 谁下载的。
- *
- * 临时文件是固定名（`/cache/voice_tmp.wav`），同一时刻只有一段音频。
- * 回报到达时要先问一句「这个文件还是我下载的那个吗」——
- * 不是的话就别删（那是别人（更新的一次请求）下载的）。
- */
-uint32_t hal_audio_tmp_owner_gen(void);
-void hal_audio_tmp_owner_set(uint32_t voice_gen);
-
-
 /**
  * 「语音代次」—— 用户每次抢占语音（长按录音 / 发起新提问）就自增一次。
  *

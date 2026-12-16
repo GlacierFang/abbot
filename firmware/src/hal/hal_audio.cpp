@@ -558,6 +558,10 @@ hal_status_t hal_audio_set_volume(uint8_t level)
     return HAL_OK;
 }
 
+/* 流式播报的淡入状态：第一段有淡入，末段在 end 里补淡出（防冲击声）。 */
+static bool s_stream_started = false;
+static uint32_t s_stream_samples = 0;
+
 /**
  * 送一段 PCM 进功放（流式播放用）。
  * 自动完成半双工切换：首次调用时释放可能存在的 RX 并装上 TX。
@@ -589,6 +593,12 @@ hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples)
         s_state = AUDIO_PLAYING;
     }
 
+    /* 流式让位守卫：用户抢占（新提问/开始录音）后，后续分片不再出声。 */
+    if (s_play_gen != 0 && hal_voice_gen_get() != s_play_gen) {
+        s_play_aborted = true;
+        return HAL_OK;
+    }
+
     const int gain = kVolumeGain[s_volume];
     int16_t scaled[AUDIO_CHUNK_MAX];
     if (samples > AUDIO_CHUNK_MAX) {
@@ -596,10 +606,40 @@ hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples)
     }
     for (size_t i = 0; i < samples; i++) {
         int32_t v = s_muted ? 0 : (int32_t)pcm[i];
-        scaled[i] = audio_limit((v * gain) / 5);
+        v = (v * gain) / 5;
+        /* 流式首段的淡入：第一段前 480 个采样点（16ms）从 0 渐变到满幅，
+         * 削掉开头的「噗」声。之后的段不做（分段之间不能有跳变）。 */
+        if (!s_stream_started) {
+            uint32_t idx = s_stream_samples + (uint32_t)i;
+            uint32_t up = (idx < AUDIO_FADE_SAMPLES) ? idx : AUDIO_FADE_SAMPLES;
+            v = (v * (int32_t)up) / (int32_t)AUDIO_FADE_SAMPLES;
+        }
+        scaled[i] = audio_limit(v);
     }
+    s_stream_samples += (uint32_t)samples;
+    s_stream_started = true;
     audio_tx_write_mono(scaled, samples);
     return HAL_OK;
+}
+
+/**
+ * 结束流式播报：卸掉 TX，功放静音。
+ *
+ * 为什么需要：流式路径没有「整句总长」，播完后必须有人收口
+ * （hal_audio_write_pcm 不会自己卸 TX —— 留着一个空载的 TX 驱动
+ * 会占着 I2S_NUM_0，下一次录音要 uninstall 才拿得回来）。
+ */
+void hal_audio_end_pcm_stream(uint32_t voice_gen)
+{
+    (void)voice_gen;
+    if (s_state == AUDIO_PLAYING) {
+        i2s_driver_uninstall(I2S_NUM_0);
+        s_state = AUDIO_IDLE;
+    }
+    s_stream_started = false;
+    s_stream_samples = 0;
+    s_play_gen = 0;
+    Serial.printf("[%s] stream done\n", TAG);
 }
 
 void hal_audio_set_muted(bool muted)

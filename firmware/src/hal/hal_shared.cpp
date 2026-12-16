@@ -52,19 +52,6 @@ uint32_t hal_voice_gen_get(void)
     return s_voice_gen;
 }
 
-/* 临时音频文件的归属代次 —— 谁下载的（见 hal_shared.h 的说明）。 */
-static volatile uint32_t s_audio_tmp_owner_gen = 0;
-
-uint32_t hal_audio_tmp_owner_gen(void)
-{
-    return s_audio_tmp_owner_gen;
-}
-
-void hal_audio_tmp_owner_set(uint32_t voice_gen)
-{
-    s_audio_tmp_owner_gen = voice_gen;
-}
-
 /* ---------- 跨核队列 ---------- */
 static QueueHandle_t s_q_joystick = NULL;
 static QueueHandle_t s_q_ui = NULL;
@@ -105,7 +92,7 @@ bool hal_storage_post_async(uint8_t op)
  * 提交一次抓拍请求（UI 核 → 相机任务）。
  * 队列满不阻塞 UI：直接回 `HAL_ERR_NO_SPACE`，由 UI 层出温和提示。
  */
-hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t with_voice, uint8_t identify,
+hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t identify,
                                       const char *pack_id, const char *card_id)
 {
     if (s_q_photo == NULL) {
@@ -114,7 +101,6 @@ hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga,
     photo_request_t req;
     memset(&req, 0, sizeof(req));
     req.want_uxga = want_uxga;
-    req.with_voice = with_voice;
     req.identify = identify;
     if (session_id != NULL) {
         strncpy(req.session_id, session_id, sizeof(req.session_id) - 1);
@@ -148,6 +134,39 @@ hal_status_t hal_audio_request_tone(uint16_t freq_hz, uint16_t duration_ms)
     msg.op = 5; /* 设备端合成提示音 */
     msg.freq_hz = freq_hz;
     msg.duration_ms = duration_ms;
+    if (xQueueSend(s_q_audio, &msg, 0) != pdTRUE) {
+        return HAL_ERR_NO_SPACE;
+    }
+    return HAL_OK;
+}
+
+/** 流式播报开始（边下边播）。之后 op=1 的 PCM 分块按顺序送进功放。 */
+hal_status_t hal_audio_request_stream_begin(uint32_t voice_gen)
+{
+    if (s_q_audio == NULL) {
+        return HAL_ERR_INVALID;
+    }
+    audio_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.op = 7; /* 流式播放开始 */
+    msg.voice_gen = voice_gen;
+    if (xQueueSend(s_q_audio, &msg, 0) != pdTRUE) {
+        return HAL_ERR_NO_SPACE;
+    }
+    return HAL_OK;
+}
+
+/** 流式播报结束：等音频任务把队列里剩下的 PCM 放完再收口。 */
+hal_status_t hal_audio_request_stream_end(uint32_t voice_gen, bool report_done)
+{
+    if (s_q_audio == NULL) {
+        return HAL_ERR_INVALID;
+    }
+    audio_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.op = 8; /* 流式播放结束 */
+    msg.voice_gen = voice_gen;
+    msg.report_done = report_done ? 1 : 0;
     if (xQueueSend(s_q_audio, &msg, 0) != pdTRUE) {
         return HAL_ERR_NO_SPACE;
     }
@@ -191,32 +210,6 @@ hal_status_t hal_audio_request_play_wav(const char *path, uint32_t voice_gen)
         return HAL_ERR_NO_SPACE;
     }
     return HAL_OK;
-}
-
-/**
- * 删掉语音音频临时文件（含原子写留下的 .tmp / .bak 兄弟文件）。
- *
- * 只投递请求给存储任务 —— TF 卡由 task_storage 独占访问，
- * 这里不直接扫盘（doc/02 §4.2）。
- */
-void hal_audio_delete_temp_file(void)
-{
-    QueueHandle_t q = hal_storage_req_queue();
-    if (q == NULL) {
-        return;
-    }
-    const char *paths[3] = {
-        AUDIO_TMP_PATH,
-        AUDIO_TMP_PATH ".tmp",
-        AUDIO_TMP_PATH ".bak",
-    };
-    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-        storage_req_t req;
-        memset(&req, 0, sizeof(req));
-        req.op = STORAGE_OP_DELETE;
-        snprintf(req.path, sizeof(req.path), "%s", paths[i]);
-        xQueueSend(q, &req, 0);
-    }
 }
 
 /** 安装共享 I2C 总线：GPIO 4/5 @ 100kHz（doc/02 §2.1 强制） */

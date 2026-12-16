@@ -155,7 +155,7 @@ hal_status_t hal_camera_deinit(void);
  * `pack_id` / `card_id` 是当前卡片上下文（doc/05 §5.1），可传 NULL 或空串。
  * 队列满时返回 `HAL_ERR_NO_SPACE`，由 UI 层给出温和中文提示。
  */
-hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t with_voice, uint8_t identify,
+hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t identify,
                                       const char *pack_id, const char *card_id);
 
 /* ---------- hal_audio：ICS43434 + MAX98357 半双工 I2S ---------- */

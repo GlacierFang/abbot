@@ -56,6 +56,7 @@ extern "C" void configTime(long gmtOffset_sec, int daylightOffset_sec,
 #include "net_req.h"
 #include "cards.h"
 #include "ui_data.h"
+#include "ui_router.h"  /* UI_VOICE_STATE_PLAYING：流式起播时通知 UI 状态行 */
 #include "hal_interfaces.h"
 #include "hal_shared.h"
 
@@ -1427,6 +1428,206 @@ static bool net_http_get(const char *url, uint8_t **out_body, uint32_t *out_len,
     return true;
 }
 
+/**
+ * 流式取音频并边收边送功放（「边下边播」，TTS 长句不整段等）。
+ *
+ * 语音链路只剩这一条：旧路径「整段 WAV 下到 PSRAM → 写 TF 卡 → 播文件」
+ * 要等整段下完才出声，已退役。
+ *
+ * 服务端的 audio_url 指向 cache/tts/<sha>.wav（WAV 容器包着 PCM），
+ * 这里一边收一边跳过容器头、把 data 区的裸 PCM 按 320 采样点分片
+ * 投给音频任务（AUDIO_CHUNK_PCM_MAX），第一片到手就能出声。
+ *
+ * 返回 AUDIO_FETCH_OK = 播完；AUDIO_FETCH_ABORTED = 被用户抢占（正常让位）；
+ *      AUDIO_FETCH_NET_FAIL = 网络层失败（可重试）；AUDIO_FETCH_LOCAL_FAIL = 参数非法。
+ */
+audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t voice_gen)
+{
+    if (audio_url == NULL || audio_url[0] == '\0') {
+        return AUDIO_FETCH_LOCAL_FAIL;
+    }
+    const char *scheme = strstr(audio_url, "://");
+    if (scheme == NULL || strncmp(scheme, "://", 3) != 0) {
+        return AUDIO_FETCH_LOCAL_FAIL;
+    }
+    const char *host_start = scheme + 3;
+    const char *slash = strchr(host_start, '/');
+    if (slash == NULL) {
+        return AUDIO_FETCH_LOCAL_FAIL;
+    }
+    char host[128];
+    size_t host_len = (size_t)(slash - host_start);
+    uint16_t port = 80;
+    const char *colon = (const char *)memchr(host_start, ':', host_len);
+    if (colon != NULL) {
+        host_len = (size_t)(colon - host_start);
+        port = (uint16_t)atoi(colon + 1);
+    }
+    if (host_len == 0 || host_len >= sizeof(host)) {
+        return AUDIO_FETCH_LOCAL_FAIL;
+    }
+    memcpy(host, host_start, host_len);
+    host[host_len] = '\0';
+    const char *path = slash;
+
+    WiFiClient client;
+    if (!client.connect(host, port, NET_HTTP_TIMEOUT_MS)) {
+        Serial.printf("[%s] 流式音频连接失败\n", NET_TAG);
+        return AUDIO_FETCH_NET_FAIL;
+    }
+    client.setTimeout((uint32_t)(NET_HTTP_TIMEOUT_MS / 1000));
+    client.print("GET ");
+    client.print(path);
+    client.print(" HTTP/1.1\r\n");
+    client.print("Host: ");
+    client.print(host);
+    client.print("\r\n");
+    client.print("X-Device-Id: ");
+    client.print(net_device_id());
+    client.print("\r\n");
+    client.print("Connection: close\r\n\r\n");
+
+    /* 读响应头到空行 */
+    char head[512];
+    size_t head_len = 0;
+    bool head_done = false;
+    uint32_t t_start = millis();
+    while (!head_done && (millis() - t_start) < NET_HTTP_TIMEOUT_MS) {
+        int c = client.read();
+        if (c < 0) {
+            if (!client.connected()) {
+                break;
+            }
+            delay(2);
+            continue;
+        }
+        if (head_len + 1 >= sizeof(head)) {
+            client.stop();
+            return AUDIO_FETCH_NET_FAIL;
+        }
+        head[head_len++] = (char)c;
+        if (head_len >= 4 && memcmp(head + head_len - 4, "\r\n\r\n", 4) == 0) {
+            head_done = true;
+        }
+    }
+    head[head_len] = '\0';
+    if (!head_done || strncmp(head, "HTTP/1.", 7) != 0) {
+        client.stop();
+        return AUDIO_FETCH_NET_FAIL;
+    }
+    int status = atoi(head + 9);
+    if (status != 200) {
+        client.stop();
+        Serial.printf("[%s] 流式音频 HTTP %d\n", NET_TAG, status);
+        return AUDIO_FETCH_NET_FAIL;
+    }
+
+    /* 告诉音频任务：接下来 op=1 的 PCM 分块按顺序播。 */
+    if (hal_audio_request_stream_begin(voice_gen) != HAL_OK) {
+        client.stop();
+        return AUDIO_FETCH_LOCAL_FAIL;
+    }
+    /* 流式起播即「正在播报」：UI 状态行立刻切到 PLAYING（旧路径是投递 WAV 后才发）。 */
+    {
+        ui_command_t vst = {};
+        vst.kind = UI_CMD_KIND_AUDIO_STATE;
+        vst.biz_code = UI_VOICE_STATE_PLAYING;
+        vst.voice_gen = voice_gen;
+        xQueueSend(hal_ui_command_queue(), &vst, 0);
+    }
+
+    /* 响应体是 WAV 容器（头 + PCM）。先读容器头、定位 data 区起点，
+     * 只把裸 PCM 送功放 —— 头字节当采样播出来会是一声「咔」。
+     * 判定逻辑在 net_req.c 的 nr_wav_find_pcm（纯 C，主机侧可单测）。 */
+    uint8_t pcm_head[64];
+    size_t pcm_head_len = 0;
+    size_t pcm_skip = 0;
+    int hdr = 0;
+    while ((hdr = nr_wav_find_pcm(pcm_head, pcm_head_len, &pcm_skip, NULL)) == 0 &&
+           pcm_head_len < sizeof(pcm_head)) {
+        int c = client.read();
+        if (c < 0) {
+            if (!client.connected()) {
+                break;
+            }
+            delay(2);
+            continue;
+        }
+        pcm_head[pcm_head_len++] = (uint8_t)c;
+    }
+    if (hdr == 0) {
+        client.stop();
+        return AUDIO_FETCH_NET_FAIL; /* 头没读全 / 连接断了 */
+    }
+    /* hdr == 1：pcm_head 前 pcm_skip 字节是容器头，丢掉；
+     * hdr < 0：不是 WAV / 头异常 → 已读的字节全是数据，从 0 开始送。 */
+    size_t pcm_feed = (hdr == 1) ? pcm_skip : 0;
+
+    int16_t chunk[AUDIO_CHUNK_PCM_MAX];
+    uint32_t chunk_bytes = 0; /* 已攒的字节数（< AUDIO_CHUNK_PCM_MAX*2） */
+    uint32_t total_bytes = 0;
+    bool aborted = false;
+    uint32_t last = millis();
+    uint8_t pending = 0;
+    bool have_pending = false;
+    /* 已经读进内存的 pcm_head 里，pcm_feed 之后的字节是数据 */
+    size_t head_pos = pcm_feed;
+    /* 流式读：客户端没数据时 read 立即返回 -1（不等），
+     * 所以这里用「连续 5s 没新字节」判网络超时，而不是依赖 read 阻塞。 */
+    while ((millis() - last) < 5000) {
+        if (voice_gen != 0 && hal_voice_gen_get() != voice_gen) {
+            aborted = true;
+            break;
+        }
+        int n;
+        if (head_pos < pcm_head_len) {
+            n = (int)pcm_head[head_pos++];
+        } else {
+            n = client.read();
+            if (n < 0) {
+                if (!client.connected()) {
+                    break;
+                }
+                delay(2);
+                continue;
+            }
+        }
+        last = millis();
+        uint8_t byte = (uint8_t)n;
+        if (!have_pending) {
+            pending = byte;
+            have_pending = true;
+            continue;
+        }
+        chunk[chunk_bytes / 2u] = (int16_t)((uint16_t)pending | ((uint16_t)byte << 8));
+        have_pending = false;
+        chunk_bytes += 2u;
+        if (chunk_bytes >= AUDIO_CHUNK_PCM_MAX * 2u) {
+            if (hal_audio_write_pcm(chunk, chunk_bytes / 2u) != HAL_OK) {
+                aborted = true;
+                break;
+            }
+            total_bytes += chunk_bytes;
+            chunk_bytes = 0;
+        }
+    }
+    if (!aborted && chunk_bytes >= 2) {
+        hal_audio_write_pcm(chunk, chunk_bytes / 2u);
+        total_bytes += chunk_bytes;
+    }
+    client.stop();
+    hal_audio_request_stream_end(voice_gen, 1);
+    Serial.printf("[%s] 流式音频结束：%u 字节%s\n", NET_TAG, (unsigned)total_bytes,
+                  aborted ? "（被抢占）" : "");
+    if (aborted) {
+        return AUDIO_FETCH_ABORTED;
+    }
+    if (total_bytes == 0) {
+        return AUDIO_FETCH_NET_FAIL;
+    }
+    return AUDIO_FETCH_OK;
+}
+
 /** 下载并校验，产出 PSRAM 缓冲（内部用）。 */
 static bool net_fetch_signed_asset(const char *signed_url, const char *expected_sha256,
                                    uint8_t **out_body, uint32_t *out_len)
@@ -1456,53 +1657,9 @@ static bool net_fetch_signed_asset(const char *signed_url, const char *expected_
 
 /* ---------- 语音音频通道（L-2） ---------- */
 
-/*
- * 把已下载到内存的资产交给存储任务落盘（TF 卡归存储任务独占，doc/02 §4.2）。
- *
- * **body 的所有权随调用转移**：无论成败都在本函数内释放（存储任务只写文件、
- * 回填 result、给信号，之后不再碰这块内存）。
- *
- * 返回 true = 落盘成功。
- */
-static bool net_write_asset_to_card(uint8_t *body, uint32_t len, const char *save_path);
-
-/**
- * 下载一段语音音频到 TF 卡的指定路径。
- *
- * - `audio_url` 是服务端给的**完整 URL**（签名 token 已在 query 里，
- *   设备端**不抽 token、不重拼 URL**，doc/05 §A2）；
- * - 校验 sha 传 NULL → 自动用响应头 `X-File-Sha256`（服务端已带）；
- * - 落盘走 `STORAGE_OP_WRITE_ASSET`（TF 卡由 task_storage 独占串行化，
- *   net 任务不直接扫盘）。
- *
- * **返回后 TF 卡上要么是完整的 `save_path`，要么什么都没有** ——
- * 下载前先清掉旧文件（避免原子写把它改名成 .bak 留下残留）。
- */
-audio_fetch_result_t net_fetch_audio_asset(const char *audio_url, const char *save_path)
-{
-    if (audio_url == NULL || save_path == NULL || audio_url[0] == '\0') {
-        /* 参数非法 —— 本地问题，重试也没用 */
-        return AUDIO_FETCH_LOCAL_FAIL;
-    }
-    /* 先清旧文件：同一条存储队列是 FIFO，删除请求一定排在后面的落盘之前 */
-    hal_audio_delete_temp_file();
-    /*
-     * 两个阶段分开判 —— F4-5 的重试判据就靠这个区分：
-     *   阶段一（取）：HTTP + SHA 校验 —— 失败是**网络层失败**，值得重试；
-     *   阶段二（存）：落 TF 卡 —— 失败是**本地问题**，重试只是白等。
-     *
-     * 完整 URL 直下（不抽 token、不重拼）；sha 传 NULL → 用响应头 X-File-Sha256
-     */
-    uint8_t *body = NULL;
-    uint32_t len = 0;
-    if (!net_fetch_signed_asset(audio_url, NULL, &body, &len)) {
-        return AUDIO_FETCH_NET_FAIL;
-    }
-    if (!net_write_asset_to_card(body, len, save_path)) {
-        return AUDIO_FETCH_LOCAL_FAIL;
-    }
-    return AUDIO_FETCH_OK;
-}
+/** 旧路径「整段 WAV 下到 TF 卡再播」已退役：语音现在走
+ *  net_stream_audio_to_speaker()（边下边播，不落盘）。
+ *  net_fetch_signed_asset() / net_write_asset_to_card() 仍被内容包下载用着。 */
 
 static bool net_write_asset_to_card(uint8_t *body, uint32_t len, const char *save_path)
 {
@@ -2082,7 +2239,7 @@ bool net_sync_bootstrap_auto(int *out_biz_code, char **out_resp_json)
 
 bool net_study_solve(const char *session_id, const char *pack_id, const char *card_id,
                      const uint8_t *jpg_data, size_t jpg_len,
-                     const uint8_t *pcm_data, size_t pcm_len, uint8_t hint_level,
+                     uint8_t hint_level,
                      int *out_biz_code, char **out_resp_json)
 {
     if (!net_clock_gate_user_request("solve")) {
@@ -2102,8 +2259,7 @@ bool net_study_solve(const char *session_id, const char *pack_id, const char *ca
     prof.device_remaining_quota = ctx.device_remaining_quota;
 
     int need = nr_build_solve_plain(&prof, session_id, pack_id, card_id,
-                                    jpg_data, jpg_len,
-                                    pcm_data, pcm_len, hint_level, NULL, 0);
+                                    jpg_data, jpg_len, hint_level, NULL, 0);
     if (need <= 0) {
         return false;
     }
@@ -2112,8 +2268,7 @@ bool net_study_solve(const char *session_id, const char *pack_id, const char *ca
         return false;
     }
     if (nr_build_solve_plain(&prof, session_id, pack_id, card_id,
-                             jpg_data, jpg_len,
-                             pcm_data, pcm_len, hint_level, plain, (size_t)need) < 0) {
+                             jpg_data, jpg_len, hint_level, plain, (size_t)need) < 0) {
         free(plain);
         return false;
     }
@@ -2142,7 +2297,7 @@ bool net_study_identify(const uint8_t *jpg_data, size_t jpg_len,
     /* 明文复用 solve 的构造器：识物只用到 image_b64，
      * 多出来的字段服务端不读 —— 省得再维护一份 JSON 拼装。 */
     int need = nr_build_solve_plain(&prof, "", "", "", jpg_data, jpg_len,
-                                    NULL, 0, 0, NULL, 0);
+                                    0, NULL, 0);
     if (need <= 0) {
         return false;
     }
@@ -2151,7 +2306,7 @@ bool net_study_identify(const uint8_t *jpg_data, size_t jpg_len,
         return false;
     }
     if (nr_build_solve_plain(&prof, "", "", "", jpg_data, jpg_len,
-                             NULL, 0, 0, plain, (size_t)need) < 0) {
+                             0, plain, (size_t)need) < 0) {
         free(plain);
         return false;
     }

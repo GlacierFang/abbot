@@ -1326,6 +1326,10 @@ void ui_pages_camera_enter(void)
 
 void ui_pages_camera_leave(void)
 {
+    /* 离开拍照页必须复位提交态：否则请求失败/中途离开后 s_camera_busy_flag
+     * 与 s_camera_frozen 停在 1，再回拍照页按快门永远提示「正在识别，稍等一下」
+     * 且预览被冻结。进页也会复位（enter），这里是离页兜底。 */
+    ui_pages_camera_set_busy(0);
     preview_pool_set_active(false);
     if (s_preview_has) {
         preview_pool_release(s_preview_shown);

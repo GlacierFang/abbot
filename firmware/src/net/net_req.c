@@ -184,8 +184,7 @@ int nr_build_ota_url(const char *host, const char *mount,
 
 static void fill_solve_plain(nr_sb_t *sb, const nr_profile_t *prof, const char *session_id,
                              const char *pack_id, const char *card_id,
-                             const uint8_t *jpg, size_t jpg_len,
-                             const uint8_t *pcm, size_t pcm_len, uint8_t hint_level)
+                             const uint8_t *jpg, size_t jpg_len, uint8_t hint_level)
 {
     sb_putc(sb, '{');
     sb_puts(sb, "\"solve_session_id\":");
@@ -198,11 +197,6 @@ static void fill_solve_plain(nr_sb_t *sb, const nr_profile_t *prof, const char *
     sb_puts(sb, "},\"image_b64\":\"");
     sb_base64(sb, jpg, jpg_len);
     sb_puts(sb, "\"");
-    if (pcm != NULL && pcm_len > 0) {
-        sb_puts(sb, ",\"pcm_base64\":\"");
-        sb_base64(sb, pcm, pcm_len);
-        sb_puts(sb, "\"");
-    }
     sb_puts(sb, ",\"edu_stage\":");
     sb_json_str(sb, prof->edu_stage);
     sb_printf(sb, ",\"enrollment_year\":%d,\"hint_level\":%u,\"device_remaining_quota\":%d}",
@@ -212,7 +206,6 @@ static void fill_solve_plain(nr_sb_t *sb, const nr_profile_t *prof, const char *
 int nr_build_solve_plain(const nr_profile_t *prof, const char *session_id,
                          const char *pack_id, const char *card_id,
                          const uint8_t *jpg, size_t jpg_len,
-                         const uint8_t *pcm, size_t pcm_len,
                          uint8_t hint_level,
                          char *out, size_t out_cap)
 {
@@ -222,12 +215,12 @@ int nr_build_solve_plain(const nr_profile_t *prof, const char *session_id,
     if (out == NULL) {
         nr_sb_t sb;
         sb_init(&sb, NULL, 0);
-        fill_solve_plain(&sb, prof, session_id, pack_id, card_id, jpg, jpg_len, pcm, pcm_len, hint_level);
+        fill_solve_plain(&sb, prof, session_id, pack_id, card_id, jpg, jpg_len, hint_level);
         return (int)(sb.len + 1);
     }
     nr_sb_t sb;
     sb_init(&sb, out, out_cap);
-    fill_solve_plain(&sb, prof, session_id, pack_id, card_id, jpg, jpg_len, pcm, pcm_len, hint_level);
+    fill_solve_plain(&sb, prof, session_id, pack_id, card_id, jpg, jpg_len, hint_level);
     if (sb.overflow) {
         return -2;
     }
@@ -1446,5 +1439,61 @@ int nr_parse_http_response(char *raw, size_t raw_len, nr_http_response_t *out)
     }
     out->body = body;
     out->body_len = body_len;
+    return 0;
+}
+
+
+/**
+ * 从 WAV 容器头里找 PCM 数据的起点（纯逻辑，主机侧可单测）。
+ *
+ * 流式播报时，HTTP 响应体是 WAV（容器头 + PCM）。把 container 的头部字节
+ * 当采样送给功放会是一声「咔」，所以要先算出 data 区在缓冲区里的偏移：
+ * { 跳过 pcm_skip 字节后就是裸 PCM，且 pcm_len - pcm_skip 字节可用 }。
+ *
+ * 返回 1 = 已定位到 data 区（out_skip 为 data 起始偏移）；
+ *      0 = 头字节还不够，需要再读（*out_need 为建议再读的字节数）；
+ *     -1 = 不是 WAV（RIFF/WAVE 不匹配）→ 整段按裸 PCM 播；
+ *     -2 = 容器头异常（chunk 长度越界）→ 调用方按裸 PCM 处理。
+ *
+ * pcm_head 最多 64 字节（WAV 标准头 44 字节内）。
+ */
+int nr_wav_find_pcm(const uint8_t *head, size_t head_len, size_t *out_skip, size_t *out_need)
+{
+    if (out_skip != NULL) {
+        *out_skip = 0;
+    }
+    if (out_need != NULL) {
+        *out_need = 0;
+    }
+    if (head == NULL || head_len < 12) {
+        if (out_need != NULL) {
+            *out_need = 12;
+        }
+        return 0;
+    }
+    if (memcmp(head, "RIFF", 4) != 0 || memcmp(head + 8, "WAVE", 4) != 0) {
+        return -1;
+    }
+    size_t pos = 12;
+    while (pos + 8 <= head_len) {
+        if (memcmp(head + pos, "data", 4) == 0) {
+            if (out_skip != NULL) {
+                *out_skip = pos + 8;
+            }
+            return 1;
+        }
+        uint32_t sz = (uint32_t)head[pos + 4] | ((uint32_t)head[pos + 5] << 8) |
+                      ((uint32_t)head[pos + 6] << 16) | ((uint32_t)head[pos + 7] << 24);
+        if (sz == 0xFFFFFFFFu || pos + 8 + sz > 64u) {
+            return -2;
+        }
+        pos += 8 + (size_t)sz;
+    }
+    if (head_len >= 64u) {
+        return -2; /* 64 字节还没找到 data：是个不认识的容器 */
+    }
+    if (out_need != NULL) {
+        *out_need = 64u; /* 继续读，最多知道放不下为止 */
+    }
     return 0;
 }

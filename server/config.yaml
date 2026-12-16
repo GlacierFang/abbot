@@ -18,6 +18,9 @@ speech:
   tts_model: speech-02-hd
   tts_voice: "Chinese (Mandarin)_Warm_Girl"
   tts_speed: 0.8
+  # MiniMax 文档建议华北地区接入 api-bj 域名，TTS 首包延迟更低
+  # （wss://api-bj.minimaxi.com/ws/v1/t2a_v2 同一域名）。留空则回落到 ai.base_url。
+  tts_base_url: "https://api-bj.minimaxi.com"
   asr_language: zh
 books:
   max_upload_mb: 80

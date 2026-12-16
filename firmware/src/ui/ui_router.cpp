@@ -512,7 +512,7 @@ static void ui_page_action(ui_page_t page)
         }
         bool identify = s_identify_next;
         s_identify_next = false;
-        if (hal_photo_request_submit(sid, 1, 0, identify ? 1 : 0,
+        if (hal_photo_request_submit(sid, 1, identify ? 1 : 0,
                                      ui_pages_current_pack_id(),
                                      ui_pages_current_card_id()) == HAL_OK) {
             ui_toast(identify ? "拍照成功，正在识别" : "拍照成功，正在解题");
@@ -1409,6 +1409,13 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
         return;
     }
     if (s_last_biz != 0) {
+        /* 提交态兜底：失败时页面还停在拍照页（覆盖遮罩一直在 → 画面冻结 +
+         * 提示「正在识别，稍等一下」）。成功路径走 go(SOLVE_RESULT) 离页，
+         * 由 ui_pages_camera_leave() 复位；失败分支在拍照页就到此为止，
+         * 所以在这里复位，人能接着按快门重拍。 */
+        if (s_current == PAGE_CAMERA) {
+            ui_pages_camera_set_busy(0);
+        }
         if (net_clock_is_unverified()) {
             ui_show_friendly_error(ERR_CLOCK_NEED_SYNC);
             return;

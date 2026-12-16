@@ -121,6 +121,18 @@ hal_status_t hal_audio_request_ding(void)
     return HAL_OK;
 }
 
+/* 流式播报（边下边播）：host 渲染器不碰音频通路，链接得上、行为自洽即可。 */
+hal_status_t hal_audio_request_stream_begin(uint32_t voice_gen) { (void)voice_gen; return HAL_OK; }
+hal_status_t hal_audio_request_stream_end(uint32_t voice_gen, bool report_done)
+{
+    (void)voice_gen; (void)report_done; return HAL_OK;
+}
+hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples)
+{
+    (void)pcm; (void)samples; return HAL_OK;
+}
+void hal_audio_end_pcm_stream(uint32_t voice_gen) { (void)voice_gen; }
+
 /*
  * 语音代次（F4-5）—— host 上没有真录音/真播放，用一个计数器模拟「用户抢占」。
  * host 渲染器只画界面，不碰音频通路，这里只需要链接得上、行为自洽。
@@ -128,8 +140,6 @@ hal_status_t hal_audio_request_ding(void)
 static uint32_t s_voice_gen = 0;
 uint32_t hal_voice_gen_bump(void) { return ++s_voice_gen; }
 uint32_t hal_voice_gen_get(void) { return s_voice_gen; }
-uint32_t hal_audio_tmp_owner_gen(void) { return s_voice_gen; }
-void hal_audio_tmp_owner_set(uint32_t voice_gen) { (void)voice_gen; }
 
 hal_status_t hal_joystick_init(void) { return HAL_OK; }
 hal_status_t hal_joystick_poll(void) { return HAL_OK; }
@@ -1039,10 +1049,10 @@ af_state_t hal_camera_af_state(void)
  */
 #include "host_test_jpeg.h"
 
-hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t with_voice, uint8_t identify,
+hal_status_t hal_photo_request_submit(const char *session_id, uint8_t want_uxga, uint8_t identify,
                                       const char *pack_id, const char *card_id)
 {
-    (void)want_uxga; (void)with_voice;
+    (void)want_uxga;
     net_request_t req = {};
     req.op = NET_OP_SOLVE;
     if (session_id) { snprintf(req.session_id, sizeof(req.session_id), "%s", session_id); }

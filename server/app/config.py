@@ -45,6 +45,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "asr_model": "asr-1.0",
         "tts_model": "speech-02-hd",
         "tts_voice": "male-qn-qingse",
+        "tts_base_url": "",
         "asr_language": "zh",
     },
     # 电子书上传闸门（2026-12-10 加）—— 厚书不能再把面板拖死

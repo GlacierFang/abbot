@@ -139,7 +139,6 @@ int nr_build_ota_url(const char *host, const char *mount,
 int nr_build_solve_plain(const nr_profile_t *prof, const char *session_id,
                          const char *pack_id, const char *card_id,
                          const uint8_t *jpg, size_t jpg_len,
-                         const uint8_t *pcm, size_t pcm_len,
                          uint8_t hint_level,
                          char *out, size_t out_cap);
 
@@ -345,6 +344,16 @@ int nr_json_get_bool(const char *json, size_t len, const char *key, bool fallbac
  * 返回 0 成功，负数为错误。
  */
 int nr_parse_http_response(char *raw, size_t raw_len, nr_http_response_t *out);
+
+/**
+ * 从 WAV 容器头里找 PCM 数据的起点（边下边播用）。
+ *
+ * 返回 1 = 已定位到 data 区（*out_skip 为 data 起始偏移）；
+ *      0 = 头字节还不够，需再读（*out_need 为建议字节数）；
+ *     -1 = 不是 WAV（整段按裸 PCM 播）；
+ *     -2 = 容器头异常（按裸 PCM 处理，别卡死）。
+ */
+int nr_wav_find_pcm(const uint8_t *head, size_t head_len, size_t *out_skip, size_t *out_need);
 
 #ifdef __cplusplus
 }

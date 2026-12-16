@@ -54,8 +54,8 @@ extern "C" {
 typedef struct {
     uint8_t op;          /* 见 NET_OP_* */
     uint8_t hint_level;  /* 0=首次求解 1/2=阶梯提示 */
-    uint8_t with_voice;  /* 1=边说边拍（携带 PCM） */
     uint8_t reserved;
+    /* 注：原 `with_voice` 字段已删除（边说边拍早砍；语音交互走 NET_OP_VOICE）。 */
     char session_id[32]; /* 本题会话号 */
     uint8_t *jpg;        /* 图像缓冲：所有权随请求转移，用完由网络任务释放 */
     uint32_t jpg_len;
@@ -331,14 +331,13 @@ bool net_sync_bootstrap(const char *bootstrap_req_json, int *out_biz_code, char 
  */
 bool net_sync_bootstrap_auto(int *out_biz_code, char **out_resp_json);
 /**
- * 支持纯拍照(pcm_data=NULL)与边说边拍(pcm_data 为 16kHz PCM 缓冲，内部 Base64 编码至 pcm_base64)。
+ * 只发图片（"边说边拍"已废弃，solve 明文不再带 pcm_base64）。
  * edu_stage / enrollment_year / device_remaining_quota 由本层从 profile 缓存自动注入。
  * pack_id / card_id 为当前卡片上下文，写进明文的 context.pack_id / context.card_id（doc/05 §5.1）。
  */
 bool net_study_solve(const char *session_id, const char *pack_id, const char *card_id,
                      const uint8_t *jpg_data, size_t jpg_len,
-                     const uint8_t *pcm_data, size_t pcm_len, uint8_t hint_level,
-                     int *out_biz_code, char **out_resp_json);
+                     uint8_t hint_level, int *out_biz_code, char **out_resp_json);
 bool net_study_identify(const uint8_t *jpg_data, size_t jpg_len,
                         int *out_biz_code, char **out_resp_json);
 bool net_study_voice(const char *context_page, const char *pack_id, const char *card_id,
@@ -410,18 +409,16 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len);
 /* ===================== 语音音频通道（L-2） ===================== */
 
 /**
- * 下载一段语音音频到 TF 卡的指定路径。
+ * 流式取音频并边收边送功放（「边下边播」）。
  *
- * - `audio_url` 是服务端给的**完整 URL**（签名 token 已在 query 里，
- *   设备端**不抽 token、不重拼 URL**，doc/05 §A2）；
- * - 校验 sha 传 NULL → 自动用响应头 `X-File-Sha256`（服务端已带）；
- * - 落盘走 `STORAGE_OP_WRITE_ASSET`（TF 卡由 task_storage 独占串行化，
- *   net 任务不直接扫盘）。
+ * 不落盘、不等整段下完：HTTP 一边收 PCM 分片一边投给音频任务
+ * （每次 AUDIO_CHUNK_PCM_MAX 采样点），第一片到手就能出声。
+ * 响应体是 WAV 容器时自动跳过容器头，只把 data 区的裸 PCM 送功放。
  *
- * **返回后 TF 卡上要么是完整的 `save_path`，要么什么都没有** ——
- * 下载前先清掉旧文件（避免原子写把它改名成 .bak 留下残留），失败时再清一次。
+ * 返回 AUDIO_FETCH_OK = 播完；AUDIO_FETCH_ABORTED = 被用户抢占（正常让位）；
+ *      AUDIO_FETCH_NET_FAIL = 网络层失败（可重试）；AUDIO_FETCH_LOCAL_FAIL = 参数非法。
  */
-audio_fetch_result_t net_fetch_audio_asset(const char *audio_url, const char *save_path);
+audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t voice_gen);
 
 
 /* ===================== 调度层（纯 C，可主机侧单测） ===================== */

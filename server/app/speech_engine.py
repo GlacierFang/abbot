@@ -34,6 +34,7 @@ import math
 import os
 import sys
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -132,6 +133,7 @@ def _config() -> Dict[str, Any]:
     return {
         "api_key": api_key,
         "base_url": base_url,
+        "tts_base_url": str(speech.get("tts_base_url") or "").strip().rstrip("/"),
         "asr_model": str(speech.get("asr_model") or DEFAULT_ASR_MODEL).strip(),
         "tts_model": str(speech.get("tts_model") or DEFAULT_TTS_MODEL).strip(),
         "tts_voice": str(speech.get("tts_voice") or DEFAULT_TTS_VOICE).strip(),
@@ -142,6 +144,57 @@ def _config() -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ 小工具
+def _ws_url_for(base_url: str) -> str:
+    """把 HTTPS base（https://api-bj.minimaxi.com）换成 WS 地址。
+
+    官方 WS 路径是 `/ws/v1/t2a_v2`；base 可能带尾斜杠，统一剥掉。
+    """
+    base = str(base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    if base.startswith("https://"):
+        return "wss://" + base[len("https://"):] + "/ws/v1/t2a_v2"
+    if base.startswith("http://"):
+        return "ws://" + base[len("http://"):] + "/ws/v1/t2a_v2"
+    if base.startswith("wss://") or base.startswith("ws://"):
+        if base.endswith("/ws/v1/t2a_v2"):
+            return base
+        return base + "/ws/v1/t2a_v2"
+    return "wss://" + base + "/ws/v1/t2a_v2"
+
+
+def _ws_recv_json(ws: Any) -> Optional[Dict[str, Any]]:
+    """读一条 WS 消息并解析成 JSON；超时/断连返回 None。"""
+    try:
+        raw = ws.recv(timeout=20)
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    try:
+        msg = json.loads(raw)
+    except Exception:
+        return None
+    return msg if isinstance(msg, dict) else None
+
+
+def _ws_timed_out(msg: Dict[str, Any]) -> bool:
+    """2201 = 服务端超时断开（文档里说的 120s 无新事件）。"""
+    return (msg.get("event") == "task_timeout") or (msg.get("base_resp") or {}).get("status_code") == 2201
+
+
+def _ws_error(msg: Dict[str, Any], cfg: Dict[str, Any]) -> str:
+    """检查 WS 消息里的错误码；正常返回 ""。"""
+    base = msg.get("base_resp")
+    if isinstance(base, dict):
+        code = base.get("status_code")
+        if code not in (None, 0, "0"):
+            return f"语音合成上游报错（{code}）：{base.get('status_msg') or ''}"
+    return ""
+
+
 def pcm_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
     """裸 PCM（16bit/单声道）→ 标准 WAV 容器字节流。
 
@@ -360,6 +413,122 @@ class SpeechEngine:
         return text
 
     # ------------------------------------------------------------ TTS
+    def _tts_settings(self, cfg: Dict[str, Any]) -> tuple:
+        return (
+            {
+                "voice_id": cfg["tts_voice"],
+                "speed": cfg.get("tts_speed", 1.0),
+                "vol": 1,
+                "pitch": 0,
+            },
+            {
+                "sample_rate": SAMPLE_RATE,
+                "bitrate": 128000,
+                "format": "pcm",
+                "channel": 1,
+            },
+        )
+
+    def _synthesize_ws(self, cfg: Dict[str, Any], content: str) -> bytes:
+        """WebSocket 流式合成，返回完整 PCM。
+
+        事件序（2026-12-16 实测）：
+        连上 → `connected_success` → `task_start` → `task_started`
+        → 发 `task_continue`（文本）→ 若干 `task_continued`（`data.audio` hex 分片，
+        `is_final=false`）→ 最后一条 `is_final=true`（通常不带音频）
+        → 关连接前发 `task_finish`，等 `task_finished`。
+
+        为什么不用 HTTP 一句话合成：HTTP 要等整句合成完才返回，设备只能整段
+        下载完再开播；WS 拿到第一片就能起播（设备端配套改分段播放）。
+        """
+        ws_url = _ws_url_for(cfg.get("tts_base_url") or cfg.get("base_url") or "")
+        if not ws_url:
+            raise SpeechError("语音合成未配置 WebSocket 地址", 5001)
+        try:
+            from websockets.sync.client import connect as _ws_connect
+        except Exception as exc:  # pragma: no cover
+            raise SpeechError("语音合成依赖缺失（websockets）", 5001) from exc
+
+        voice_setting, audio_setting = self._tts_settings(cfg)
+        started: Optional[float] = None
+        chunks = []
+        hello_sent = False
+        try:
+            with _ws_connect(
+                ws_url,
+                additional_headers={"Authorization": f"Bearer {cfg['api_key']}"},
+                max_size=None,
+                open_timeout=self._timeout or cfg["timeout"],
+            ) as ws:
+                header = {
+                    "voice_setting": voice_setting,
+                    "audio_setting": audio_setting,
+                }
+                ws.send(json.dumps({
+                    "event": "task_start",
+                    "model": cfg["tts_model"],
+                    "text_normalization_mode": "basic",
+                    **header,
+                }, ensure_ascii=False))
+                deadline = time.time() + (self._timeout or cfg["timeout"]) + 30
+                while True:
+                    if time.time() > deadline:
+                        raise SpeechError("语音合成超时（等待 task_started）", 5001)
+                    msg = _ws_recv_json(ws)
+                    if msg is None:
+                        raise SpeechError("语音合成连接被关闭", 5001)
+                    if _ws_error(msg, cfg):
+                        raise SpeechError(_ws_error(msg, cfg), 5001)
+                    ev = msg.get("event")
+                    if ev == "task_started":
+                        break
+                    # connected_success / 其它提示事件：继续等
+                    if not _ws_timed_out(msg):
+                        continue
+                ws.send(json.dumps({
+                    "event": "task_continue",
+                    "text": content,
+                    "text_normalization_mode": "basic",
+                }, ensure_ascii=False))
+                hello_sent = True
+                while True:
+                    if time.time() > deadline + 120:
+                        raise SpeechError("语音合成超时（收音频）", 5001)
+                    msg = _ws_recv_json(ws)
+                    if msg is None:
+                        break
+                    err = _ws_error(msg, cfg)
+                    if err:
+                        raise SpeechError(err, 5001)
+                    data = msg.get("data") or {}
+                    audio_hex = data.get("audio") if isinstance(data, dict) else None
+                    if isinstance(audio_hex, str) and audio_hex:
+                        try:
+                            chunk = bytes.fromhex(audio_hex)
+                        except ValueError:
+                            continue
+                        if chunk:
+                            if started is None:
+                                started = time.time()
+                            chunks.append(chunk)
+                    if msg.get("is_final"):
+                        break
+                if hello_sent:
+                    try:
+                        ws.send(json.dumps({"event": "task_finish"}))
+                        _ws_recv_json(ws)
+                    except Exception:
+                        pass
+        except SpeechError:
+            raise
+        except Exception as exc:
+            raise SpeechError(f"语音合成连接失败：{exc}", 5001) from exc
+
+        pcm = b"".join(chunks)
+        if not pcm:
+            raise SpeechError("语音合成返回里没有音频数据", 5001)
+        return pcm
+
     def synthesize(self, text: str, cache_dir: Path) -> Path:
         """合成语音并落盘，返回 WAV 路径（16kHz / 单声道 / 16bit）。
 
@@ -373,9 +542,6 @@ class SpeechEngine:
         cfg = _config()
         if not cfg["api_key"]:
             raise SpeechError("语音合成未配置 API Key", 5001)
-        if requests is None:
-            raise SpeechError("语音合成依赖缺失（requests）", 5001)
-
         directory = Path(cache_dir)
         key = tts_cache_key(content)
         target = directory / f"{key}.wav"
@@ -388,66 +554,9 @@ class SpeechEngine:
             except OSError:
                 pass
 
-            url = f"{cfg['base_url']}{TTS_PATH}"
-            # t2a_v2 的声音参数是**嵌套**的 voice_setting —— 扁平传
-            # {"voice": ...} 会被上游拒成 2013「invalid params, empty field」
-            # （2026-12-04 实测：voice_setting + audio_setting 才是有效形态）。
-            body = {
-                "model": cfg["tts_model"],
-                "text": content,
-                "stream": False,
-                "voice_setting": {
-                    "voice_id": cfg["tts_voice"],
-                    "speed": cfg.get("tts_speed", 1.0),
-                    "vol": 1,
-                    "pitch": 0,
-                },
-                "audio_setting": {
-                    "sample_rate": SAMPLE_RATE,
-                    "bitrate": 128000,
-                    "format": "pcm",
-                    "channel": 1,
-                },
-                "response_format": "hex",
-            }
-            headers = {
-                "Authorization": f"Bearer {cfg['api_key']}",
-                "Content-Type": "application/json",
-            }
-            try:
-                resp = requests.post(
-                    url,
-                    data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                    headers=headers,
-                    timeout=self._timeout or cfg["timeout"],
-                )
-            except Exception as exc:
-                raise SpeechError(f"语音合成请求失败：{exc}", 5001) from exc
-
-            status = int(getattr(resp, "status_code", 0) or 0)
-            if status != 200:
-                raise SpeechError(f"语音合成失败（HTTP {status}）", 5001)
-
-            payload = _json_or_none(resp)
-            if isinstance(payload, dict):
-                base = payload.get("base_resp")
-                if isinstance(base, dict):
-                    code = base.get("status_code")
-                    if code not in (None, 0, "0"):
-                        raise SpeechError(
-                            f"语音合成上游报错（{code}）：{base.get('status_msg') or ''}", 5001
-                        )
-
-            hex_audio = _extract_hex(payload)
-            if not hex_audio:
-                raise SpeechError("语音合成返回里没有音频数据", 5001)
-            try:
-                pcm = bytes.fromhex(hex_audio)
-            except ValueError as exc:
-                raise SpeechError(f"语音合成音频解码失败：{exc}", 5001) from exc
-            if not pcm:
-                raise SpeechError("语音合成音频为空", 5001)
-
+            # WebSocket 流式合成（2026-12-16）：拿到第一片就能起播。
+            # 原 HTTP 同步合成要等整句合成完才返回，设备只能整段下载完再开播。
+            pcm = self._synthesize_ws(cfg, content)
             wav = pcm_to_wav(pcm)
             try:
                 directory.mkdir(parents=True, exist_ok=True)
