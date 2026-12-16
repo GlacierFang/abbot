@@ -1818,7 +1818,7 @@ static bool net_storage_append_chunk_sync(const char *path, uint32_t offset, uin
     static storage_req_t req;
     memset(&req, 0, sizeof req);
     req.op = STORAGE_OP_APPEND_CHUNK;
-    snprintf(req.path, sizeof req.path, "%s", path);
+    snprintf(req.path, sizeof req.path, "%.*s", (int)sizeof req.path - 1, path);
     req.offset = offset;
     req.len = len;
     req.io = &io;
