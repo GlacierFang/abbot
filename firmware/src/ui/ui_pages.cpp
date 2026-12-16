@@ -599,6 +599,7 @@ static int s_reader_history_count = 0;
 static lv_obj_t *s_reader_body = NULL;
 static lv_obj_t *s_reader_progress_label = NULL;
 static lv_obj_t *s_bookshelf_quota_label = NULL;
+static lv_obj_t *s_ota_btn_label = NULL;   /* 固件升级页底部按钮文字（开始升级 / 检查更新） */
 
 /* ===================== 阅读护栏（doc/07 §2.3 / §2.4） ===================== */
 
@@ -622,7 +623,12 @@ typedef struct {
 } ui_overlay_widgets_t;
 
 static ui_overlay_widgets_t s_overlays[OVERLAY_COUNT];
-static lv_obj_t *s_rec_level_bar = NULL;   /* 录音浮层电平条 */
+
+/* 录音浮层的话筒电平点阵：0~5 档电平映射成点亮的点数（见
+ * ui_overlay_set_record_level）。用点阵而不是「5 格柱」是为了和设置页的
+ * 扬声器音量柱区分 —— 同一种图形不该表示两种意思。 */
+#define REC_METER_DOTS 9
+static lv_obj_t *s_rec_meter[REC_METER_DOTS];
 
 /* ===================== 样式 ===================== */
 static void ui_styles_init(void)
@@ -2542,6 +2548,9 @@ static void ui_build_ota(lv_obj_t *content)
     ui_ota_page_build(card);
 
     lv_obj_t *item = ui_make_list_item(content, "检查更新", NULL);
+    s_ota_btn_label = lv_obj_get_child(item, 0);
+    lv_obj_set_style_text_align(s_ota_btn_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(s_ota_btn_label, 232);
     lv_obj_set_size(item, 240, 44);
     lv_obj_align(item, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_set_style_bg_color(item, UI_C_SELECT, 0);
@@ -2994,9 +3003,9 @@ static const char *s_page_hints[PAGE_COUNT] = {
     [PAGE_CAMERA]       = "短按拍照 | 长按退出",
     [PAGE_SOLVE_RESULT] = "上下滚动 | 短按追问 | 长按退出",
     [PAGE_KEYBOARD]     = "方向键选择 | 短按输入 | 长按退出",
-    [PAGE_OTA]          = "上下选择 | 短按确定 | 长按退出",
+    [PAGE_OTA]          = "短按检查或升级 | 长按退出",
     [PAGE_POMODORO]     = "方向键选择 | 短按确认 | 长按退出",
-    [PAGE_CITY]         = "上下选择 | 短按确定 | 长按返回",
+    [PAGE_CITY]         = "上下选择 | 短按确定 | 长按退出",
     [PAGE_VOICE]        = "短按说话 | 上下翻页 | 长按退出",
     // 音量 / 屏幕亮度二级页：上下调一档，左右不响应（方向混了只会误操作）。
     // 档位是**实时落盘**的，所以短按和长按都是「带着当前档位回设置页」。
@@ -3047,29 +3056,55 @@ static void ui_build_overlays(lv_obj_t *parent)
     }
 
     {
+        /* 录音浮层：半透明黑遮罩 + 居中卡片，和提醒框/确认框同一套视觉语言。
+         * 原来是顶部一条深色横条（320x120）+「音量 x/5」文字 + 绿条 —— 既和
+         * 其它浮层不是一个样子，又和设置页的扬声器音量柱同形不同义。 */
         lv_obj_t *root = lv_obj_create(parent);
-        lv_obj_set_size(root, 320, 120);
+        lv_obj_set_size(root, 320, 480);
         lv_obj_set_pos(root, 0, 0);
-        lv_obj_set_style_bg_color(root, lv_color_hex(0x1F2430), 0);
-        lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(root, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(root, LV_OPA_50, 0);
         lv_obj_set_style_border_width(root, 0, 0);
         lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
 
-        lv_obj_t *label = lv_label_create(root);
-        lv_label_set_text(label, "正在录音… 短按结束 上推取消");
-        lv_obj_add_style(label, &s_style_on_dark, 0);
-        lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_t *card = lv_obj_create(root);
+        lv_obj_remove_style_all(card);
+        lv_obj_add_style(card, &s_style_card, LV_PART_MAIN);
+        lv_obj_set_size(card, 272, 208);
+        lv_obj_align(card, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
 
-        /* 录音电平条（0~5 档）：让用户看得见「有没有录到声音」。
-         * 原来只有一行每秒刷一次的文字「音量 x/5」，几乎注意不到。 */
-        lv_obj_t *bar = lv_bar_create(root);
-        lv_obj_set_size(bar, 288, 10);
-        lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -12);
-        lv_bar_set_range(bar, 0, 5);
-        lv_bar_set_value(bar, 0, LV_ANIM_OFF);
-        lv_obj_set_style_bg_color(bar, lv_color_hex(0x22C55E), LV_PART_INDICATOR);
-        s_rec_level_bar = bar;
+        lv_obj_t *title = lv_label_create(card);
+        lv_label_set_text(title, "正在录音");
+        lv_obj_add_style(title, &s_style_title, 0);
+        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 14);
+
+        /* 倒计时（大号数字，每秒由 router 更新文字） */
+        lv_obj_t *label = lv_label_create(card);
+        lv_label_set_text(label, "剩余 30 秒"); /* 进录音时 router 会立刻改成真实倒计时 */
+        lv_obj_set_style_text_color(label, UI_C_TEXT, 0);
+        lv_obj_set_style_text_font(label, &s_font_h1, 0);
+        lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 48);
+
+        /* 话筒电平点阵：亮起的点数 = 当前响度分档（0~5 → 0~9 点） */
+        for (int i = 0; i < REC_METER_DOTS; i++) {
+            lv_obj_t *dot = lv_obj_create(card);
+            lv_obj_remove_style_all(dot);
+            lv_obj_set_size(dot, 10, 10);
+            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_color(dot, UI_C_LINE, 0);
+            lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_align(dot, LV_ALIGN_TOP_MID, (i - (REC_METER_DOTS - 1) / 2) * 18, 102);
+            s_rec_meter[i] = dot;
+        }
+
+        lv_obj_t *hint = lv_label_create(card);
+        lv_label_set_text(hint, "短按发送 · 上推取消");
+        lv_obj_add_style(hint, &s_style_hint, 0);
+        lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -14);
 
         s_overlays[OVERLAY_RECORDING].root = root;
         s_overlays[OVERLAY_RECORDING].label = label;
@@ -5096,6 +5131,14 @@ lv_obj_t *ui_page_content_book(ui_book_page_t page)
     return s_book_pages[idx].content;
 }
 
+void ui_pages_ota_set_button_text(const char *text)
+{
+    if (s_ota_btn_label == NULL || text == NULL) {
+        return;
+    }
+    lv_label_set_text(s_ota_btn_label, text);
+}
+
 lv_obj_t *ui_overlay_root(ui_overlay_t overlay)
 {
     if (overlay >= OVERLAY_COUNT) {
@@ -5112,16 +5155,19 @@ void ui_overlay_set_text(ui_overlay_t overlay, const char *text)
     lv_label_set_text(s_overlays[overlay].label, text);
 }
 
-/** 录音电平条（0~5 档）—— 录音浮层用，看得见有没有录到声音。 */
+/** 录音电平（0~5 档）—— 点亮 0~9 个点，看得见有没有录到声音。 */
 void ui_overlay_set_record_level(uint8_t level)
 {
-    if (s_rec_level_bar == NULL) {
-        return;
-    }
     if (level > 5) {
         level = 5;
     }
-    lv_bar_set_value(s_rec_level_bar, level, LV_ANIM_OFF);
+    int lit = (int)level * REC_METER_DOTS / 5;
+    for (int i = 0; i < REC_METER_DOTS; i++) {
+        if (s_rec_meter[i] == NULL) {
+            continue;
+        }
+        lv_obj_set_style_bg_color(s_rec_meter[i], (i < lit) ? UI_C_ACCENT : UI_C_LINE, 0);
+    }
 }
 
 void ui_overlay_set_visible(ui_overlay_t overlay, bool visible)

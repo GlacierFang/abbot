@@ -781,6 +781,10 @@ static void task_net_worker(void *arg)
             }
 
             if (req.op == NET_OP_OTA_CHECK) {
+                ota_check_start();
+                continue;
+            }
+            if (req.op == NET_OP_OTA_INSTALL) {
                 ota_start();
                 continue;
             }

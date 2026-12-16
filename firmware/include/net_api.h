@@ -34,13 +34,14 @@ extern "C" {
 #define NET_OP_PROFILE   5 /* 档案同步（学段/配额基准，由存储任务读 TF 卡后投递） */
 #define NET_OP_REGISTER  6 /* 自动登记（零码，doc/04 §1.2） */
 #define NET_OP_CARDS    7 /* 学科卡片包（本地解密 + 解析） */
-#define NET_OP_OTA_CHECK 8 /* 固件升级检查（doc/04 固件升级章节） */
+#define NET_OP_OTA_CHECK 8 /* 固件升级：只查更新（进页面自动），不下载不安装 */
+#define NET_OP_OTA_INSTALL 12 /* 固件升级：确认后下载安装（用户按「开始升级」） */
 #define NET_OP_CITY     9 /* 设置城市（UI 核写入 net 层缓存，随下一次心跳上报） */
 #define NET_OP_IDENTIFY 11 /* 识物（带图，只回名称/类型/简介） */
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.31"  /* 语音边下边播（WS 流式合成 + 流式播放，不落盘） */
+#define NET_FW_VERSION "1.0.32"  /* 录音浮层改居中卡片 + OTA 改为「先查后确认升级」+ 交互文案统一 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。

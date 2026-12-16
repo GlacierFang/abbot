@@ -597,6 +597,66 @@ static ota_result_t ota_run(void)
     return OTA_OK;
 }
 
+/* 只查更新（进升级页时自动跑）：不下载、不安装。
+ * 有新版就停在 OTA_STATE_UPDATE_READY，等用户按「开始升级」确认 ——
+ * 不会「进页就被刷机重启」。 */
+static ota_result_t ota_check_run(void)
+{
+    ota_set_state(OTA_STATE_CHECKING, OTA_OK, "正在检查更新…");
+    nr_ota_t info;
+    memset(&info, 0, sizeof(info));
+    if (!net_ota_check(&info)) {
+        ota_set_state(OTA_STATE_FAILED, OTA_ERR_NET, ota_result_text(OTA_ERR_NET));
+        return OTA_ERR_NET;
+    }
+
+    ota_lock();
+    g_status.has_update = (info.has_update != 0);
+    ota_copy(g_status.latest_ver, sizeof(g_status.latest_ver), info.latest_ver);
+    ota_copy(g_status.changelog, sizeof(g_status.changelog), info.changelog);
+    g_status.seq++;
+    ota_unlock();
+
+    /* 只按版本号判断；没新版或版本号不新 → 已是最新 */
+    if (!info.has_update || !ota_should_update(NET_FW_VERSION, info.latest_ver)) {
+        ota_lock();
+        g_status.has_update = false;
+        g_status.seq++;
+        ota_unlock();
+        ota_set_state(OTA_STATE_DONE, OTA_ERR_NO_UPDATE, "当前已是最新版本");
+        return OTA_ERR_NO_UPDATE;
+    }
+    ota_set_state(OTA_STATE_UPDATE_READY, OTA_OK, "按「开始升级」确认安装");
+    return OTA_OK;
+}
+
+bool ota_check_start(void)
+{
+    if (g_running) {
+        return false;
+    }
+    ota_init();
+    g_running = true;
+    g_cancel = false;
+
+    ota_lock();
+    g_status.state = OTA_STATE_IDLE;
+    g_status.result = OTA_OK;
+    g_status.progress_pct = 0;
+    g_status.has_update = false;
+    g_status.reboot_pending = false;
+    ota_copy(g_status.current_ver, sizeof(g_status.current_ver), NET_FW_VERSION);
+    g_status.latest_ver[0] = '\0';
+    g_status.changelog[0] = '\0';
+    g_status.message[0] = '\0';
+    g_status.seq++;
+    ota_unlock();
+
+    ota_result_t rc = ota_check_run();
+    g_running = false;
+    return (rc == OTA_OK || rc == OTA_ERR_NO_UPDATE);
+}
+
 bool ota_start(void)
 {
     if (g_running) {

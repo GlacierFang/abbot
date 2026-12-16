@@ -81,6 +81,7 @@ typedef enum {
     OTA_STATE_REBOOTING = 6,   /* 等待重启 */
     OTA_STATE_DONE = 7,        /* 升级成功 */
     OTA_STATE_FAILED = 8,      /* 失败（result 里是原因） */
+    OTA_STATE_UPDATE_READY = 9, /* 发现新版本，等用户按「开始升级」确认 */
 } ota_state_t;
 
 typedef struct {
@@ -172,6 +173,17 @@ bool ota_precondition_ok(int avg_mv, int rssi_dbm);
 
 /** 初始化状态与互斥量（setup() 早期调用一次即可）。 */
 void ota_init(void);
+
+/**
+ * 只查更新（异步，跑在网络任务里）：不下载、不安装。
+ *
+ * 进「固件升级」页时自动调用。结果：
+ *   - 有新版 → OTA_STATE_UPDATE_READY（页面显示版本/说明，等用户确认）；
+ *   - 没有新版 → OTA_STATE_DONE / OTA_ERR_NO_UPDATE；
+ *   - 网络失败 → OTA_STATE_FAILED / OTA_ERR_NET。
+ * 返回 true 表示已受理（或已是最新）。
+ */
+bool ota_check_start(void);
 
 /**
  * 启动一次 OTA 流程（异步，跑在网络任务里）。

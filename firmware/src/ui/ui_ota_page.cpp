@@ -87,6 +87,10 @@ static void ota_page_render(char *out, size_t cap)
     out[0] = '\0';
     ota_get_status(&st);
 
+    /* 底部按钮跟着状态走：发现新版本 → 「开始升级」，其余 → 「检查更新」 */
+    ui_pages_ota_set_button_text(
+        (st.state == OTA_STATE_UPDATE_READY && st.has_update) ? "开始升级" : "检查更新");
+
     snprintf(line, sizeof(line), "当前版本：%s\n",
              (st.current_ver[0] != '\0') ? st.current_ver : "-");
     ota_append(out, cap, &off, line);
@@ -105,7 +109,9 @@ static void ota_page_render(char *out, size_t cap)
         ota_append(out, cap, &off, line);
     }
 
-    if (st.state == OTA_STATE_PRECHECK) {
+    if (st.state == OTA_STATE_UPDATE_READY) {
+        ota_append(out, cap, &off, "发现新版本，按「开始升级」确认安装\n");
+    } else if (st.state == OTA_STATE_PRECHECK) {
         ota_append(out, cap, &off, "正在检查升级条件…\n");
     } else if (st.state == OTA_STATE_CHECKING) {
         ota_append(out, cap, &off, "正在检查更新…\n");
@@ -143,22 +149,53 @@ void ui_ota_page_refresh(void)
     }
 }
 
-bool ui_ota_page_request_check(void)
+/** OTA 是否正在跑（检查/下载/校验/重启），跑的时候别再投新请求。 */
+static bool ota_busy(const ota_status_t *st)
 {
-    ota_status_t st;
-    ota_get_status(&st);
-    if (st.state == OTA_STATE_PRECHECK || st.state == OTA_STATE_CHECKING ||
-        st.state == OTA_STATE_DOWNLOADING || st.state == OTA_STATE_VERIFYING ||
-        st.state == OTA_STATE_REBOOTING) {
-        return false;
-    }
+    return st->state == OTA_STATE_PRECHECK || st->state == OTA_STATE_CHECKING ||
+           st->state == OTA_STATE_DOWNLOADING || st->state == OTA_STATE_VERIFYING ||
+           st->state == OTA_STATE_WRITING || st->state == OTA_STATE_REBOOTING;
+}
+
+static bool ota_enqueue(uint8_t op)
+{
     net_request_t req = {};
-    req.op = NET_OP_OTA_CHECK;
+    req.op = op;
     if (hal_net_request_queue() == NULL ||
         xQueueSend(hal_net_request_queue(), &req, 0) != pdTRUE) {
         return false;
     }
     return true;
+}
+
+bool ui_ota_page_request_check(void)
+{
+    ota_status_t st;
+    ota_get_status(&st);
+    if (ota_busy(&st)) {
+        return false;
+    }
+    return ota_enqueue(NET_OP_OTA_CHECK);
+}
+
+bool ui_ota_page_update_ready(void)
+{
+    ota_status_t st;
+    ota_get_status(&st);
+    return st.state == OTA_STATE_UPDATE_READY && st.has_update;
+}
+
+bool ui_ota_page_request_install(void)
+{
+    ota_status_t st;
+    ota_get_status(&st);
+    if (ota_busy(&st)) {
+        return false;
+    }
+    if (st.state != OTA_STATE_UPDATE_READY || !st.has_update) {
+        return false;
+    }
+    return ota_enqueue(NET_OP_OTA_INSTALL);
 }
 
 static void ota_page_timer_cb(lv_timer_t *timer)

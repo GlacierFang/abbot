@@ -28,6 +28,15 @@ void ui_ota_page_refresh(void);
 /** 请求检查更新（已在检查/下载/校验中则拒绝并返回 false）。 */
 bool ui_ota_page_request_check(void);
 
+/** 当前是否停在「发现新版本、等用户确认升级」。 */
+bool ui_ota_page_update_ready(void);
+
+/**
+ * 请求开始升级（用户已确认）。只在 OTA_STATE_UPDATE_READY 时有效；
+ * 其他状态返回 false。
+ */
+bool ui_ota_page_request_install(void);
+
 #ifdef __cplusplus
 }
 #endif

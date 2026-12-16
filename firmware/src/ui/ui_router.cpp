@@ -743,7 +743,15 @@ static void ui_page_action(ui_page_t page)
         }
         break;
     case PAGE_OTA:
-        if (ui_ota_page_request_check()) {
+        /* 进页已自动查过：发现新版本时按钮是「开始升级」（需确认才下载安装），
+         * 否则按钮是「检查更新」。 */
+        if (ui_ota_page_update_ready()) {
+            if (ui_ota_page_request_install()) {
+                ui_toast("开始升级…");
+            } else {
+                ui_toast("正在处理中，请稍候");
+            }
+        } else if (ui_ota_page_request_check()) {
             ui_toast("正在检查更新…");
         } else {
             ui_toast("正在处理中，请稍候");
@@ -1019,7 +1027,12 @@ static void ui_voice_enter(const char *page, const char *pack_id, const char *ca
     }
     hal_voice_gen_bump();
     ui_router_set_voice_status(UI_VOICE_STATE_NONE);
-    ui_overlay_set_text(OVERLAY_RECORDING, "正在录音… 短按结束 上推取消");
+    {
+        char rbuf[32];
+        snprintf(rbuf, sizeof(rbuf), "剩余 %u 秒", (unsigned)(VOICE_MAX_MS / 1000));
+        ui_overlay_set_text(OVERLAY_RECORDING, rbuf);
+    }
+    ui_overlay_set_record_level(0);
     ui_overlay_push(OVERLAY_RECORDING);
 }
 
@@ -1312,9 +1325,8 @@ void ui_router_tick(void)
         } else {
             uint32_t elapsed_ms = voice_capture_elapsed_ms();
             uint32_t left_ms = (elapsed_ms >= VOICE_MAX_MS) ? 0u : (VOICE_MAX_MS - elapsed_ms);
-            char buf[64];
-            snprintf(buf, sizeof(buf), "正在录音… 剩余 %u 秒 音量 %u/5",
-                     (unsigned)(left_ms / 1000), (unsigned)voice_capture_level());
+            char buf[32];
+            snprintf(buf, sizeof(buf), "剩余 %u 秒", (unsigned)(left_ms / 1000));
             ui_overlay_set_text(OVERLAY_RECORDING, buf);
             ui_overlay_set_record_level(voice_capture_level());
         }
