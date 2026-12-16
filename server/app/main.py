@@ -1361,26 +1361,6 @@ async def admin_books_clean(
     if not book_id:
         return JSONResponse({"ok": False, "msg": "文件名里没有可用的书名"}, status_code=400)
     overwriting = book_id in get_storage().list_book_ids()
-    if suffix == ".epub":
-        # 漫画 EPUB：**不转换**，原文件直接落库（设备端直接读 ZIP/OPF）。
-        import io, zipfile
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-                names = set(zf.namelist())
-                if "META-INF/container.xml" not in names or "mimetype" not in names:
-                    return JSONResponse({"ok": False, "msg": "不是有效的 EPUB 文件"}, status_code=400)
-                if b"epub" not in zf.read("mimetype").lower():
-                    return JSONResponse({"ok": False, "msg": "不是有效的 EPUB 文件"}, status_code=400)
-        except zipfile.BadZipFile:
-            return JSONResponse({"ok": False, "msg": "不是有效的 EPUB（ZIP）文件"}, status_code=400)
-        storage = get_storage()
-        storage.write_book_file(book_id, f"{book_id}.epub", raw)
-        target = (device_id or "").strip()
-        if target and not storage.get_device(target):
-            return JSONResponse({"ok": False, "msg": f"这台设备还没登记：{target}（书已入库，归属未设置）"}, status_code=404)
-        storage.set_assign("books", book_id, target)
-        msg = "漫画 EPUB 已入库" if not overwriting else f"漫画 EPUB 已入库（覆盖了同名的《{book_id}》）"
-        return JSONResponse({"ok": True, "msg": msg, "data": {"book_id": book_id, "bytes": len(raw), "kind": "epub"}})
     try:
         # ② ③ 线程池 + 超时：清洗再慢也只占一个线程，事件循环始终能应答别的请求
         result = await asyncio.wait_for(
@@ -1416,6 +1396,49 @@ async def admin_books_clean(
     if overwriting:
         msg = f"清洗完成（覆盖了同名的《{result['book_id']}》）"
     return JSONResponse({"ok": True, "msg": msg, "data": result["info"]})
+
+
+@app.post("/admin/api/books/comic")
+async def admin_books_comic_upload(
+    req: Request,
+    file: UploadFile = File(...),
+    device_id: str = Form(""),
+):
+    """上传漫画 EPUB：原样落库，不转换（设备端 EPUB 阅读器直接读 ZIP/OPF）。"""
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    raw = await file.read(BOOK_UPLOAD_MAX_BYTES + 1)
+    if len(raw) > BOOK_UPLOAD_MAX_BYTES:
+        return JSONResponse({"ok": False, "msg": "文件太大"}, status_code=400)
+    if not raw:
+        return JSONResponse({"ok": False, "msg": "文件是空的"}, status_code=400)
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix != ".epub":
+        return JSONResponse({"ok": False, "msg": "漫画上传只收 .epub 文件"}, status_code=400)
+    book_id = _safe_book_id(Path(file.filename or "book").stem)
+    if not book_id:
+        return JSONResponse({"ok": False, "msg": "文件名里没有可用的书名"}, status_code=400)
+    import io, zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = set(zf.namelist())
+            if "META-INF/container.xml" not in names or "mimetype" not in names:
+                return JSONResponse({"ok": False, "msg": "不是有效的 EPUB 文件"}, status_code=400)
+            if b"epub" not in zf.read("mimetype").lower():
+                return JSONResponse({"ok": False, "msg": "不是有效的 EPUB 文件"}, status_code=400)
+    except zipfile.BadZipFile:
+        return JSONResponse({"ok": False, "msg": "不是有效的 EPUB（ZIP）文件"}, status_code=400)
+    storage = get_storage()
+    overwriting = book_id in storage.list_book_ids()
+    storage.write_book_file(book_id, f"{book_id}.epub", raw)
+    target = (device_id or "").strip()
+    if target and not storage.get_device(target):
+        return JSONResponse({"ok": False, "msg": f"这台设备还没登记：{target}（书已入库，归属未设置）"}, status_code=404)
+    storage.set_assign("books", book_id, target)
+    msg = "漫画 EPUB 已入库" if not overwriting else f"漫画 EPUB 已入库（覆盖了同名的《{book_id}》）"
+    return JSONResponse({"ok": True, "msg": msg, "data": {"book_id": book_id, "bytes": len(raw)}})
 
 
 @app.post("/admin/api/ota/upload")

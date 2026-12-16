@@ -201,8 +201,8 @@
 
     <!-- 电子书 -->
     <div class="card pane hide" data-p="books">
-      <h2>电子书清洗</h2>
-      <p class="sub" style="margin:0 0 10px">支持 epub / pdf / docx / txt。纯本地处理，不调用 AI。输出 UTF-8 纯文本 + 章节目录。</p>
+      <h2>文字书</h2>
+      <p class="sub" style="margin:0 0 10px">支持 epub / pdf / docx / txt / md。纯本地处理，不调用 AI。输出 UTF-8 纯文本 + 章节目录。漫画请用下面的「漫画 EPUB」上传。</p>
       <input type="file" id="bkFile" accept=".epub,.pdf,.docx,.txt,.md">
       <label>目标设备</label>
       <select id="bkDev" data-devsel>
@@ -211,9 +211,14 @@
       <p class="sub" style="margin:6px 0 0">不选设备 = 所有设备同步下发。</p>
       <div class="msg" id="bkMsg"></div>
       <div class="row" style="margin-top:12px"><button id="bkCleanBtn" onclick="cleanBook()">上传并清洗</button></div>
+      <h2 style="margin-top:20px">漫画 EPUB</h2>
+      <p class="sub" style="margin:0 0 10px">只收 .epub；原样落库不转换，设备端漫画阅读器直接读（支持固定版式/每页一图）。</p>
+      <input type="file" id="cmFile" accept=".epub">
+      <div class="msg" id="cmMsg"></div>
+      <div class="row" style="margin-top:12px"><button id="cmUpBtn" onclick="uploadComic()">上传漫画 EPUB</button></div>
       <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
         <h3 style="margin:0 0 4px;font-size:15px">已入库书籍</h3>
-        <p class="sub" style="margin:0 0 8px">设备端按这份清单同步；删掉的书不再下发。</p>
+        <p class="sub" style="margin:0 0 8px">文字书与漫画分两组；设备端按这份清单同步，删掉的不再下发。</p>
         <div id="bkList"><span class="sub">读取中…</span></div>
       </div>
     </div>
@@ -719,30 +724,47 @@ async function buildPack(){
 }
 
 async function loadBooks(){
-  const el = $('bkList');
+  const el = $("bkList");
   if(!el) return;
-  const r = await api('/admin/api/books');
+  const r = await api("/admin/api/books");
   if(!r.j.ok){ el.innerHTML = '<span class="sub">读取失败</span>'; return; }
   const list = r.j.data || [];
-  if(!list.length){ el.innerHTML = '<span class="sub">还没有已入库的电子书</span>'; return; }
-  el.innerHTML = '';
-  for(const b of list){
-    const row = document.createElement('div');
-    row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)';
-    const name = document.createElement('span');
-    name.style.cssText = 'flex:1;font-size:14px';
-    name.textContent = b.book_id;
-    const meta = document.createElement('span');
-    meta.className = 'sub';
-    meta.textContent = (b.sections||0) + ' 章 · ' + (b.chars||0) + ' 字';
-    const btn = document.createElement('button');
-    btn.textContent = '删除';
-    btn.style.cssText = 'padding:4px 10px;font-size:12px';
-    btn.onclick = () => deleteBook(b.book_id);
-    row.appendChild(name); row.appendChild(meta);
-    row.appendChild(assignSelect("books", b.book_id, b.assigned_to));
-    row.appendChild(btn);
-    el.appendChild(row);
+  const isComic = b => (b.files || []).some(f => f.toLowerCase().endsWith(".epub"));
+  const groups = [ ["文字书", list.filter(b => !isComic(b))], ["漫画", list.filter(isComic)] ];
+  el.innerHTML = "";
+  for(const [title, items] of groups){
+    const h = document.createElement("div");
+    h.style.cssText = "font-size:14px;font-weight:600;margin:10px 0 4px";
+    h.textContent = title + "（" + items.length + "）";
+    el.appendChild(h);
+    if(!items.length){
+      const e = document.createElement("span");
+      e.className = "sub"; e.textContent = title === "漫画" ? "还没有漫画" : "还没有文字书";
+      el.appendChild(e);
+      continue;
+    }
+    for(const b of items){
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)";
+      const name = document.createElement("span");
+      name.style.cssText = "flex:1;font-size:14px";
+      name.textContent = b.book_id;
+      const meta = document.createElement("span");
+      meta.className = "sub";
+      if(isComic(b)){
+        meta.textContent = (b.bytes/1048576).toFixed(1) + " MB";
+      } else {
+        meta.textContent = (b.sections||0) + " 章 · " + (b.chars||0) + " 字";
+      }
+      const btn = document.createElement("button");
+      btn.textContent = "删除";
+      btn.style.cssText = "padding:4px 10px;font-size:12px";
+      btn.onclick = () => deleteBook(b.book_id);
+      row.appendChild(name); row.appendChild(meta);
+      row.appendChild(assignSelect("books", b.book_id, b.assigned_to));
+      row.appendChild(btn);
+      el.appendChild(row);
+    }
   }
 }
 
@@ -832,6 +854,35 @@ async function cleanBook(){
   }finally{
     clearTimeout(timer);
     if(btn){ btn.disabled = false; btn.classList.remove('busy'); }
+    loadStatus();
+  }
+}
+
+async function uploadComic(){
+  const f = $("cmFile").files[0];
+  if(!f){ show($("cmMsg"), "先选一个漫画 epub", "warn"); return; }
+  const btn = $("cmUpBtn");
+  const fd = new FormData(); fd.append("file", f);
+  const dev = ($("bkDev") ? $("bkDev").value : "").trim();
+  if (dev) fd.append("device_id", dev);
+  if(btn){ btn.disabled = true; btn.textContent = "⟳ 上传中…"; }
+  show($("cmMsg"), "正在上传（" + (f.size/1048576).toFixed(1) + " MB）…", "warn");
+  try{
+    const r = await fetch("admin/api/books/comic", {
+      method:"POST", headers:{"X-Requested-With":"XMLHttpRequest"},
+      body:fd, credentials:"same-origin"
+    });
+    const j = await r.json();
+    if(j.ok){
+      show($("cmMsg"), j.msg || "漫画 EPUB 已入库", "ok");
+      await loadBooks();
+    } else {
+      show($("cmMsg"), j.msg || ("上传失败（HTTP "+r.status+"）"), "err");
+    }
+  }catch(e){
+    show($("cmMsg"), "连接中断或超时", "err");
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = "上传漫画 EPUB"; }
     loadStatus();
   }
 }
