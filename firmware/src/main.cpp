@@ -28,6 +28,10 @@ static const char *TAG = "abbot";
 
 void setup()
 {
+    /* 上电第一件事：背光引脚拉低。否则 setup 开头等 Serial 最多 1 秒、
+     * 期间 GPIO48 还是复位默认高阻，背光电路悬空会先闪一下白屏。 */
+    pinMode(LCD_PIN_BL, OUTPUT);
+    digitalWrite(LCD_PIN_BL, LOW);
     Serial.begin(115200);
     const uint32_t t0 = millis();
     uint32_t boot_shown_ms = 0;
