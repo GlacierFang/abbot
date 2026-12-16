@@ -117,13 +117,11 @@ UI_SRCS=(
     src/ui/home_icons.c
     src/ui/wifi_bg.c
     src/ui/boot_image.c
-    src/ui/fonts/ui_font_cn_12.c
     src/ui/fonts/ui_font_cn_16.c
     src/ui/fonts/ui_font_cn_20.c
     # 阅读字库（F7-3）—— 与 host 目标同源，缺了就编不出书里的字
     src/ui/fonts/ui_font_read_12.c
     # 城市名补充字库（F9-3）
-    src/ui/fonts/ui_font_city_12.c
     src/ui/fonts/ui_font_city_16.c
     src/net/net_req.c
     src/net/wifi_model.c

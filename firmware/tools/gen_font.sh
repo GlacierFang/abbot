@@ -20,7 +20,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 SRC_TTF="${SRC_TTF:-/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc}"
-SIZES="${SIZES:-12 16 20}"
+SIZES="${SIZES:-16 20}"
 BPP="${BPP:-4}"
 
 echo "[gen_font] source: $SRC_TTF  sizes=$SIZES bpp=$BPP"
@@ -89,7 +89,7 @@ done
 #      → 基线错位。**生成后必须把这两个值改成与主库一致**, 否则行与行对不齐。
 
 CITY_CHARSET="$ROOT/tools/font_city_charset.txt"
-CITY_SIZES="${CITY_SIZES:-12 16}"
+CITY_SIZES="${CITY_SIZES:-16}"
 
 if [ -f "$CITY_CHARSET" ]; then
     # 合并字符集 = 主字库字符集 + 城市字字符集（给 --font 用的完整子集）

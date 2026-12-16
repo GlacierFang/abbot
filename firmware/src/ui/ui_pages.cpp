@@ -63,7 +63,6 @@ static lv_style_t s_style_root;
 static lv_style_t s_style_card;
 static lv_style_t s_style_title;
 static lv_font_t s_font_title;
-static lv_font_t s_font_ui12;
 static lv_font_t s_font_read12;
 static lv_font_t s_font_read16;
 static lv_font_t s_font_h1;
@@ -657,11 +656,7 @@ static void ui_styles_init(void)
     s_font_h1 = ui_font_cn_20;
     s_font_h1.fallback = &ui_font_city_16;
 
-    s_font_ui12 = ui_font_cn_12;
-    s_font_ui12.fallback = &ui_font_city_12;
-
     s_font_read12 = ui_font_read_12;
-    s_font_read12.fallback = &s_font_ui12;
 
     /* 正文/提示整体提到 16px（看字更省眼）；生僻字回落到 12px 全字库。 */
     s_font_body = ui_font_cn_16;

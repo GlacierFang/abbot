@@ -181,13 +181,11 @@ UI_CPP=(
     src/ui/home_icons.c
     src/ui/wifi_bg.c
     src/ui/boot_image.c
-    src/ui/fonts/ui_font_cn_12.c
     src/ui/fonts/ui_font_cn_16.c
     src/ui/fonts/ui_font_cn_20.c
     # 阅读字库（F7-3，12px / 思源黑体 CN OFL）—— 只给书里的文字用
     src/ui/fonts/ui_font_read_12.c
     # 城市名补充字库（F9-3：主字库缺的城市字，走 fallback 链）
-    src/ui/fonts/ui_font_city_12.c
     src/ui/fonts/ui_font_city_16.c
     # 纯 C 的协议解析层 —— **真实实现直接编入**，不打桩。
     # UI 通过 nr_parse_weather / nr_parse_solve_result 拿数据，
