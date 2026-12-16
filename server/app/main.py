@@ -1203,6 +1203,12 @@ async def admin_books_list(req: Request):
         toc_sections = 0
         size = 0
         for fname in files:
+            if fname.lower().endswith(".epub"):
+                try:
+                    size += (storage.books_dir / bid / fname).stat().st_size
+                except OSError:
+                    pass
+                continue
             try:
                 data = storage.read_book_file(bid, fname)
             except Exception:
@@ -1355,6 +1361,26 @@ async def admin_books_clean(
     if not book_id:
         return JSONResponse({"ok": False, "msg": "文件名里没有可用的书名"}, status_code=400)
     overwriting = book_id in get_storage().list_book_ids()
+    if suffix == ".epub":
+        # 漫画 EPUB：**不转换**，原文件直接落库（设备端直接读 ZIP/OPF）。
+        import io, zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                names = set(zf.namelist())
+                if "META-INF/container.xml" not in names or "mimetype" not in names:
+                    return JSONResponse({"ok": False, "msg": "不是有效的 EPUB 文件"}, status_code=400)
+                if b"epub" not in zf.read("mimetype").lower():
+                    return JSONResponse({"ok": False, "msg": "不是有效的 EPUB 文件"}, status_code=400)
+        except zipfile.BadZipFile:
+            return JSONResponse({"ok": False, "msg": "不是有效的 EPUB（ZIP）文件"}, status_code=400)
+        storage = get_storage()
+        storage.write_book_file(book_id, f"{book_id}.epub", raw)
+        target = (device_id or "").strip()
+        if target and not storage.get_device(target):
+            return JSONResponse({"ok": False, "msg": f"这台设备还没登记：{target}（书已入库，归属未设置）"}, status_code=404)
+        storage.set_assign("books", book_id, target)
+        msg = "漫画 EPUB 已入库" if not overwriting else f"漫画 EPUB 已入库（覆盖了同名的《{book_id}》）"
+        return JSONResponse({"ok": True, "msg": msg, "data": {"book_id": book_id, "bytes": len(raw), "kind": "epub"}})
     try:
         # ② ③ 线程池 + 超时：清洗再慢也只占一个线程，事件循环始终能应答别的请求
         result = await asyncio.wait_for(

@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.35"  /* 删掉没用到的 12px 界面/城市字库（cn_12 + city_12，省 ~350KB flash） */
+#define NET_FW_VERSION "1.0.36"  /* 漫画 EPUB 直读书架 + 内存治理（网络大缓冲/解压/解码全走 PSRAM） */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。

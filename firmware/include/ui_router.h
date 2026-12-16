@@ -67,6 +67,7 @@ typedef enum {
     PAGE_BOOK_TOC,          /* 目录 */
     PAGE_BOOK_JUMP,         /* 跳转 */
     PAGE_BOOK_LOCKED,       /* 宵禁锁屏 */
+    PAGE_EPUB_READER,       /* 漫画 EPUB 图片阅读 */
     PAGE_BOOK_COUNT
 } ui_book_page_t;
 

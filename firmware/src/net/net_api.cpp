@@ -82,6 +82,16 @@ extern "C" void configTime(long gmtOffset_sec, int daylightOffset_sec,
 #define GATEWAY_PORT          80
 
 #define NET_RESP_BUF_SIZE 12288
+
+/* 网络层临时大缓冲：优先放 PSRAM —— 内部 RAM 要留给摄像头 30KB 连续 DMA 块 */
+static void *net_tmp_alloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p == NULL) {
+        p = malloc(n);
+    }
+    return p;
+}
 #define NET_HTTP_TIMEOUT_MS 20000
 
 /* 单次资产下载的体积上限。
@@ -400,7 +410,7 @@ bool net_clock_report_pending(void)
     if (need <= 0) {
         return false;
     }
-    char *plain = (char *)malloc((size_t)need);
+    char *plain = (char *)net_tmp_alloc((size_t)need);
     if (plain == NULL) {
         return false;
     }
@@ -1001,7 +1011,7 @@ bool net_auto_register(void)
     if (need <= 0) {
         return false;
     }
-    char *plain = (char *)malloc((size_t)need);
+    char *plain = (char *)net_tmp_alloc((size_t)need);
     if (plain == NULL) {
         return false;
     }
@@ -1820,12 +1830,16 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
                         continue;
                     }
                     const char *ext = name + n - 4;
-                    if (strcmp(ext, ".txt") != 0 && strcmp(ext, ".toc") != 0) {
-                        continue;   /* 只认正文与配套目录 */
+                    size_t blen = 0;
+                    if (strcmp(ext, ".txt") == 0 || strcmp(ext, ".toc") == 0) {
+                        blen = n - 4;
+                    } else if (n > 5 && strcmp(name + n - 5, ".epub") == 0) {
+                        blen = n - 5;   /* 漫画 EPUB：/books/<书名>.epub */
+                    } else {
+                        continue;   /* 只认正文、配套目录与 epub */
                     }
                     /* 书名 = 文件名去掉后缀 */
                     char book[64];
-                    size_t blen = n - 4;
                     if (blen >= sizeof(book)) {
                         continue;
                     }
@@ -1975,7 +1989,7 @@ bool net_post_encrypted_json(const char *api_path, const char *plain_req_json,
     size_t plain_len = strlen(plain_req_json);
     /* 信封长度上界：Base64(IV 16B + 明文) + JSON 包装 */
     size_t body_cap = ((plain_len + NC_IV_LEN + 2) / 3) * 4 + 64;
-    char *body = (char *)malloc(body_cap);
+    char *body = (char *)net_tmp_alloc(body_cap);
     if (body == NULL) {
         return false;
     }
@@ -2015,7 +2029,7 @@ bool net_post_encrypted_json(const char *api_path, const char *plain_req_json,
             Serial.printf("[%s] 响应验签失败\n", NET_TAG);
             biz_code = -1;
         } else {
-            char *payload_b64 = (char *)malloc(NET_RESP_BUF_SIZE);
+            char *payload_b64 = (char *)net_tmp_alloc(NET_RESP_BUF_SIZE);
             /* nc_extract_payload_field 返回的是状态码，长度要看 payload_b64 本身 */
             nc_status_t pst = (payload_b64 == NULL)
                                   ? NC_ERR_INVALID
@@ -2024,7 +2038,7 @@ bool net_post_encrypted_json(const char *api_path, const char *plain_req_json,
             size_t plen = (pst == NC_OK) ? strlen(payload_b64) : 0;
             if (plen > 0) {
                 size_t out_cap = plen * 2 + 64;
-                resp_plain = (char *)malloc(out_cap);
+                resp_plain = (char *)net_tmp_alloc(out_cap);
                 if (resp_plain != NULL) {
                     size_t out_len = 0;
                     if (nc_decrypt_envelope(payload_b64, secret, (uint8_t *)resp_plain,
@@ -2155,7 +2169,7 @@ bool net_ota_check(nr_ota_t *out)
         return false;
     }
 
-    char *payload_b64 = (char *)malloc(NET_RESP_BUF_SIZE);
+    char *payload_b64 = (char *)net_tmp_alloc(NET_RESP_BUF_SIZE);
     if (payload_b64 == NULL) {
         return false;
     }
@@ -2165,7 +2179,7 @@ bool net_ota_check(nr_ota_t *out)
     bool ok = false;
     if (plen > 0) {
         size_t out_cap = plen * 2 + 64;
-        char *plain = (char *)malloc(out_cap);
+        char *plain = (char *)net_tmp_alloc(out_cap);
         if (plain != NULL) {
             size_t out_len = 0;
             if (nc_decrypt_envelope(payload_b64, secret, (uint8_t *)plain,
@@ -2207,7 +2221,7 @@ bool net_sync_bootstrap_auto(int *out_biz_code, char **out_resp_json)
     if (need <= 0) {
         return false;
     }
-    char *plain = (char *)malloc((size_t)need);
+    char *plain = (char *)net_tmp_alloc((size_t)need);
     if (plain == NULL) {
         return false;
     }
@@ -2247,7 +2261,7 @@ bool net_study_solve(const char *session_id, const char *pack_id, const char *ca
     if (need <= 0) {
         return false;
     }
-    char *plain = (char *)malloc((size_t)need);
+    char *plain = (char *)net_tmp_alloc((size_t)need);
     if (plain == NULL) {
         return false;
     }
@@ -2285,7 +2299,7 @@ bool net_study_identify(const uint8_t *jpg_data, size_t jpg_len,
     if (need <= 0) {
         return false;
     }
-    char *plain = (char *)malloc((size_t)need);
+    char *plain = (char *)net_tmp_alloc((size_t)need);
     if (plain == NULL) {
         return false;
     }
@@ -2328,7 +2342,7 @@ bool net_study_voice(const char *context_page, const char *pack_id, const char *
     if (need <= 0) {
         return false;
     }
-    char *plain = (char *)malloc((size_t)need);
+    char *plain = (char *)net_tmp_alloc((size_t)need);
     if (plain == NULL) {
         return false;
     }

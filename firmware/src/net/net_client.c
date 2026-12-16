@@ -24,6 +24,21 @@
 #include "mbedtls/base64.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/version.h"
+/* 临时缓冲优先 PSRAM（固件侧）：语音请求明文/base64 可达 MB 级，不能占内部 RAM */
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+static void *nc_tmp_alloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return (p != NULL) ? p : malloc(n);
+}
+#else
+static void *nc_tmp_alloc(size_t n)
+{
+    return malloc(n);
+}
+#endif
+
 
 /**
  * mbedtls 版本兼容层
@@ -306,7 +321,7 @@ static nc_status_t nc_encrypt_envelope(const uint8_t *plain, size_t plain_len,
     memcpy(aes_key, secret, NC_AES_KEY_LEN);
 
     size_t raw_len = NC_IV_LEN + plain_len;
-    uint8_t *raw = (uint8_t *)malloc(raw_len);
+    uint8_t *raw = (uint8_t *)nc_tmp_alloc(raw_len);
     if (!raw) {
         return NC_ERR_TOO_SMALL;
     }
@@ -337,7 +352,7 @@ nc_status_t nc_build_request_with_iv(const char *method, const char *path, const
 
     /* 1. 信封 payload */
     size_t b64_cap = body_cap; /* 复用同一预算, 后面再收缩 */
-    char *b64 = (char *)malloc(b64_cap);
+    char *b64 = (char *)nc_tmp_alloc(b64_cap);
     if (!b64) {
         return NC_ERR_TOO_SMALL;
     }
@@ -376,7 +391,7 @@ nc_status_t nc_build_request_with_iv(const char *method, const char *path, const
     }
 
     size_t sign_len = strlen(method) + strlen(path) + strlen(timestamp) + strlen(body_sha) + 3;
-    char *sign_str = (char *)malloc(sign_len + 1);
+    char *sign_str = (char *)nc_tmp_alloc(sign_len + 1);
     if (!sign_str) {
         return NC_ERR_TOO_SMALL;
     }
@@ -419,7 +434,7 @@ nc_status_t nc_verify_response(const char *req_timestamp,
     }
 
     size_t sign_len = strlen(req_timestamp) + strlen(body_sha) + 1;
-    char *sign_str = (char *)malloc(sign_len + 1);
+    char *sign_str = (char *)nc_tmp_alloc(sign_len + 1);
     if (!sign_str) {
         return NC_ERR_TOO_SMALL;
     }
@@ -448,7 +463,7 @@ nc_status_t nc_decrypt_envelope(const char *payload_b64, const uint8_t secret[NC
     }
 
     size_t raw_cap = strlen(payload_b64); /* base64 解码后不超过 3/4 */
-    uint8_t *raw = (uint8_t *)malloc(raw_cap);
+    uint8_t *raw = (uint8_t *)nc_tmp_alloc(raw_cap);
     if (!raw) {
         return NC_ERR_TOO_SMALL;
     }

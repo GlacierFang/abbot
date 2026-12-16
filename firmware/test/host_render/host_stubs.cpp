@@ -1139,3 +1139,14 @@ int sim_state_battery_soc(void)
      * 真机上电量走 I2C，host 侧没有那根总线。 */
     return 80;
 }
+
+/* EPUB 漫画阅读器：host 渲染器只画 UI 骨架，不真解 zip/JPEG（桩）。 */
+#include "epub_reader.h"
+extern "C" {
+bool epub_open(const char *path) { (void)path; return false; }
+void epub_close(void) {}
+int epub_page_count(void) { return 0; }
+bool epub_is_rtl(void) { return false; }
+bool epub_render_page(int index) { (void)index; return false; }
+const uint16_t *epub_framebuffer(void) { return NULL; }
+}

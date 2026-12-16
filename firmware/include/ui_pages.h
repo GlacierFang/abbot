@@ -422,6 +422,14 @@ void ui_pages_save_session_state(void);
 lv_obj_t *ui_overlay_root(ui_overlay_t overlay);
 /** 设置固件升级页底部按钮文字（「开始升级」/「检查更新」）。 */
 void ui_pages_ota_set_button_text(const char *text);
+/* ---------- 漫画 EPUB 阅读（PAGE_EPUB_READER） ---------- */
+bool ui_pages_bookshelf_selected_is_epub(void);
+int ui_pages_epub_open_selected(void);
+void ui_pages_epub_next(void);
+void ui_pages_epub_prev(void);
+bool ui_pages_epub_rtl(void);
+void ui_pages_epub_refresh(void);
+void ui_pages_epub_leave(void);
 
 void ui_overlay_set_text(ui_overlay_t overlay, const char *text);
 /** 录音电平条（0~5 档，录音浮层显示用）。 */

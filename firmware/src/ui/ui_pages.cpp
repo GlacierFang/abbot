@@ -34,6 +34,7 @@
 #include "ui_storage_space.h"
 #include "storage_reclaim.h"
 #include "ui_ota_page.h"
+#include "epub_reader.h"
 #include "ui_weather.h"
 #include "city_db.h"
 #include "ui_wifi_bg.h"
@@ -2977,6 +2978,98 @@ static const ui_page_builder_t s_page_builders[PAGE_COUNT] = {
     [PAGE_STORAGE]      = ui_build_storage,
 };
 
+/* ===================== 漫画 EPUB 阅读（PAGE_EPUB_READER） ===================== */
+
+static lv_obj_t *s_epub_img = NULL;
+static lv_img_dsc_t s_epub_dsc;
+static int s_epub_index = 0;
+static int s_epub_pages = 0;
+
+void ui_pages_epub_refresh(void)
+{
+    if (s_epub_img == NULL) {
+        return;
+    }
+    const uint16_t *fb = epub_framebuffer();
+    if (fb == NULL) {
+        return;
+    }
+    memset(&s_epub_dsc, 0, sizeof s_epub_dsc);
+    s_epub_dsc.header.always_zero = 0;
+    s_epub_dsc.header.w = EPUB_PAGE_W;
+    s_epub_dsc.header.h = EPUB_PAGE_H;
+    s_epub_dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
+    s_epub_dsc.data_size = EPUB_PAGE_W * EPUB_PAGE_H * 2;
+    s_epub_dsc.data = (const uint8_t *)fb;
+    lv_img_set_src(s_epub_img, &s_epub_dsc);
+    lv_obj_invalidate(s_epub_img);
+}
+
+static void ui_build_epub_reader(lv_obj_t *content)
+{
+    lv_obj_set_style_pad_all(content, 0, 0);
+    s_epub_img = lv_img_create(content);
+    lv_obj_align(s_epub_img, LV_ALIGN_CENTER, 0, 0);
+    ui_pages_epub_refresh();
+}
+
+bool ui_pages_bookshelf_selected_is_epub(void)
+{
+    if (s_book_cursor < 0 || s_book_cursor >= s_book_count) {
+        return false;
+    }
+    size_t n = strlen(s_book_names[s_book_cursor]);
+    return n > 5 && strcmp(s_book_names[s_book_cursor] + n - 5, ".epub") == 0;
+}
+
+int ui_pages_epub_open_selected(void)
+{
+    if (s_book_cursor < 0 || s_book_cursor >= s_book_count) {
+        return -1;
+    }
+    char path[UI_DATA_MAX_PATH];
+    snprintf(path, sizeof path, "%s/%s", UI_DATA_DIR_BOOKS, s_book_names[s_book_cursor]);
+    if (!epub_open(path)) {
+        return -1;
+    }
+    s_epub_pages = epub_page_count();
+    s_epub_index = 0;
+    epub_render_page(s_epub_index);
+    return 0;
+}
+
+void ui_pages_epub_next(void)
+{
+    if (s_epub_pages <= 0 || s_epub_index + 1 >= s_epub_pages) {
+        return;
+    }
+    s_epub_index++;
+    epub_render_page(s_epub_index);
+    ui_pages_epub_refresh();
+}
+
+void ui_pages_epub_prev(void)
+{
+    if (s_epub_pages <= 0 || s_epub_index <= 0) {
+        return;
+    }
+    s_epub_index--;
+    epub_render_page(s_epub_index);
+    ui_pages_epub_refresh();
+}
+
+bool ui_pages_epub_rtl(void)
+{
+    return epub_is_rtl();
+}
+
+void ui_pages_epub_leave(void)
+{
+    epub_close();
+    s_epub_pages = 0;
+    s_epub_index = 0;
+}
+
 static const ui_page_builder_t s_book_builders[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
     [PAGE_BOOKSHELF - PAGE_BOOKSHELF] = ui_build_bookshelf,
     [PAGE_READER    - PAGE_BOOKSHELF] = ui_build_reader,
@@ -2984,6 +3077,7 @@ static const ui_page_builder_t s_book_builders[PAGE_BOOK_COUNT - PAGE_BOOKSHELF]
     [PAGE_BOOK_TOC  - PAGE_BOOKSHELF] = ui_build_book_toc,
     [PAGE_BOOK_JUMP - PAGE_BOOKSHELF] = ui_build_book_jump,
     [PAGE_BOOK_LOCKED - PAGE_BOOKSHELF] = ui_build_book_locked,
+    [PAGE_EPUB_READER - PAGE_BOOKSHELF] = ui_build_epub_reader,
 };
 
 static const char *s_page_hints[PAGE_COUNT] = {
@@ -3015,6 +3109,7 @@ static const char *s_book_hints[PAGE_BOOK_COUNT - PAGE_BOOKSHELF] = {
     [PAGE_BOOK_TOC  - PAGE_BOOKSHELF] = "上下选择 | 短按跳转 | 长按退出",
     [PAGE_BOOK_JUMP - PAGE_BOOKSHELF] = "左右微调 | 短按跳转 | 长按退出",
     [PAGE_BOOK_LOCKED - PAGE_BOOKSHELF] = "长按退出",
+    [PAGE_EPUB_READER - PAGE_BOOKSHELF] = "左右翻页 | 长按退出",
 };
 
 /* ===================== 浮层 ===================== */
@@ -4066,6 +4161,8 @@ static void ui_bookshelf_render_rows(void)
         size_t dn = strlen(s_book_names[idx]);
         if (dn > 4 && strcmp(s_book_names[idx] + dn - 4, ".txt") == 0) {
             dn -= 4;
+        } else if (dn > 5 && strcmp(s_book_names[idx] + dn - 5, ".epub") == 0) {
+            dn -= 5;
         }
         memcpy(shown, s_book_names[idx], dn);
         shown[dn] = '\0';
@@ -4138,7 +4235,9 @@ void ui_pages_refresh_bookshelf(void)
     for (i = 0; i < count && s_book_count < UI_MAX_BOOKS; i++) {
         const char *name = files[i].name;
         size_t n = strlen(name);
-        if (n < 5 || strcmp(name + n - 4, ".txt") != 0) {
+        bool is_txt = (n >= 5 && strcmp(name + n - 4, ".txt") == 0);
+        bool is_epub = (n >= 6 && strcmp(name + n - 5, ".epub") == 0);
+        if (!is_txt && !is_epub) {
             continue;
         }
         snprintf(s_book_names[s_book_count], UI_DATA_MAX_NAME, "%s", name);
