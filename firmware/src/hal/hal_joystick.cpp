@@ -112,9 +112,6 @@ hal_status_t hal_joystick_init(void)
 
     const int spread_x = (n > 0) ? (sx[n - 1] - sx[0]) : 0;
     const int spread_y = (n > 0) ? (sy[n - 1] - sy[0]) : 0;
-    Serial.printf("[%s] center=(%d,%d) samples=%d spread=(%d,%d)%s\n", TAG,
-                  s_center_x, s_center_y, n, spread_x, spread_y,
-                  (spread_x > 300 || spread_y > 300) ? "  <- 校准期间摇杆未静止" : "");
 
     /* 诊断重挂（2026-12-14）：实测 VRx 引脚电压 1.61V 正常、与 GPIO2 导通，
      * 但 ADC 读出来只有 581 且乱跳 —— 说明信号到了但 ADC 没采到这脚。
@@ -141,13 +138,10 @@ hal_status_t hal_joystick_init(void)
             m++;
             delay(10);
         }
-        Serial.printf("[%s] 重挂 ADC 后: x=%d..%d y=%d..%d (n=%d)\n",
-                      TAG, lo, hi, lo2, hi2, m);
         /* 如果重挂后读数明显正常（离散 <300 且中点在合理区间），就用它当新中点，
          * 免得这次启动带着坏校准值继续跑（dx 会一直超阈值 → 方向乱跳）。 */
         if (m >= 4 && (hi - lo) < 300 && (lo + hi) / 2 > 500 && (lo + hi) / 2 < 3600) {
             s_center_x = (lo + hi) / 2;
-            Serial.printf("[%s] 重挂后校准已修正: center_x=%d\n", TAG, s_center_x);
         }
     }
 
@@ -302,5 +296,4 @@ void hal_joystick_flush_after_wake(void)
         s_sw_long_fired = false;
         s_sw_ignore_release = false;
     }
-    Serial.println("[hal_joy] flush after wake");
 }

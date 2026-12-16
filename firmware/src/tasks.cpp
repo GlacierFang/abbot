@@ -467,8 +467,6 @@ static void storage_publish_profile(void)
         Serial.printf("[%s] profile 投递失败（网络队列满）\n", TAG);
         return;
     }
-    Serial.printf("[%s] profile 已投递：%s %d 剩余 %d\n", TAG, doc.edu_stage,
-                  doc.enrollment_year, remaining);
 }
 
 /**
@@ -866,5 +864,4 @@ void abbot_tasks_start(void)
     /* t_net 原 6144：真机 HTTP + JSON 解析把栈撑爆
      * （Stack canary watchpoint triggered (t_net)），与 t_storage 对齐到 12288。 */
     xTaskCreatePinnedToCore(task_net_worker, "t_net", 12288, NULL, 3, NULL, 0);
-    Serial.printf("[%s] tasks started (core1: joystick+ui, core0: camera+audio+storage+net)\n", TAG);
 }

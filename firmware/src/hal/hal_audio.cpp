@@ -182,7 +182,6 @@ hal_status_t hal_audio_init(void)
     s_muted = false;
     s_stop_playback = false;
     s_play_aborted = false;
-    Serial.printf("[%s] init ok (%dHz/%dbit/mono)\n", TAG, AUDIO_SAMPLE_RATE, AUDIO_BITS);
     return HAL_OK;
 }
 
@@ -242,7 +241,6 @@ hal_status_t hal_audio_start_record(void)
         }
         got += r / sizeof(int32_t);
     }
-    Serial.printf("[%s] record started, warmup dropped %u samples\n", TAG, (unsigned)got);
 
     s_state = AUDIO_RECORDING;
     return HAL_OK;
@@ -377,10 +375,6 @@ hal_status_t hal_audio_play_wav_file(const char *path)
 
     /* 诊断：播报前后的堆与任务栈水位 —— 真机在「快播完时重启」时，
      * 串口最后这几行能区分「内存耗尽」与「看门狗/其它异常」。 */
-    Serial.printf("[%s] play start: int_free=%u int_largest=%u stack_left=%u\n", TAG,
-                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                  (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
     File f = SD_MMC.open(path);
     if (!f) {
@@ -404,7 +398,6 @@ hal_status_t hal_audio_play_wav_file(const char *path)
         Serial.printf("[%s] %s: 找不到 WAV data 块\n", TAG, path);
         return HAL_ERR_INVALID;
     }
-    Serial.printf("[%s] wav data @%u, %u bytes\n", TAG, (unsigned)data_off, (unsigned)data_len);
 
     /* 半双工纪律：先彻底释放可能存在的 RX，再装 TX */
     i2s_driver_uninstall(I2S_NUM_0);
@@ -467,10 +460,6 @@ hal_status_t hal_audio_play_wav_file(const char *path)
     i2s_driver_uninstall(I2S_NUM_0);
     s_state = AUDIO_IDLE;
     s_play_gen = 0;
-    Serial.printf("[%s] play done: int_free=%u int_largest=%u stack_left=%u aborted=%d\n", TAG,
-                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                  (unsigned)uxTaskGetStackHighWaterMark(NULL), (int)s_play_aborted);
     return HAL_OK;
 }
 

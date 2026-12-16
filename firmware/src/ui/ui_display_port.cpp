@@ -32,8 +32,6 @@ static lv_color_t *s_buf_b = NULL;
 /* 诊断计数：黑屏排查用。flush 一次都没被调用 = LVGL 没在刷；
  * 调用了但面板不亮 = hal_display 侧问题。 */
 static uint32_t s_flush_count = 0;
-static int32_t s_flush_min_x = 0, s_flush_min_y = 0;
-static int32_t s_flush_max_x = 0, s_flush_max_y = 0;
 
 static void ui_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p)
 {
@@ -44,58 +42,12 @@ static void ui_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *c
         return;
     }
 
-    if (s_flush_count == 0) {
-        s_flush_min_x = area->x1;
-        s_flush_min_y = area->y1;
-        s_flush_max_x = area->x2;
-        s_flush_max_y = area->y2;
-    } else {
-        if (area->x1 < s_flush_min_x) s_flush_min_x = area->x1;
-        if (area->y1 < s_flush_min_y) s_flush_min_y = area->y1;
-        if (area->x2 > s_flush_max_x) s_flush_max_x = area->x2;
-        if (area->y2 > s_flush_max_y) s_flush_max_y = area->y2;
-    }
     s_flush_count++;
-
-    /*
-     * 内容探针（关键）：selftest 红/绿/蓝和开机图都能正常显示，
-     * 说明 hal_display_blit_rgb565() 通路是通的。
-     * 那黑屏就只剩一种可能：LVGL 交给我们的像素本身就是黑的。
-     * 这里数一下前 64 个像素里有几个非零，以及第一个非零值。
-     * 全零 = LVGL 画出来就是黑；有非零 = 通路/字节序/窗口问题。
-     */
-    if (s_flush_count <= 3) {
-        const uint16_t *px16 = (const uint16_t *)color_p;
-        uint32_t nz = 0;
-        uint16_t first_nz = 0;
-        int32_t total = w * h;
-        int32_t limit = (total < 64) ? total : 64;
-        for (int32_t i = 0; i < limit; i++) {
-            if (px16[i] != 0) {
-                if (nz == 0) {
-                    first_nz = px16[i];
-                }
-                nz++;
-            }
-        }
-        Serial.printf("[ui-px] #%u %dx%d nz=%u/%d first=0x%04X\n",
-                      (unsigned)s_flush_count, (int)w, (int)h,
-                      (unsigned)nz, (int)limit, (unsigned)first_nz);
-    }
 
     /* 像素搬运交给屏幕 HAL, UI 层不碰 SPI */
     hal_display_blit_rgb565(area->x1, area->y1, w, h, (const uint16_t *)color_p);
 
     lv_disp_flush_ready(drv);
-
-    /* 第 1 次和第 50 次 flush 各打一行，足够判断有没有真的在刷 */
-    if (s_flush_count == 1 || s_flush_count == 50) {
-        Serial.printf("[ui-flush] #%u area=(%d,%d)-(%d,%d) total_bbox=(%d,%d)-(%d,%d)\n",
-                      (unsigned)s_flush_count,
-                      (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
-                      (int)s_flush_min_x, (int)s_flush_min_y,
-                      (int)s_flush_max_x, (int)s_flush_max_y);
-    }
 
 }
 
@@ -136,10 +88,6 @@ void ui_display_port_init(void)
     s_disp_drv.direct_mode = 0;
     lv_disp_drv_register(&s_disp_drv);
 
-    Serial.printf("[ui] display port ready %dx%d buf=%d lines x2\n",
-                  LCD_WIDTH, LCD_HEIGHT, UI_DRAW_BUF_LINES);
-    Serial.printf("[ui] depth=%d swap=%d\n",
-                  (int)LV_COLOR_DEPTH, (int)LV_COLOR_16_SWAP);
 }
 
 void ui_display_port_tick(uint32_t elapsed_ms)

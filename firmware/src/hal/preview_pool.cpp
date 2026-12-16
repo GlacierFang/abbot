@@ -50,8 +50,6 @@ void preview_pool_init(void)
         uint8_t idx = (uint8_t)i;
         xQueueSend(s_q_free, &idx, 0);
     }
-    Serial.printf("[%s] init: %d buffers, %dx%d RGB565\n", TAG, PREVIEW_BUF_COUNT,
-                  PREVIEW_W, PREVIEW_H);
 }
 
 void preview_pool_set_active(bool active)

@@ -143,8 +143,6 @@ static void ui_audio_post_to_net(const char *audio_url)
 static void ui_weather_handle_reply(const char *payload, uint32_t len)
 {
     /* 诊断：天气回包长度与 offline 标志 —— 空态时能区分"没收到"与"解析失败" */
-    Serial.printf("[ui] weather reply len=%u offline=%d\n", (unsigned)len,
-                  (int)(nr_json_get_bool(payload, len, "offline", false) != 0));
     bool offline = (nr_json_get_bool(payload, len, "offline", false) != 0);
     nr_weather_t w;
     memset(&w, 0, sizeof w);
@@ -372,7 +370,6 @@ static void ui_show_page(ui_page_t page)
         return;
     }
     if (page != s_current) {
-        Serial.printf("[ui] page %d -> %d\n", (int)s_current, (int)page);
     }
     lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     s_overlay_visible[OVERLAY_RECORDING] = false;
@@ -453,7 +450,6 @@ void ui_router_go_book(ui_book_page_t page)
     } else {
         lv_obj_add_flag(ui_page_root_book(s_current_book), LV_OBJ_FLAG_HIDDEN);
     }
-    Serial.printf("[ui] book page -> %d\n", (int)page);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     s_overlay_visible[OVERLAY_RECORDING] = false;
     s_overlay_visible[OVERLAY_TOAST] = false;
@@ -1215,7 +1211,6 @@ void ui_toast(const char *text)
         return;
     }
     /* 诊断：提示弹出必须留痕 —— 屏幕上闪什么，日志里要对得上 */
-    Serial.printf("[ui] toast: %s\n", text);
     ui_overlay_set_text(OVERLAY_TOAST, text);
     ui_overlay_push(OVERLAY_TOAST);
 }

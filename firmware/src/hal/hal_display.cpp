@@ -162,9 +162,6 @@ static bool lcd_bus_up(uint32_t hz)
         return false;
     }
     s_lcd_hz = hz;
-    Serial.printf("[hal_display] spi up: host=%d hz=%u dma=auto mosi=%d sclk=%d cs=%d dc=%d\n",
-                  (int)LCD_SPI_HOST_ID, (unsigned)hz, (int)LCD_PIN_MOSI,
-                  (int)LCD_PIN_SCLK, (int)LCD_PIN_CS, (int)LCD_PIN_DC);
     return true;
 }
 
@@ -279,7 +276,6 @@ static void bl_pwm_setup(void)
      */
     pinMode(LCD_PIN_BL, OUTPUT);
     digitalWrite(LCD_PIN_BL, LOW);
-    Serial.printf("[bl] gpio mode pin=%d (LEDC bypassed)\n", (int)LCD_PIN_BL);
 }
 
 static void bl_pwm_write(uint8_t duty)
@@ -436,7 +432,6 @@ void hal_display_bitbang_test(void)
     bb_cmd(0xF0); bb_data8(0x3C);
     bb_cmd(0xF0); bb_data8(0x69);
     bb_cmd(0x29);  /* display on */
-    Serial.println("[bitbang] init done");
     /* 三色整屏填充（位翻转，慢但排除了一切 SPI 外设因素） */
     static const uint16_t colors[3] = {0xF800, 0x07E0, 0x001F};
     for (int c = 0; c < 3; c++) {
@@ -445,7 +440,6 @@ void hal_display_bitbang_test(void)
         for (uint32_t i = 0; i < total; i++) {
             bb_data16(colors[c]);
         }
-        Serial.printf("[bitbang] color %d done\n", c + 1);
         delay(1500);
     }
 }
@@ -626,8 +620,6 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
 
     esp_err_t e1 = spi_bus_initialize((spi_host_device_t)host_id, &buscfg,
                                       use_dma ? SPI_DMA_CH_AUTO : SPI_DMA_DISABLED);
-    Serial.printf("[spi-probe] host=%d hz=%u dma=%d bus_init=%d(%s)\n",
-                  host_id, hz, (int)use_dma, (int)e1, esp_err_to_name(e1));
     if (e1 != ESP_OK) {
         return false;
     }
@@ -645,7 +637,6 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
 
     s_probe_dev = NULL;
     esp_err_t e2 = spi_bus_add_device((spi_host_device_t)host_id, &devcfg, &s_probe_dev);
-    Serial.printf("[spi-probe] host=%d add_device=%d(%s)\n", host_id, (int)e2, esp_err_to_name(e2));
     if (e2 != ESP_OK) {
         return false;
     }
@@ -657,18 +648,10 @@ bool hal_display_spi_probe(int host_id, uint16_t color, uint32_t hz, bool use_dm
     s_probe_err = 0;
     s_probe_bytes = 0;
     probe_vendor_init();
-    const uint32_t err_after_init = s_probe_err;
-    Serial.printf("[spi-probe] host=%d hz=%u init done err=%u bytes=%u\n",
-                  host_id, hz, (unsigned)err_after_init, (unsigned)s_probe_bytes);
 
     /* 不开 DMA 时单事务上限 64 字节 -> 每块 32 字节（16 像素）；开 DMA 可以大块走 */
     const size_t chunk_px = use_dma ? 2048 : 16;
-    const uint32_t t0 = millis();
     probe_fill(color, chunk_px);
-    const uint32_t dt = millis() - t0;
-    Serial.printf("[spi-probe] host=%d hz=%u dma=%d fill done err=%u bytes=%u ms=%u\n",
-                  host_id, hz, (int)use_dma, (unsigned)s_probe_err, (unsigned)s_probe_bytes,
-                  (unsigned)dt);
     return true;
 }
 hal_status_t hal_display_init(void)
@@ -699,19 +682,13 @@ void hal_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels)
     if (pixels == NULL || w <= 0 || h <= 0 || s_lcd_dev == NULL) {
         return;
     }
-    static uint32_t s_blit_count = 0;
     uint32_t err_before = s_lcd_tx_err;
     lcd_set_window(x, y, w, h);
     lcd_write_pixels(pixels, (size_t)w * (size_t)h);
-    s_blit_count++;
-    /* 前 3 次搬运报一行：字节数、本次失败次数、累计失败次数。
-     * 失败次数不为 0 = 驱动拒绝了某些批次，像素数据根本没上屏。 */
-    if (s_blit_count <= 3) {
-        Serial.printf("[spi] blit #%u (%d,%d) %dx%d bytes=%u err=%u total_err=%u\n",
-                      (unsigned)s_blit_count, x, y, w, h,
-                      (unsigned)((size_t)w * (size_t)h * 2u),
-                      (unsigned)(s_lcd_tx_err - err_before),
-                      (unsigned)s_lcd_tx_err);
+    /* 只在驱动真的报错时才打（成功路径安静）。 */
+    if (s_lcd_tx_err != err_before) {
+        Serial.printf("[spi] blit (%d,%d) %dx%d err=%u total_err=%u\n", x, y, w, h,
+                      (unsigned)(s_lcd_tx_err - err_before), (unsigned)s_lcd_tx_err);
     }
 }
 

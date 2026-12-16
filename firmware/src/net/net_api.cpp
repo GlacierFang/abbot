@@ -421,7 +421,6 @@ bool net_clock_report_pending(void)
         return false;   /* 留着标记，下次再报 */
     }
     s_clock_report_pending = false;
-    Serial.printf("[%s] clock reported %s (%s)\n", NET_TAG, local_time, source);
     return true;
 }
 
@@ -721,7 +720,6 @@ int net_wifi_connect_poll(void)
         /* 连上了才落盘凭据：密码不写日志 */
         nvs_set_str(NVS_NS_WIFI, "ssid", g_conn_ssid_cur);
         nvs_set_str(NVS_NS_WIFI, "pass", g_conn_pass_cur);
-        Serial.printf("[%s] wifi connected: %s\n", NET_TAG, g_conn_ssid_cur);
         g_conn_result = 1;
         g_conn_result_seq++;
         return 1;
@@ -733,7 +731,6 @@ int net_wifi_connect_poll(void)
             g_wifi_state = WIFI_STATE_CONNECTED;
             nvs_set_str(NVS_NS_WIFI, "ssid", g_conn_ssid_cur);
             nvs_set_str(NVS_NS_WIFI, "pass", g_conn_pass_cur);
-            Serial.printf("[%s] wifi connected (late): %s\n", NET_TAG, g_conn_ssid_cur);
             g_conn_result = 1;
             g_conn_result_seq++;
             return 1;
@@ -1018,7 +1015,6 @@ bool net_auto_register(void)
               net_store_secret_from_plain_reply(resp_len);
     free(plain);
     if (ok) {
-        Serial.printf("[%s] 自动登记成功，密钥已入 NVS\n", NET_TAG);
     } else {
         Serial.printf("[%s] 自动登记失败，稍后重试\n", NET_TAG);
     }
@@ -1753,13 +1749,10 @@ static bool net_download_one(const char *rel_path, const char *token, const char
             return false;
         }
     }
-    Serial.printf("[%s] 下载 %s -> %s (url_len=%u)\n", NET_TAG, rel_path, dev_path,
-                  (unsigned)strlen(url));
     if (!net_download_signed_asset(url, dev_path, NULL)) {
         Serial.printf("[%s] 下载失败：%s\n", NET_TAG, dev_path);
         return false;
     }
-    Serial.printf("[%s] 已同步：%s\n", NET_TAG, dev_path);
     return true;
 }
 
@@ -1769,7 +1762,6 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
         return false;
     }
     bool parsed = false;
-    Serial.printf("[%s] sync_pending: len=%u\n", NET_TAG, (unsigned)len);
 
     /* 课表是对象，不是数组 */
     const char *obj = NULL;
@@ -1785,7 +1777,6 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
             if (nr_json_get_string(obj, obj_len, "url", url, sizeof(url)) > 0) {
                 /* 有完整地址优先用 */
             }
-            Serial.printf("[%s] schedule 下载 %s\n", NET_TAG, rel);
             net_download_one(rel, token, url);
         } else {
             Serial.printf("[%s] schedule_download 字段解析失败\n", NET_TAG);
@@ -1852,9 +1843,7 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
                     }
                     char path[96];
                     snprintf(path, sizeof(path), "%s/%s", UI_DATA_DIR_BOOKS, name);
-                    if (ui_data_delete_file(path) == UI_DATA_OK) {
-                        Serial.printf("[net] 删除已下架的书：%s\n", name);
-                    }
+                    ui_data_delete_file(path);
                 }
             }
         }
@@ -1919,18 +1908,13 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
                     }
                     char path[96];
                     snprintf(path, sizeof(path), "%s/%s", UI_DATA_DIR_SUBJECTS, name);
-                    if (ui_data_delete_dir(path) == UI_DATA_OK) {
-                        Serial.printf("[net] 删除已下架的学科包：%s\n", name);
-                    }
+                    ui_data_delete_dir(path);
                 }
             }
         }
     }
 
     static const char *kArrays[2] = { "pending_packs", "pending_books" };
-    Serial.printf("[%s] pending: packs=%d books=%d\n", NET_TAG,
-                  nr_array_count(bootstrap_json, len, "pending_packs"),
-                  nr_array_count(bootstrap_json, len, "pending_books"));
     for (int a = 0; a < 2; a++) {
         /* 流式取：**不建数组**。
            原来用 `nr_pending_t items[NR_MAX_PENDING]`（栈上 16×312 ≈ 5KB），

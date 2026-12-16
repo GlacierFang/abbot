@@ -43,8 +43,6 @@ void setup()
     Serial.printf("[%s] flash=%dMB psram=%dMB\n", TAG,
                   (int)(ESP.getFlashChipSize() / (1024 * 1024)),
                   (int)(ESP.getPsramSize() / (1024 * 1024)));
-    Serial.printf("[%s] lcd=%dx%d backlight gpio=%d\n", TAG,
-                  LCD_WIDTH, LCD_HEIGHT, LCD_PIN_BL);
     Serial.printf("[%s] heap@boot: internal_free=%u internal_largest=%u psram_free=%u\n",
                   TAG,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -68,15 +66,6 @@ void setup()
         }
         Serial.printf("[%s] reset reason=%d (%s)\n", TAG, (int)rr, name);
     }
-    Serial.printf("[%s] long-press threshold = %dms (HAL only)\n", TAG, LONG_PRESS_MS);
-    /* 日志口是哪个 —— 决定屏幕 CS 能不能用 GPIO43：
-     * 日志走 UART0 时 GPIO43 就是 TX（CS 与日志抢线 → 面板选不中 → 白屏）；
-     * 日志走 USB-CDC 时 GPIO43 空着，CS 可以用。 */
-#if ARDUINO_USB_CDC_ON_BOOT
-    Serial.printf("[%s] 日志口 = USB-CDC（不占 UART0，CS 可以用 GPIO43）\n", TAG);
-#else
-    Serial.printf("[%s] 日志口 = UART0（占用 GPIO43！屏幕 CS 不能用 43）\n", TAG);
-#endif
 
     /*
      * 外设初始化结果汇总 —— 升级后的健康自检要看它（doc/04）。
@@ -151,7 +140,6 @@ void setup()
         Serial.printf("[%s] display init failed\n", TAG);
         peripherals_ok = false;
     } else {
-        Serial.printf("[%s] display ready\n", TAG);
         /* 开机画面：先刷图，再一次性把背光开到默认档。
          * 图是编译进固件的 RGB565 静态数组，不依赖 TF 卡与网络（doc/02 §3.1）。
          *
@@ -161,10 +149,8 @@ void setup()
          * 现在背光只有一个动作：设到默认档。 */
         ui_boot_screen_show();
         hal_display_set_backlight(2);
-        Serial.printf("[%s] backlight set to level 2\n", TAG);
         hal_display_flush();
 
-        Serial.printf("[%s] boot image drawn\n", TAG);
         hal_display_flush();
         boot_shown_ms = millis();
 
@@ -245,7 +231,6 @@ void setup()
      */
     ota_boot_selfcheck_run(peripherals_ok);
 
-    Serial.printf("[%s] ready\n", TAG);
 }
 
 void loop()

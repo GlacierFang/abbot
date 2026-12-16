@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.33"  /* TF 卡启动清扫 .tmp/.bak/旧语音缓存 + 原子写成功后不再留 .bak */
+#define NET_FW_VERSION "1.0.34"  /* 串口日志收口：只留待真机验证项 + 出错路径 + 电源 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
