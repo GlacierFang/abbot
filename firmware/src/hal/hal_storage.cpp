@@ -64,6 +64,7 @@ static const kDefaultFile kDefaultFiles[] = {
     {"/config/schedule.json", "{\n  \"lessons\": []\n}\n"},
     {"/subjects/manifest.json", "{\n  \"packs\": []\n}\n"},
     {"/records/progress.json", "{\n  \"cards\": {}\n}\n"},
+    {"/records/card_pos.json", "{}\n"},
     {"/records/mistakes.jsonl", ""},
     {"/records/bookmarks.json", "{\n  \"books\": {}\n}\n"},
     {"/cache/weather.json", "{}\n"},
@@ -145,10 +146,13 @@ static bool ensure_dir(const char *path)
 
 static bool remove_if_exists(const char *path)
 {
-    if (!path_exists(path)) {
+    if (path == NULL) {
         return true;
     }
-    return SD_MMC.remove(path);
+    /* 直接 remove：不存在时返回 false 但不打 VFS 错误日志（先 open 探测缺失的 .bak
+     * 会让每次写老文件都刷一条 E 日志）。 */
+    SD_MMC.remove(path);
+    return true;
 }
 
 /* 目录内文件总字节数（递归，够用于空间判断） */
@@ -270,6 +274,13 @@ bool hal_storage_is_mounted(void)
  * 以前只有 read_text 带这个自愈，**正文分页（read_range）、目录列举（list_files）、
  * 取大小（get_file_size）都没有** → 掉电后打开的书是空白页，而且**不会自愈**。
  */
+static bool path_ends_with_str(const char *path, const char *suf)
+{
+    size_t lp = strlen(path);
+    size_t ls = strlen(suf);
+    return ls <= lp && strcmp(path + (lp - ls), suf) == 0;
+}
+
 static File hal_storage_open_with_bak(const char *path)
 {
     if (path == NULL) {
@@ -277,6 +288,10 @@ static File hal_storage_open_with_bak(const char *path)
     }
     File f = SD_MMC.open(path);
     if (f) {
+        return f;
+    }
+    /* 本身就是 .bak（UI 自愈会直接读 .bak）：别再拼一层 .bak.bak */
+    if (path_ends_with_str(path, ".bak")) {
         return f;
     }
     String bak = String(path) + ".bak";
@@ -917,6 +932,30 @@ hal_status_t hal_storage_write_binary(const char *path, const uint8_t *data, uin
     }
     return atomic_write(path, data, len);
 }
+
+hal_status_t hal_storage_append_chunk(const char *path, uint32_t offset,
+                                       const uint8_t *data, uint32_t len)
+{
+    if (path == NULL || (data == NULL && len > 0)) {
+        return HAL_ERR_INVALID;
+    }
+    if (g_card_maintenance || !hal_storage_is_mounted()) {
+        return HAL_ERR_UNSUPPORTED;
+    }
+    if (offset == 0) {
+        ensure_parent_dirs(path);
+        remove_if_exists(path);
+    }
+    File f = SD_MMC.open(path, (offset == 0) ? FILE_WRITE : FILE_APPEND);
+    if (!f) {
+        return HAL_ERR_IO;
+    }
+    size_t w = (len > 0) ? f.write(data, len) : 0;
+    f.flush();
+    f.close();
+    return (w == len) ? HAL_OK : HAL_ERR_NO_SPACE;
+}
+
 
 /* ---------- 整卡格式化 / 内容清空 / 空间查询 ---------- */
 

@@ -565,7 +565,9 @@ hal_status_t hal_audio_write_pcm(const int16_t *pcm, size_t samples)
     }
     if (s_state != AUDIO_PLAYING) {
         /* 半双工纪律：释放可能存在的 RX，再装 TX */
-        i2s_driver_uninstall(I2S_NUM_0);
+        if (s_state != AUDIO_IDLE) {
+                    i2s_driver_uninstall(I2S_NUM_0);
+        }
         i2s_config_t cfg;
         audio_fill_config(&cfg, (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
                           I2S_BITS_PER_SAMPLE_16BIT, AUDIO_TX_CHANNEL);

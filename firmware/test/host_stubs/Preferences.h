@@ -22,6 +22,7 @@ public:
     size_t putInt(const char *key, int value);
     String getString(const char *key, String defaultValue = String());
     int getInt(const char *key, int defaultValue = 0);
+    bool isKey(const char *key);
     bool remove(const char *key);
     bool clear();
 };

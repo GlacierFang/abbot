@@ -64,6 +64,8 @@ public:
     size_t print(unsigned long n);
     size_t print(const String &s);
     size_t print(char c);
+    size_t println(const char *s) { return s ? print(s) : 0; }
+    size_t println() { return 0; }
 };
 
 class WiFiClass {

@@ -52,6 +52,7 @@ typedef enum {
     STORAGE_OP_CLEAR_CONTENT = 14, /* 清空内容（保留 /config）-> io->result */
     STORAGE_OP_GET_SPACE = 15    /* 卡空间 -> io->total_bytes / io->used_bytes */
     , STORAGE_OP_FACTORY_RESET = 16 /* 恢复出厂（清内容 + 重置档案）-> io->result */
+    , STORAGE_OP_APPEND_CHUNK = 17  /* 大文件流式落盘：offset=0 重建，否则追加；数据在 io->buf，长度 req.len */
 
 } storage_op_t;
 

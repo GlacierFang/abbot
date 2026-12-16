@@ -73,6 +73,7 @@ static bool s_initialized = false;
  * ------------------------------------------------------------------ */
 #define CAM_RAM_GUARD_BYTES (32 * 1024)
 static void *s_cam_ram_guard = NULL;
+static bool s_guard_logged = false;
 
 void hal_camera_reserve_ram(void)
 {
@@ -80,11 +81,14 @@ void hal_camera_reserve_ram(void)
         return;
     }
     s_cam_ram_guard = heap_caps_malloc(CAM_RAM_GUARD_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    Serial.printf("[%s] camera ram guard: %s (%uKB) internal_free=%u largest=%u\n", TAG,
-                  s_cam_ram_guard != NULL ? "ok" : "SKIPPED",
-                  (unsigned)(CAM_RAM_GUARD_BYTES / 1024),
-                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    if (!s_guard_logged) {
+        s_guard_logged = true;
+        Serial.printf("[%s] camera ram guard: %s (%uKB) internal_free=%u largest=%u\n", TAG,
+                      s_cam_ram_guard != NULL ? "ok" : "SKIPPED",
+                      (unsigned)(CAM_RAM_GUARD_BYTES / 1024),
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    }
 }
 
 static uint8_t s_sensor_addr = 0;
@@ -513,6 +517,7 @@ hal_status_t hal_camera_init(void)
                       (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                       (unsigned)320, (unsigned)240, (unsigned)1600);
+        hal_camera_reserve_ram();   /* 失败：把 guard 占回来 */
         return HAL_ERR_IO;
     }
 
@@ -689,10 +694,15 @@ hal_status_t hal_camera_deinit(void)
     s_initialized = false;
     s_preview_active = false;
     s_sensor_addr = 0;
-    if (err != ESP_OK) {
+        /* 确保 XCLK 真的停：把引脚拿回来拉低（esp_camera_deinit 不一定停钟，传感器无 PWDN 控制） */
+    pinMode(CAM_PIN_XCLK, OUTPUT);
+    digitalWrite(CAM_PIN_XCLK, LOW);
+    /* 把 32KB guard 占回来，否则第二次进相机页只剩 30708B（差 12 字节）→ init 失败 */
+    hal_camera_reserve_ram();
+if (err != ESP_OK) {
         Serial.printf("[%s] esp_camera_deinit failed: %s\n", TAG, esp_err_to_name(err));
         return HAL_ERR_IO;
     }
-    Serial.printf("[%s] camera off (sensor idle, XCLK stopped)\n", TAG);
+    Serial.printf("[%s] camera off (sensor idle, XCLK low, guard back)\n", TAG);
     return HAL_OK;
 }

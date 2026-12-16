@@ -217,6 +217,8 @@ typedef struct {
 /* LVGL 绘制缓冲 -> 屏幕的像素搬运 (RGB565)。UI 层不碰 SPI, 只能走这里。 */
 void hal_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *pixels);
 hal_status_t hal_storage_write_binary(const char *path, const uint8_t *data, uint32_t len);
+/* 流式落盘：offset=0 重建文件，否则追加写。 */
+hal_status_t hal_storage_append_chunk(const char *path, uint32_t offset, const uint8_t *data, uint32_t len);
 void hal_camera_release_jpeg(uint8_t *jpg);
 /* 取一段 PCM：>=0 为实际取到的采样点数；<0 为 hal_status_t 错误码 */
 int hal_audio_read_chunk(int16_t *dst, size_t samples);

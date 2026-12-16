@@ -597,7 +597,6 @@ static int s_toc_page_cached = -1;
 static uint32_t s_reader_history[UI_READER_HISTORY];
 static int s_reader_history_count = 0;
 static lv_obj_t *s_reader_body = NULL;
-static lv_obj_t *s_reader_progress_label = NULL;
 static lv_obj_t *s_bookshelf_quota_label = NULL;
 static lv_obj_t *s_ota_btn_label = NULL;   /* 固件升级页底部按钮文字（开始升级 / 检查更新） */
 
@@ -2911,11 +2910,6 @@ static void ui_build_reader(lv_obj_t *content)
     ui_use_reading_font(body);
     s_reader_body = body;
 
-    lv_obj_t *prog = ui_make_label(content, "", false);
-    lv_obj_set_width(prog, 220);
-    lv_obj_set_style_text_align(prog, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_align(prog, LV_ALIGN_BOTTOM_LEFT, 0, -2);
-    s_reader_progress_label = prog;
 }
 
 static void ui_build_book_menu(lv_obj_t *content)
@@ -3980,8 +3974,12 @@ static void ui_book_load_marks(void)
     s_bookmarks_bak_buf[0] = '\0';
     int r1 = ui_data_read_text(UI_DATA_PATH_BOOKMARKS, s_bookmarks_buf,
                                (uint32_t)sizeof(s_bookmarks_buf), &n1);
-    int r2 = ui_data_read_text(UI_DATA_PATH_BOOKMARKS_BAK, s_bookmarks_bak_buf,
+    int r2 = -1;
+    if (r1 < 0) {
+        /* 主文件读不到才试备份，避免每次读都探测 .bak 刷 VFS 错误日志 */
+        r2 = ui_data_read_text(UI_DATA_PATH_BOOKMARKS_BAK, s_bookmarks_bak_buf,
                                (uint32_t)sizeof(s_bookmarks_bak_buf), &n2);
+    }
     if (r1 < 0) {
         n1 = 0;
     }
@@ -4460,17 +4458,6 @@ static int ui_reader_render(void)
 
     lv_label_set_text(s_reader_body, buf);
 
-    if (s_reader_progress_label != NULL) {
-        int pct = ui_book_progress_percent(s_reader_offset, s_reader_size);
-        char sbuf[64];
-        const char *chapter = ui_current_chapter_title();
-        if (chapter[0] != '\0') {
-            snprintf(sbuf, sizeof(sbuf), "%s · 已读 %d%%", chapter, pct);
-        } else {
-            snprintf(sbuf, sizeof(sbuf), "已读 %d%%", pct);
-        }
-        lv_label_set_text(s_reader_progress_label, sbuf);
-    }
     return 0;
 }
 

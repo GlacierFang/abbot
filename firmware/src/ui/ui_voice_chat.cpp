@@ -46,6 +46,7 @@ int g_scroll_line = 0;             /* 滚动：第一个可见行 */
 
 char *g_render_buf = nullptr;      /* 渲染用的拼行缓冲（PSRAM） */
 char *g_md_buf = nullptr;          /* md_parse 的输出缓冲（PSRAM） */
+char *g_bubble_buf = nullptr;      /* 单气泡拼文本缓冲（PSRAM） */
 md_doc_t g_doc = {};
 
 /* ---------- 页面对象 ---------- */
@@ -85,6 +86,12 @@ bool ensure_mem()
     if (g_md_buf == nullptr) {
         g_md_buf = (char *)heap_caps_malloc(kRenderBytes, MALLOC_CAP_SPIRAM);
         if (g_md_buf == nullptr) {
+            return false;
+        }
+    }
+    if (g_bubble_buf == nullptr) {
+        g_bubble_buf = (char *)heap_caps_malloc(kRenderBytes, MALLOC_CAP_SPIRAM);
+        if (g_bubble_buf == nullptr) {
             return false;
         }
     }
@@ -177,54 +184,79 @@ void rebuild_lines()
  * 气泡式：学生提问靠右（浅绿底），Abbot 回答靠左（浅灰蓝底）。
  * 长回答不再按「块数」截断 —— 全部铺进容器，容器自己滚动。
  */
+static void emit_bubble(bool is_q, const char *text, int *y)
+{
+    const lv_coord_t bubble_w = is_q ? 232 : 272;
+    lv_obj_t *lb = lv_label_create(g_body);
+    lv_obj_set_width(lb, bubble_w);
+    lv_label_set_long_mode(lb, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(lb, text);
+    lv_obj_set_style_text_font(lb, ui_pages_read_font(), 0);
+    lv_obj_set_style_text_align(lb, is_q ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_color(lb, lv_color_hex(is_q ? 0x14532d : 0x1f2933), 0);
+    lv_obj_set_style_bg_opa(lb, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(lb, lv_color_hex(is_q ? 0xdcfce7 : 0xeef2f7), 0);
+    lv_obj_set_style_radius(lb, 10, 0);
+    lv_obj_set_style_pad_all(lb, 6, 0);
+    lv_obj_align(lb, is_q ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT, 0, *y);
+    lv_obj_update_layout(lb);
+    int h = lv_obj_get_height(lb);
+    if (h < kLineH) {
+        h = kLineH;
+    }
+    *y += h + 4;
+}
+
+/* 每条消息一个气泡：同一发言人的多个 md 段落合进同一个 label（段间换行）。 */
 void render_screen()
 {
-    if (g_body == nullptr) {
+    if (g_body == nullptr || g_bubble_buf == nullptr) {
         return;
     }
     lv_obj_clean(g_body);
-
     int y = 0;
     bool last_is_q = false;
+    bool have = false;
+    bool cur_q = false;
+    size_t used = 0;
+    g_bubble_buf[0] = 0;
     for (int b = 0; b < g_doc.count; b++) {
         const md_line_t *ln = &g_doc.lines[b];
         if (ln->style == MD_STYLE_BLANK) {
-            y += kGap;
+            if (have && used + 1 < kRenderBytes) {
+                g_bubble_buf[used++] = (char)10;
+                g_bubble_buf[used] = 0;
+            }
             continue;
         }
         const char *text = g_md_buf + ln->text_off;
-
-        /* 前缀标记（\x01=学生问 / \x02=助手答）只在每条消息第一段出现；
-           后续段落沿用上一段的说话人。 */
         bool is_q = last_is_q;
-        if (text[0] == '\x01' || text[0] == '\x02') {
-            is_q = (text[0] == '\x01');
+        if (text[0] == (char)1 || text[0] == (char)2) {
+            is_q = (text[0] == (char)1);
             text++;
         }
         last_is_q = is_q;
-
-        const lv_coord_t bubble_w = is_q ? 232 : 272;
-        lv_obj_t *lb = lv_label_create(g_body);
-        lv_obj_set_width(lb, bubble_w);
-        lv_label_set_long_mode(lb, LV_LABEL_LONG_WRAP);
-        lv_label_set_text(lb, text);
-        lv_obj_set_style_text_font(lb, ui_pages_read_font(), 0);
-        lv_obj_set_style_text_align(lb, is_q ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_color(lb, lv_color_hex(is_q ? 0x14532d : 0x1f2933), 0);
-        lv_obj_set_style_bg_opa(lb, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(lb, lv_color_hex(is_q ? 0xdcfce7 : 0xeef2f7), 0);
-        lv_obj_set_style_radius(lb, 10, 0);
-        lv_obj_set_style_pad_all(lb, 6, 0);
-        lv_obj_align(lb, is_q ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT, 0, y);
-        lv_obj_update_layout(lb);
-        int h = lv_obj_get_height(lb);
-        if (h < kLineH) {
-            h = kLineH;
+        if (have && is_q != cur_q) {
+            emit_bubble(cur_q, g_bubble_buf, &y);
+            used = 0;
+            g_bubble_buf[0] = 0;
         }
-        y += h + 4;
+        have = true;
+        cur_q = is_q;
+        size_t tlen = strlen(text);
+        if (used > 0 && used + 1 < kRenderBytes) {
+            g_bubble_buf[used++] = (char)10;
+        }
+        if (used + tlen >= kRenderBytes) {
+            tlen = kRenderBytes - used - 1;
+        }
+        memcpy(g_bubble_buf + used, text, tlen);
+        used += tlen;
+        g_bubble_buf[used] = 0;
     }
-
-    /* 内容超出视口 → 容器可滚动（用 LVGL 自带的滚动，滚动手感更自然）。 */
+    if (have) {
+        emit_bubble(cur_q, g_bubble_buf, &y);
+    }
     if (y > kViewH) {
         lv_obj_clear_flag(g_body, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(g_body, LV_OBJ_FLAG_SCROLLABLE);

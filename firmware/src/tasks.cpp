@@ -613,6 +613,13 @@ static void task_storage(void *arg)
                 req.io->result = (int32_t)st;
             }
             break;
+        case 17: /* 追加写块（带应答）：net 任务流式下载大文件（如漫画 epub）用 */
+            if (reply_alive && req.io != NULL) {
+                hal_status_t st = hal_storage_append_chunk(req.path, req.offset,
+                                                           req.io->buf, req.len);
+                req.io->result = (int32_t)st;
+            }
+            break;
         case 13: /* 整卡格式化：卸载 + 带 format 标志重挂（可同步可异步） */
         {
             /* 异步投递（req.reply == NULL）时结果写进跨核状态，UI 轮询取。 */

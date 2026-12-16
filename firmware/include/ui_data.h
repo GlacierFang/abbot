@@ -73,7 +73,7 @@ extern "C" {
  * 下面一大片空白，一页只装 266 字。
  */
 #define UI_DATA_PAGE_BYTES     2048  /* 单次读卡字节数（27 行 × 23 字 × 3 字节 ≈ 1.9KB） */
-#define UI_DATA_PAGE_LINES     27    /* 一屏最多行数 */
+#define UI_DATA_PAGE_LINES     20    /* 一屏最多行数（16px 行高 20，内容区 424px） */
 #define UI_DATA_LINE_UNITS     46    /* 一行宽度（半角单位；全角汉字算 2） */
 #define UI_DATA_BACK_WINDOW    2048  /* 向前翻页的回溯窗口 */
 
