@@ -275,13 +275,8 @@ async def api_register(req: Request):
             "payload": json.dumps(
                 {
                     "device_secret": secret_hex,
-                    "reading_guard": {
-            "curfew_start": str((settings.section("reading") or {}).get("curfew_start") or ""),
-            "curfew_end": str((settings.section("reading") or {}).get("curfew_end") or ""),
-            "daily_limit_min": int((settings.section("reading") or {}).get("daily_limit_min") or 0),
-        },
-        "server_time": int(time.time()),
                     "registered": created,
+                    "server_time": int(time.time()),
                 },
                 ensure_ascii=False,
             ),
@@ -379,6 +374,11 @@ async def api_bootstrap(req: Request):
         # **完整学科包清单** —— 同理：服务端删了包，设备上的包目录也要删。
         "packs_manifest": visible_packs,
         "effective_remaining_quota": get_router().effective_remaining(device_id),
+        "reading_guard": {
+            "curfew_start": str((settings.section("reading") or {}).get("curfew_start") or ""),
+            "curfew_end": str((settings.section("reading") or {}).get("curfew_end") or ""),
+            "daily_limit_min": int((settings.section("reading") or {}).get("daily_limit_min") or 0),
+        },
         "server_time": int(time.time()),
     }
     return encrypted_response(secret, req.headers.get("X-Timestamp", ""), data)
