@@ -5071,6 +5071,11 @@ static void ui_solve_set_body(const char *markdown, const char *question)
     }
 }
 
+const char *ui_pages_solve_result_text(void)
+{
+    return s_solve_text;
+}
+
 void ui_pages_set_solve_result(const char *markdown, const char *question)
 {
     s_voice_state = UI_VOICE_STATE_NONE;

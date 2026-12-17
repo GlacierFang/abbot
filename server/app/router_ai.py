@@ -253,6 +253,8 @@ class Router:
     def __init__(self) -> None:
         self._locks: Dict[str, asyncio.Lock] = {}
         self._locks_guard = threading.Lock()
+        # 每台设备最近一次拍题讲解，用于结果页追问兜底（设备端没带 history 时）。
+        self._last_solve: Dict[str, str] = {}
 
     # ------------------------------------------------------------ 并发锁
     def lock_for(self, device_id: str) -> asyncio.Lock:
@@ -596,6 +598,10 @@ class Router:
                 )
             result["effective_remaining_quota"] = self.effective_remaining(device_id)
 
+        md = str(result.get("display_markdown") or "")
+        if md:
+            self._last_solve[device_id] = md[:1500]
+
         self._attach_audio(device_id, result)
         return result
 
@@ -738,6 +744,12 @@ class Router:
         # 对话历史（设备端带来的前几轮问答）—— 让「那第二步呢」这类追问接得上话。
         # 设备端存、设备端传，服务端不持久化（换设备/清缓存即从头开始）。
         history = str(payload.get("history") or "").strip()
+        # 拍题结果页追问：新版固件会把刚讲过的内容放进 history；
+        # 老固件没带时用服务端记的最近一次拍题结果兜底。
+        if context_page == "result" and not history:
+            last_md = self._last_solve.get(device_id, "")
+            if last_md:
+                history = "学生刚拍了一道题，之前的讲解结果如下：\n" + last_md
 
         if not pcm_b64:
             raise RouterError("请求里没有音频", CODE_ASR, "没有听清，再说一次好吗")

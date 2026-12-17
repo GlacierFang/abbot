@@ -1018,6 +1018,26 @@ static void ui_voice_enter(const char *page, const char *pack_id, const char *ca
     if (page != NULL && strcmp(page, "VOICE") == 0) {
         snprintf(ctx.history, sizeof(ctx.history), "%s", ui_voice_chat_history());
     }
+    if (page != NULL && strcmp(page, "RESULT") == 0) {
+        /* 拍题结果页追问：把刚讲过的解题内容带上去，否则云端只听到一句
+         * 「那第二步呢」，根本不知道在问哪道题。按 UTF-8 边界截断。 */
+        const char *md = ui_pages_solve_result_text();
+        if (md != NULL && md[0] != '\0') {
+            static const char prefix[] = "学生刚拍了一道题，之前的讲解结果如下：\n";
+            size_t used = strlen(prefix);
+            size_t n = strlen(md);
+            size_t cap = sizeof(ctx.history) - used - 1;
+            if (n > cap) {
+                n = cap;
+                while (n > 0 && ((unsigned char)md[n] & 0xC0u) == 0x80u) {
+                    n--;
+                }
+            }
+            memcpy(ctx.history, prefix, used);
+            memcpy(ctx.history + used, md, n);
+            ctx.history[used + n] = '\0';
+        }
+    }
     if (!voice_capture_start(&ctx)) {
         return;
     }

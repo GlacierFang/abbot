@@ -137,6 +137,8 @@ void ui_pages_home_reset(void);
  * 正文按行分屏显示，滚动由 `ui_pages_solve_scroll` 控制。
  */
 void ui_pages_set_solve_result(const char *markdown, const char *question);
+/** 当前解析结果正文（拍题追问时带给云端当上下文）。 */
+const char *ui_pages_solve_result_text(void);
 /* 结果页模式：true = 拍照识物（标题改「识别结果」，隐藏追问 UI）；false = 拍题导学 */
 void ui_pages_set_result_identify(bool on);
 bool ui_pages_result_is_identify(void);
