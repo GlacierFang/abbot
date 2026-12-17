@@ -187,42 +187,6 @@ static void cam_af_continuous(void)
     Serial.printf("[%s] AF continuous %s\n", TAG, ok ? "started" : "write FAILED");
 }
 
-/**
- * 触发单次对焦并等待锁定。
- * 返回 true = 已锁定；false = 1500ms 超时（调用方必须照常抓拍，不得卡死）。
- */
-static bool cam_af_focus(void)
-{
-    const uint32_t t0 = millis();
-    /* L-3：这次对焦也进状态机 —— UI 轮询 hal_camera_af_state() 时能看到同一份状态。 */
-    af_state_start(&s_af, t0);
-    if (!cam_write_reg(OV5640_CMD_MAIN, OV5640_AF_TRIG_SINGLE)) {
-        af_state_force(&s_af, AF_STATE_TIMEOUT);
-        Serial.printf("[%s] AF trigger write FAILED\n", TAG);
-        return false;
-    }
-    uint8_t last = 0;
-    for (;;) {
-        if (millis() - t0 >= AF_POLL_TIMEOUT_MS) {
-            break;
-        }
-        uint8_t st = 0;
-        bool okr = cam_read_reg(OV5640_CMD_FW_STATUS, &st);
-        if (okr && st == OV5640_FW_STATUS_FOCUSED) {
-            af_state_force(&s_af, AF_STATE_FOCUSED);
-            Serial.printf("[%s] AF focused in %ums (0x3029=0x%02X)\n", TAG,
-                          (unsigned)(millis() - t0), st);
-            return true;
-        }
-        last = okr ? st : 0xFF;
-        delay(10);
-    }
-    af_state_force(&s_af, AF_STATE_TIMEOUT);
-    Serial.printf("[%s] AF timeout %dms -> capture anyway (last 0x3029=0x%02X, 0x00=focusing 0x70=idle 0x7F=fw-not-run)\n",
-                  TAG, AF_POLL_TIMEOUT_MS, last);
-    return false;
-}
-
 hal_status_t hal_camera_af_start(void)
 {
     if (!s_initialized) {
@@ -287,7 +251,7 @@ static void cam_restore_after_capture(void)
 {
     /* 联合检查实时预览开关：若抓拍期间用户已退出拍题页，直接切回 JPEG 待机 */
     if (s_preview_active && preview_pool_is_active()) {
-        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_SVGA);
+        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_QVGA);
         cam_af_continuous();   /* 抓拍完回到预览：恢复持续对焦 */
     } else {
         s_preview_active = false;
@@ -581,7 +545,7 @@ hal_status_t hal_camera_start_preview(void)
     if (s == NULL || s->set_framesize == NULL) {
         return HAL_ERR_IO;
     }
-    s->set_framesize(s, FRAMESIZE_SVGA);
+    s->set_framesize(s, FRAMESIZE_QVGA);
     return HAL_OK;
 }
 
@@ -607,11 +571,8 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
         return HAL_ERR_IO;
     }
 
-    /* 对焦：持总线锁，1500ms 熔断，超时照常抓拍 */
-    if (hal_i2c_acquire()) {
-        cam_af_focus();
-        hal_i2c_release();
-    }
+    /* 不在拍照前等 AF：实测每次都是 1500ms 超时且镜头仍在拉风箱，徒增 1.5 秒延迟。
+     * 直接拍；取景期间的持续对焦仍保留。 */
 
     /* 全程保持 RGB565（初始化格式），只把分辨率升到 SVGA，再用 fmt2jpg 压成 JPEG。
        之前运行时切 PIXFORMAT_JPEG 在 OV5640 上不可靠，而且会再次破坏预览。 */
@@ -651,7 +612,7 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
     uint8_t *copy = NULL;
     size_t len = 0;
     if (fb->format == PIXFORMAT_RGB565) {
-        if (!fmt2jpg(fb->buf, fb->len, fb->width, fb->height, PIXFORMAT_RGB565, 10,
+        if (!fmt2jpg(fb->buf, fb->len, fb->width, fb->height, PIXFORMAT_RGB565, 85,
                      &copy, &len) || copy == NULL) {
             Serial.printf("[%s] fmt2jpg failed (%ux%u)\n", TAG, (unsigned)fb->width,
                           (unsigned)fb->height);

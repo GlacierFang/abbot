@@ -526,7 +526,7 @@ class SpeechEngine:
 
         pcm = b"".join(chunks)
         if not pcm:
-            raise SpeechError("语音合成返回里没有音频数据", 5001)
+            raise SpeechError(f"语音合成返回里没有音频数据（文本 {len(content)} 字）", 5001)
         return pcm
 
     def synthesize(self, text: str, cache_dir: Path) -> Path:
