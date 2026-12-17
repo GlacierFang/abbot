@@ -43,7 +43,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "speech": {
         "api_key": "",
         "asr_model": "asr-1.0",
-        "tts_model": "speech-02-hd",
+        "tts_model": "speech-2.6-turbo",
         "tts_voice": "male-qn-qingse",
         "tts_base_url": "",
         "asr_language": "zh",
