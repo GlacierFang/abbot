@@ -410,12 +410,18 @@ hal_status_t hal_camera_preview_grab(uint8_t *dst, uint32_t dst_len)
     if (ch > dst_len / row_bytes) {
         ch = dst_len / row_bytes; /* 缓冲更小时再收一点，绝不越界写 */
     }
-    const uint32_t x0 = (src_w - cw) / 2;
-    const uint32_t y0 = (src_h - ch) / 2;
+    /* 整幅画面缩放到 304x228（最近邻采样），不再居中裁剪：
+     * 800x600 源只裁中心 304x228 只能看到 38% 的画面，取景像被放大了一样。 */
     uint32_t i;
     for (i = 0; i < ch; i++) {
-        const uint8_t *srow = fb->buf + ((size_t)(y0 + i) * src_w + x0) * 2;
-        memcpy(dst + (size_t)i * row_bytes, srow, row_bytes);
+        uint32_t sy = (uint32_t)(((uint64_t)i * src_h) / ch);
+        const uint8_t *srow = fb->buf + (size_t)sy * src_w * 2;
+        uint16_t *drow = (uint16_t *)(dst + (size_t)i * row_bytes);
+        uint32_t j;
+        for (j = 0; j < cw; j++) {
+            uint32_t sx = (uint32_t)(((uint64_t)j * src_w) / cw);
+            drow[j] = ((const uint16_t *)srow)[sx];
+        }
     }
     esp_camera_fb_return(fb); /* 驱动缓冲立刻归还（fb_count=1，不能占着） */
 
@@ -543,6 +549,23 @@ hal_status_t hal_camera_init(void)
         s->set_ae_level(s, 0);
     }
 
+    /* 清晰度：OV5640 锐度开到最大（level 3，对齐 ov5640.c set_sharpness 的寄存器写法）。
+     * 关闭自动锐度后写 0x5300~0x530c。 */
+    if (hal_i2c_acquire()) {
+        uint8_t v = 0;
+        if (cam_read_reg(0x5308, &v)) {
+            cam_write_reg(0x5308, (uint8_t)(v & ~0x40));
+        }
+        cam_write_reg(0x5300, 0x10);
+        cam_write_reg(0x5301, 0x10);
+        cam_write_reg(0x5302, 0x31);
+        cam_write_reg(0x5303, 0x30);
+        cam_write_reg(0x5309, 0x10);
+        cam_write_reg(0x530a, 0x10);
+        cam_write_reg(0x530b, 0x04);
+        cam_write_reg(0x530c, 0x06);
+        hal_i2c_release();
+    }
     s_initialized = true;
     Serial.printf("[%s] OV5640 AF ready, sensor addr=0x%02X, xclk=%dHz\n", TAG, s_sensor_addr,
                   (int)CAM_XCLK_HZ);
@@ -625,7 +648,7 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
     uint8_t *copy = NULL;
     size_t len = 0;
     if (fb->format == PIXFORMAT_RGB565) {
-        if (!fmt2jpg(fb->buf, fb->len, fb->width, fb->height, PIXFORMAT_RGB565, 85,
+        if (!fmt2jpg(fb->buf, fb->len, fb->width, fb->height, PIXFORMAT_RGB565, 92,
                      &copy, &len) || copy == NULL) {
             Serial.printf("[%s] fmt2jpg failed (%ux%u)\n", TAG, (unsigned)fb->width,
                           (unsigned)fb->height);
