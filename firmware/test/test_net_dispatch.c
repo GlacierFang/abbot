@@ -195,6 +195,15 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
     return true;
 }
 
+/* 直连 Open-Meteo 天气：路由测试里不发外网请求 → 固定“没取到” */
+bool net_weather_direct(char **out_json)
+{
+    if (out_json != NULL) {
+        *out_json = NULL;
+    }
+    return false;
+}
+
 bool net_profile_set(const char *edu_stage, int enrollment_year, int remaining_quota)
 {
     g_last_call = CALL_PROFILE;

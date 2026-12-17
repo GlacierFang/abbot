@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.52"  /*内部 RAM 再腾 51KB：网格文案表 43KB + 学科进度缓冲 8KB 搬 PSRAM */
+#define NET_FW_VERSION "1.0.53"  /*语音修复后的已知问题：epub自清、摄像头待机、txt中居、天气直查、课表本地化 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
@@ -411,6 +411,10 @@ bool net_download_signed_asset(const char *signed_url, const char *save_path,
  * 返回 true 表示清单解析成功（个别资产下载失败只记日志，不影响其余）。
  */
 bool net_sync_pending_assets(const char *bootstrap_json, size_t len);
+/** 设备直连 Open-Meteo 取天气（geocoding+实况，时区 Asia/Shanghai）。
+ *  成功返回 true 并把 malloc 的 `{"weather":{"temp":N,"text":"晴"}}` 给 out_json（调用方 free）；
+ *  10 分钟内同城市不重复请求（返回 false）。 */
+bool net_weather_direct(char **out_json);
 
 /* ===================== 语音音频通道（L-2） ===================== */
 

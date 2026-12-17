@@ -20,6 +20,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <Preferences.h>
 
 #include <stdlib.h>
@@ -2161,6 +2162,198 @@ static void net_apply_reading_guard(const char *json, size_t len)
     ui_data_write_text(UI_DATA_PATH_PROFILE, out, (uint32_t)strlen(out));
 }
 
+/* ===================== 设备端直连 Open-Meteo 天气（不经过服务端） ===================== *
+ * 免费免 Key：
+ *   geocoding: https://geocoding-api.open-meteo.com/v1/search?name=<city>&count=1&language=zh&format=json
+ *   forecast : https://api.open-meteo.com/v1/forecast?latitude=&longitude=&current=temperature_2m,weather_code&timezone=Asia%2FShanghai
+ * 输出 {"weather":{"temp":N,"text":"阴"}}，直接喂 UI 的 weather 处理路径（文本不带城市）。
+ */
+static bool net_https_get_json(const char *host, const char *path, char *out, size_t cap)
+{
+    if (host == NULL || path == NULL || out == NULL || cap < 2) {
+        return false;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        return false;
+    }
+    WiFiClientSecure client;
+    client.setInsecure();
+    if (!client.connect(host, 443, 15000)) {
+        Serial.printf("[%s] https connect %s failed\n", NET_TAG, host);
+        return false;
+    }
+    client.setTimeout(15);
+    client.print("GET ");
+    client.print(path);
+    client.println(" HTTP/1.1");
+    client.print("Host: ");
+    client.println(host);
+    client.println("Accept: application/json");
+    client.println("Connection: close");
+    client.println();
+    char hist[4] = { 0, 0, 0, 0 };
+    bool in_body = false;
+    size_t n = 0;
+    uint32_t t0 = millis();
+    while ((millis() - t0) < 15000u) {
+        int c = client.read();
+        if (c < 0) {
+            if (!client.connected()) {
+                break;
+            }
+            delay(2);
+            continue;
+        }
+        if (!in_body) {
+            hist[3] = hist[2];
+            hist[2] = hist[1];
+            hist[1] = hist[0];
+            hist[0] = (char)c;
+            if (hist[0] == '\n' && hist[1] == '\r' && hist[2] == '\n' && hist[3] == '\r') {
+                in_body = true;
+                t0 = millis();
+            }
+            continue;
+        }
+        if (n + 1u >= cap) {
+            break;
+        }
+        out[n++] = (char)c;
+        t0 = millis();
+    }
+    client.stop();
+    out[n] = '\0';
+    return n > 0;
+}
+
+static const char *net_wmo_text(int code)
+{
+    if (code == 0) return "晴";
+    if (code == 1) return "晴间多云";
+    if (code == 2) return "多云";
+    if (code == 3) return "阴";
+    if (code == 45 || code == 48) return "雾";
+    if (code >= 51 && code <= 57) return "毛毛雨";
+    if (code >= 61 && code <= 67) return "雨";
+    if (code >= 71 && code <= 77) return "雪";
+    if (code >= 80 && code <= 82) return "阵雨";
+    if (code >= 85 && code <= 86) return "阵雪";
+    if (code >= 95) return "雷雨";
+    return "多云";
+}
+
+static bool net_json_num_after(const char *json, const char *from, const char *key, double *out)
+{
+    char pat[40];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    const char *p = strstr(from != NULL ? from : json, pat);
+    if (p == NULL) {
+        return false;
+    }
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    char *end = NULL;
+    double v = strtod(p, &end);
+    if (end == p) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+bool net_weather_direct(char **out_json)
+{
+    if (out_json == NULL) {
+        return false;
+    }
+    *out_json = NULL;
+    const char *city = net_get_city();
+    if (city == NULL || city[0] == '\0') {
+        return false;
+    }
+    static bool s_tried = false;
+    static uint32_t s_last_ms = 0;
+    static char s_last_city[32];
+    uint32_t now = (uint32_t)millis();
+    if (s_tried && strcmp(city, s_last_city) == 0 && (now - s_last_ms) < 10u * 60u * 1000u) {
+        return false; /* 10 分钟内不重复打外部接口 */
+    }
+    snprintf(s_last_city, sizeof(s_last_city), "%s", city);
+    s_tried = true;
+    s_last_ms = now;
+
+    char *buf = (char *)net_tmp_alloc(2048);
+    char *buf2 = (char *)net_tmp_alloc(2048);
+    if (buf == NULL || buf2 == NULL) {
+        free(buf);
+        free(buf2);
+        return false;
+    }
+
+    /* 1) 城市名 → 经纬度 */
+    char enc[96];
+    size_t eo = 0;
+    for (const unsigned char *p = (const unsigned char *)city; *p != 0 && eo + 4 < sizeof(enc); p++) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+            *p == '-' || *p == '_') {
+            enc[eo++] = (char)*p;
+        } else {
+            snprintf(enc + eo, 4, "%%%02X", (unsigned)*p);
+            eo += 3;
+        }
+    }
+    enc[eo] = 0;
+    char path[256];
+    snprintf(path, sizeof(path), "/v1/search?name=%s&count=1&language=zh&format=json", enc);
+    double lat = 0.0, lon = 0.0;
+    bool got_geo = net_https_get_json("geocoding-api.open-meteo.com", path, buf, 2048) &&
+                   net_json_num_after(buf, NULL, "latitude", &lat) &&
+                   net_json_num_after(buf, NULL, "longitude", &lon);
+    if (!got_geo) {
+        Serial.printf("[%s] weather geocode failed for %s\n", NET_TAG, city);
+        free(buf);
+        free(buf2);
+        return false;
+    }
+
+    /* 2) 实时天气（时区固定 Asia/Shanghai） */
+    snprintf(path, sizeof(path),
+             "/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code"
+             "&timezone=Asia%%2FShanghai", lat, lon);
+    if (!net_https_get_json("api.open-meteo.com", path, buf2, 2048)) {
+        Serial.printf("[%s] weather forecast failed\n", NET_TAG);
+        free(buf);
+        free(buf2);
+        return false;
+    }
+    const char *cur = strstr(buf2, "\"current\":{");
+    const char *search_from = cur != NULL ? cur : buf2;
+    double temp = 0.0;
+    double code = 0.0;
+    if (!net_json_num_after(buf2, search_from, "temperature_2m", &temp) ||
+        !net_json_num_after(buf2, search_from, "weather_code", &code)) {
+        Serial.printf("[%s] weather parse failed\n", NET_TAG);
+        free(buf);
+        free(buf2);
+        return false;
+    }
+    int t = (int)(temp >= 0 ? temp + 0.5 : temp - 0.5);
+    char *out = (char *)malloc(128);
+    if (out == NULL) {
+        free(buf);
+        free(buf2);
+        return false;
+    }
+    snprintf(out, 128, "{\"weather\":{\"temp\":%d,\"text\":\"%s\"}}", t, net_wmo_text((int)code));
+    free(buf);
+    free(buf2);
+    *out_json = out;
+    Serial.printf("[%s] weather direct: %s %dC code=%d\n", NET_TAG, net_wmo_text((int)code), t, (int)code);
+    return true;
+}
+
 bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
 {
     if (bootstrap_json == NULL || len == 0) {
@@ -2169,7 +2362,8 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
     bool parsed = false;
     net_apply_reading_guard(bootstrap_json, len);
 
-    /* 课表是对象，不是数组 */
+    /* 课表是对象，不是数组。本地化：先读本地 /config/schedule.json 的 updated_at，
+     * 与服务端一致就不重下了（之前每次 bootstrap 都下一遍，开机要等）。 */
     const char *obj = NULL;
     size_t obj_len = 0;
     if (nr_json_get_object(bootstrap_json, len, "schedule_download", &obj, &obj_len) == 0) {
@@ -2183,7 +2377,23 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
             if (nr_json_get_string(obj, obj_len, "url", url, sizeof(url)) > 0) {
                 /* 有完整地址优先用 */
             }
-            net_download_one(rel, token, url);
+            int remote_upd = nr_json_get_int(obj, obj_len, "updated_at", -1);
+            bool same = false;
+            if (remote_upd > 0) {
+                char *local = (char *)net_tmp_alloc(1024);
+                uint32_t llen = 0;
+                if (local != NULL &&
+                    ui_data_read_text("/config/schedule.json", local, 1024, &llen) > 0 && llen > 0) {
+                    int local_upd = nr_json_get_int(local, (size_t)llen, "updated_at", -2);
+                    same = (local_upd == remote_upd);
+                }
+                free(local);
+            }
+            if (same) {
+                Serial.printf("[%s] schedule unchanged (updated_at=%d), use local\n", NET_TAG, remote_upd);
+            } else {
+                net_download_one(rel, token, url);
+            }
         } else {
             Serial.printf("[%s] schedule_download 字段解析失败\n", NET_TAG);
         }

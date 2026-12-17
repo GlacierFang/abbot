@@ -133,10 +133,16 @@ char *ui_weather_display_text(ui_weather_state_t state, const nr_weather_t *live
         snprintf(out, out_cap, "%s", UI_WEATHER_UNKNOWN_TEXT);
         return out;
     }
+    /* 只显示天气本体：服务器旧格式是「城市 阴」，把前面城市前缀剥掉。 */
+    const char *desc = use->text;
+    const char *sp = strchr(desc, ' ');
+    if (sp != NULL && sp[1] != '\0') {
+        desc = sp + 1;
+    }
     if (mark_cache) {
-        snprintf(out, out_cap, "%s %d℃（缓存）", use->text, use->temp);
+        snprintf(out, out_cap, "%s %d℃（缓存）", desc, use->temp);
     } else {
-        snprintf(out, out_cap, "%s %d℃", use->text, use->temp);
+        snprintf(out, out_cap, "%s %d℃", desc, use->temp);
     }
     return out;
 }

@@ -2938,8 +2938,10 @@ static void ui_use_reading_font(lv_obj_t *label)
 static void ui_build_reader(lv_obj_t *content)
 {
     lv_obj_t *body = ui_make_label(content, "还没有打开书籍", false);
-    lv_obj_set_width(body, 304);
-    lv_obj_align(body, LV_ALIGN_TOP_LEFT, 0, 0);
+    /* 正文列每行实际最宽 296px（33单位=264px + 首行缩进32px）：
+     * 把标签收到 296 并水平居中，文字块就不会偏在左边。 */
+    lv_obj_set_width(body, 296);
+    lv_obj_align(body, LV_ALIGN_TOP_MID, 0, 0);
     ui_use_reading_font(body);
     s_reader_body = body;
 
@@ -3057,6 +3059,9 @@ int ui_pages_epub_open_selected(void)
     char path[UI_DATA_MAX_PATH];
     snprintf(path, sizeof path, "%s/%s", UI_DATA_DIR_BOOKS, s_book_names[s_book_cursor]);
     if (!epub_open(path)) {
+        /* 打不开就删文件：很多时候是旧版本下载残缺的坏文件，
+         * 删掉后下轮 bootstrap 会重新下发（否则 local_books 报本地有，永远不重下）。 */
+        ui_data_delete_file(path);
         return -1;
     }
     s_epub_pages = epub_page_count();

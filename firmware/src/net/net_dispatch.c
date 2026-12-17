@@ -54,6 +54,13 @@ int net_dispatch(const net_request_t *req, char **out_resp_json)
         if (ok && resp != NULL) {
             /* 心跳应答里的待下载清单：拉取并落盘（课表 / 学科包 / 电子书） */
             net_sync_pending_assets(resp, strlen(resp));
+            /* 天气改为设备直连 Open-Meteo（不经过服务器，也不带城市名）；
+             * 直连失败就保留服务器应答里的 weather 兜底。 */
+            char *wjson = NULL;
+            if (net_weather_direct(&wjson) && wjson != NULL) {
+                free(resp);
+                resp = wjson;
+            }
         } else {
             /*
              * 心跳没通（断网 / 未登记）：给 UI 一份**带 offline 标记的空应答**。

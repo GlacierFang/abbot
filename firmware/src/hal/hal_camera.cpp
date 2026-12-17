@@ -706,6 +706,15 @@ hal_status_t hal_camera_deinit(void)
     if (!s_initialized) {
         return HAL_OK; /* 本来就没开 */
     }
+    /* 先让传感器进软件待机：本板没接 PWDN（无法硬断电），
+     * 但可以先停掉 AF MCU、再写 OV5640 software power-down（寄存器 0x3008 bit6），
+     * 降低传感器/对焦埋块的功耗（否则退出后仍发热）。 */
+    if (s_sensor_addr != 0 && hal_i2c_acquire()) {
+        bool ok_af = cam_write_reg(OV5640_MCU_CTRL, 0x20);
+        bool ok_pd = cam_write_reg(0x3008, 0x42);
+        hal_i2c_release();
+        Serial.printf("[%s] sensor standby (af=%d pd=%d)\n", TAG, (int)ok_af, (int)ok_pd);
+    }
     esp_err_t err = esp_camera_deinit();
     s_initialized = false;
     s_preview_active = false;
