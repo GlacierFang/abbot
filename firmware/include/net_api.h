@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.47"  /* 漫画 EPUB 开不了：miniz 解压状态 12KB 在栈上（UI 任务栈 8KB）→ 改迭代器 API 走 PSRAM */
+#define NET_FW_VERSION "1.0.48"  /* 语音对话/解题结果页：提示条 24px、状态并入提示条、半屏滚动、去按钮/标题 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。

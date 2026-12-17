@@ -149,6 +149,8 @@ bool ui_pages_result_is_identify(void);
  * 播完由 UI 核置回 NONE，状态行随之清掉。
  */
 void ui_pages_set_voice_status(int state);
+/** 替换某页的底部提示文案（与状态提示共用同一条）。 */
+void ui_pages_set_page_hint(ui_page_t page, const char *text);
 /** 正文滚动（delta=+1 下一屏，-1 上一屏）。返回是否真的滚动了。 */
 bool ui_pages_solve_scroll(int delta);
 

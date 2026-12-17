@@ -55,9 +55,9 @@
 
 /* ===================== 三区几何（doc/03 §二） ===================== */
 #define UI_STATUS_H   24
-#define UI_HINT_H     32
+#define UI_HINT_H     24   /* 底部提示条（用16px字改为 12px字的 24px 单行） */
 #define UI_CONTENT_Y  UI_STATUS_H
-#define UI_CONTENT_H  (480 - UI_STATUS_H - UI_HINT_H) /* 424 */
+#define UI_CONTENT_H  (480 - UI_STATUS_H - UI_HINT_H) /* 432 */
 #define UI_PAD        8
 
 static lv_style_t s_style_root;
@@ -73,6 +73,7 @@ static lv_font_t s_font_status;
 static lv_style_t s_style_body;
 static lv_style_t s_style_on_dark;
 static lv_style_t s_style_hint;
+static lv_style_t s_style_hint_bar;   /* 底部提示条（12px 字） */
 static lv_style_t s_style_status;
 static bool s_styles_ready = false;
 
@@ -115,28 +116,20 @@ static int s_build_page = -1;
 static void ui_cursor_render(ui_page_t page);
 
 /* 解析结果页的动态内容 */
-static lv_obj_t *s_solve_question = NULL;
 static lv_obj_t *s_solve_title = NULL;   /* 题目/结果标题（解题步骤 / 识别结果） */
-static lv_obj_t *s_solve_menu = NULL;    /* 「口述你的思路」按钮（识物时隐藏） */
 static bool s_solve_identify = false;    /* true = 当前结果来自拍照识物 */
-static lv_obj_t *s_solve_voice = NULL;
 static int s_voice_state = UI_VOICE_STATE_NONE;
+static lv_obj_t *s_solve_view = NULL;    /* 可滚动正文视口（与语音对话页同一种滚动方式） */
 static char s_solve_text[UI_SOLVE_TEXT_MAX];
 static char s_solve_md[UI_SOLVE_TEXT_MAX];
+static char s_solve_question[256];       /* 追问引导句（追加在正文末尾） */
 static md_doc_t s_solve_doc;
-static lv_obj_t *s_solve_labels[UI_SOLVE_LINES];
-static int s_solve_block = 0;
-static int s_solve_shown = 0;
 static char s_solve_line[UI_SOLVE_TEXT_MAX];
 
-static void ui_solve_voice_apply(void);
+static void ui_solve_hint_apply(void);
 static void ui_solve_render(void);
-static void ui_solve_set_body(const char *markdown);
+static void ui_solve_set_body(const char *markdown, const char *question);
 static void ui_use_reading_font(lv_obj_t *label);
-
-#define UI_SOLVE_MENU_H     34
-#define UI_SOLVE_VOICE_Y    (-UI_SOLVE_MENU_H)
-#define UI_SOLVE_QUESTION_Y (-UI_SOLVE_MENU_H)
 
 /* ===================== 格子选择器（3 列网格） ===================== */
 #define UI_GRID_MAX_CELLS 40
@@ -685,6 +678,12 @@ static void ui_styles_init(void)
     lv_style_set_text_color(&s_style_hint, UI_C_SUBTEXT);
     lv_style_set_text_font(&s_style_hint, &s_font_hint);
 
+    /* 底部提示条专用：12px 全字库、单行，配合 24px 条高。
+     * （不能直接改 s_style_hint：它还用在设置值 / 列表副标题等 16px 地方。） */
+    lv_style_init(&s_style_hint_bar);
+    lv_style_set_text_color(&s_style_hint_bar, UI_C_SUBTEXT);
+    lv_style_set_text_font(&s_style_hint_bar, &s_font_read12);
+
     lv_style_init(&s_style_status);
     lv_style_set_text_color(&s_style_status, UI_C_SUBTEXT);
     lv_style_set_text_font(&s_style_status, &s_font_status);
@@ -769,16 +768,25 @@ static lv_obj_t *ui_make_hint(lv_obj_t *root, const char *text)
     lv_obj_set_style_bg_color(bar, UI_C_BG, 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(bar, 0, 0);
-    lv_obj_set_style_pad_all(bar, 4, 0);
+    lv_obj_set_style_pad_all(bar, 2, 0);
     lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *label = lv_label_create(bar);
     lv_label_set_text(label, text);
-    lv_obj_add_style(label, &s_style_hint, 0);
+    lv_obj_add_style(label, &s_style_hint_bar, 0);
     lv_obj_set_width(label, 312);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
     return bar;
+}
+
+/** 从外部（语音对话 / 解题结果）替换某页的底部提示文案（状态与操作提示共用这一条）。 */
+void ui_pages_set_page_hint(ui_page_t page, const char *text)
+{
+    if (page < 0 || page >= PAGE_COUNT || text == NULL) {
+        return;
+    }
+    ui_set_hint_text(s_pages[page].hint, text);
 }
 
 static lv_obj_t *ui_make_label(lv_obj_t *parent, const char *text, bool title)
@@ -1409,26 +1417,9 @@ static void ui_solve_apply_identify(void)
     if (s_solve_title != NULL) {
         lv_label_set_text(s_solve_title, s_solve_identify ? "识别结果" : "解题步骤");
     }
-    /* 底栏提示跟着模式走：识物短按重拍（识物没有追问）。 */
-    if (s_pages[PAGE_SOLVE_RESULT].hint != NULL) {
-        ui_set_hint_text(s_pages[PAGE_SOLVE_RESULT].hint,
-                         s_solve_identify ? "上下滚动 | 短按重拍 | 长按退出"
-                                          : "上下滚动 | 短按追问 | 长按退出");
-    }
-    if (s_solve_question != NULL) {
-        if (s_solve_identify) {
-            lv_obj_add_flag(s_solve_question, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_clear_flag(s_solve_question, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    if (s_solve_menu != NULL) {
-        if (s_solve_identify) {
-            lv_obj_add_flag(s_solve_menu, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_clear_flag(s_solve_menu, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
+    /* 追问引导句在识物模式不显示 → 重绘正文；底栏提示跟着模式走。 */
+    ui_solve_render();
+    ui_solve_hint_apply();
 }
 
 void ui_pages_set_result_identify(bool on)
@@ -1456,45 +1447,22 @@ static void ui_build_solve_result(lv_obj_t *content)
     lv_obj_set_style_radius(bar, 2, 0);
     lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 26);
 
-    int i;
-    for (i = 0; i < UI_SOLVE_LINES; i++) {
-        lv_obj_t *lb = lv_label_create(content);
-        lv_label_set_text(lb, "");
-        lv_obj_add_style(lb, &s_style_body, 0);
-        ui_use_reading_font(lb);
-        lv_obj_set_width(lb, UI_SOLVE_BODY_W);
-        lv_label_set_long_mode(lb, LV_LABEL_LONG_WRAP);
-        lv_obj_add_flag(lb, LV_OBJ_FLAG_HIDDEN);
-        s_solve_labels[i] = lb;
-    }
+    /* 正文视口：标题下直到内容区底（不再留底部按钮/状态行），自己滚动。 */
+    s_solve_view = lv_obj_create(content);
+    lv_obj_set_size(s_solve_view, 304, UI_CONTENT_H - 2 * UI_PAD - 36);
+    lv_obj_align(s_solve_view, LV_ALIGN_TOP_MID, 0, 36);
+    lv_obj_set_style_bg_opa(s_solve_view, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_solve_view, 0, 0);
+    lv_obj_set_style_pad_all(s_solve_view, 0, 0);
+    lv_obj_add_flag(s_solve_view, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_solve_view, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_solve_view, LV_SCROLLBAR_MODE_ON);
+    lv_obj_set_style_width(s_solve_view, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(s_solve_view, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(s_solve_view, lv_color_hex(0xc7ced8), LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(s_solve_view, 1, LV_PART_SCROLLBAR);
 
-    lv_obj_t *voice = ui_make_label(content, "", false);
-    lv_obj_align(voice, LV_ALIGN_BOTTOM_LEFT, 0, UI_SOLVE_VOICE_Y);
-    ui_use_reading_font(voice);
-    s_solve_voice = voice;
-
-    lv_obj_t *q = ui_make_label(content, "还有哪里没想明白？", false);
-    lv_obj_align(q, LV_ALIGN_BOTTOM_LEFT, 0, UI_SOLVE_QUESTION_Y);
-    ui_use_reading_font(q);
-    s_solve_question = q;
-
-    lv_obj_t *menu = ui_make_list_item(content, "口述你的思路", NULL);
-    s_solve_menu = menu;
-    lv_obj_set_size(menu, 280, 44);
-    lv_obj_align(menu, LV_ALIGN_BOTTOM_MID, 0, -6);
-    lv_obj_set_style_bg_color(menu, UI_C_SELECT, 0);
-    lv_obj_set_style_bg_opa(menu, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(menu, 12, 0);
-    lv_obj_set_style_border_width(menu, 2, 0);
-    lv_obj_set_style_border_color(menu, UI_C_ACCENT, 0);
-    lv_obj_t *menu_label = lv_obj_get_child(menu, 0);
-    if (menu_label != NULL) {
-        lv_obj_set_width(menu_label, 268);
-        lv_obj_set_style_text_align(menu_label, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(menu_label, UI_C_ACCENT, 0);
-    }
-
-    ui_solve_set_body("1. 先圈出已知条件\n2. 找出它们之间的联系\n3. 一步一步往下推\n4. 回头检查每一步");
+    ui_solve_set_body("1. 先圈出已知条件\n2. 找出它们之间的联系\n3. 一步一步往下推\n4. 回头检查每一步", "");
     ui_solve_apply_identify();   /* 当前是识物结果就把追问 UI 藏掉 */
 }
 
@@ -3089,7 +3057,7 @@ static const char *s_page_hints[PAGE_COUNT] = {
     [PAGE_OTA]          = "短按检查或升级 | 长按退出",
     [PAGE_POMODORO]     = "方向键选择 | 短按确认 | 长按退出",
     [PAGE_CITY]         = "上下选择 | 短按确定 | 长按退出",
-    [PAGE_VOICE]        = "短按说话 | 上下翻页 | 长按退出",
+    [PAGE_VOICE]        = "短按说话 | 上下滚动 | 长按退出",
     // 音量 / 屏幕亮度二级页：上下调一档，左右不响应（方向混了只会误操作）。
     // 档位是**实时落盘**的，所以短按和长按都是「带着当前档位回设置页」。
     [PAGE_LEVELS]       = "上下调节 | 短按完成 | 长按退出",
@@ -5014,35 +4982,24 @@ void ui_pages_clock_refresh(void)
 
 /* ===================== 解析结果页 ===================== */
 
-static void ui_solve_voice_apply(void)
+static const char *ui_solve_base_hint(void)
 {
-    if (s_solve_voice == NULL) {
-        return;
-    }
-    const char *text = "";
-    int qy = UI_SOLVE_QUESTION_Y;
-    switch (s_voice_state) {
-    case UI_VOICE_STATE_FETCHING:
-        text = "正在获取语音";
-        break;
-    case UI_VOICE_STATE_PLAYING:
-        text = "正在播报";
-        break;
-    case UI_VOICE_STATE_FAILED:
+    return s_solve_identify ? "上下滚动 | 短按重拍 | 长按退出"
+                            : "上下滚动 | 短按追问 | 长按退出";
+}
+
+/* 语音状态也并入底部提示条（与语音对话页同一口径） */
+static void ui_solve_hint_apply(void)
+{
+    const char *text = ui_solve_base_hint();
+    if (s_voice_state == UI_VOICE_STATE_FETCHING) {
+        text = "正在获取语音…";
+    } else if (s_voice_state == UI_VOICE_STATE_PLAYING) {
+        text = "正在播报…";
+    } else if (s_voice_state == UI_VOICE_STATE_FAILED) {
         text = "语音获取失败，请稍后重试";
-        break;
-    case UI_VOICE_STATE_NONE:
-    default:
-        text = "";
-        break;
     }
-    if (text[0] != '\0') {
-        qy = UI_SOLVE_QUESTION_Y - UI_SOLVE_LINE_H;
-    }
-    lv_label_set_text(s_solve_voice, text);
-    if (s_solve_question != NULL) {
-        lv_obj_align(s_solve_question, LV_ALIGN_BOTTOM_LEFT, 0, qy);
-    }
+    ui_pages_set_page_hint(PAGE_SOLVE_RESULT, text);
 }
 
 void ui_pages_set_voice_status(int state)
@@ -5051,31 +5008,22 @@ void ui_pages_set_voice_status(int state)
         state = UI_VOICE_STATE_NONE;
     }
     s_voice_state = state;
-    ui_solve_voice_apply();
+    ui_solve_hint_apply();
 }
 
+/* 正文整段重画进滚动视口：一步一个 label，高度自己量。 */
 static void ui_solve_render(void)
 {
-    int i;
-    if (s_solve_labels[0] == NULL) {
+    if (s_solve_view == NULL) {
         return;
     }
-    for (i = 0; i < UI_SOLVE_LINES; i++) {
-        lv_obj_add_flag(s_solve_labels[i], LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(s_solve_labels[i], "");
-    }
+    lv_obj_clean(s_solve_view);
 
     int y = 0;
-    int slot = 0;
-    int shown = 0;
-    int b = s_solve_block;
-    while (b < (int)s_solve_doc.count && slot < UI_SOLVE_LINES) {
+    int count = (int)s_solve_doc.count;
+    for (int b = 0; b < count; b++) {
         const md_line_t *ln = &s_solve_doc.lines[b];
-        b++;
         if (ln->style == MD_STYLE_BLANK) {
-            if (y + UI_SOLVE_GAP >= UI_SOLVE_VIEW_H) {
-                break;
-            }
             y += UI_SOLVE_GAP;
             continue;
         }
@@ -5111,13 +5059,13 @@ static void ui_solve_render(void)
         snprintf(s_solve_line, sizeof(s_solve_line), "%s%s",
                  prefix, s_solve_md + ln->text_off);
 
-        lv_obj_t *lb = s_solve_labels[slot];
-        lv_obj_clear_flag(lb, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *lb = lv_label_create(s_solve_view);
+        lv_label_set_text(lb, s_solve_line);
         lv_obj_set_style_text_font(lb, font, 0);
         lv_obj_set_style_text_color(lb, color, 0);
         lv_obj_set_width(lb, UI_SOLVE_BODY_W - indent);
-        lv_label_set_text(lb, s_solve_line);
-        lv_obj_align(lb, LV_ALIGN_TOP_LEFT, indent, 36 + y);
+        lv_label_set_long_mode(lb, LV_LABEL_LONG_WRAP);
+        lv_obj_align(lb, LV_ALIGN_TOP_LEFT, indent, y);
 
         lv_obj_update_layout(lb);
         int h = lv_obj_get_height(lb);
@@ -5125,58 +5073,71 @@ static void ui_solve_render(void)
             h = UI_SOLVE_LINE_H;
         }
         y += h;
-        slot++;
-        shown++;
-        if (y >= UI_SOLVE_VIEW_H) {
-            break;
-        }
     }
-    s_solve_shown = shown;
+
+    /* 追问引导句放在正文末尾（识物结果没有追问，不显示）。 */
+    if (!s_solve_identify && s_solve_question[0] != '\0') {
+        y += UI_SOLVE_GAP;
+        lv_obj_t *q = lv_label_create(s_solve_view);
+        lv_label_set_text(q, s_solve_question);
+        lv_obj_set_style_text_font(q, &s_font_read16, 0);
+        lv_obj_set_style_text_color(q, UI_C_ACCENT, 0);
+        lv_obj_set_width(q, UI_SOLVE_BODY_W);
+        lv_label_set_long_mode(q, LV_LABEL_LONG_WRAP);
+        lv_obj_align(q, LV_ALIGN_TOP_LEFT, 0, y);
+    }
+    lv_obj_update_layout(s_solve_view);
 }
 
-static void ui_solve_set_body(const char *markdown)
+static void ui_solve_set_body(const char *markdown, const char *question)
 {
     snprintf(s_solve_text, sizeof(s_solve_text), "%s", (markdown != NULL) ? markdown : "");
+    snprintf(s_solve_question, sizeof(s_solve_question), "%s", (question != NULL) ? question : "");
     s_solve_doc.count = 0;
     (void)md_parse_str(s_solve_text, s_solve_md, sizeof(s_solve_md), &s_solve_doc);
-    s_solve_block = 0;
     ui_solve_render();
+    if (s_solve_view != NULL) {
+        lv_obj_update_layout(s_solve_view);
+        lv_obj_scroll_to_y(s_solve_view, 0, LV_ANIM_OFF);   /* 新内容从顶部开始看 */
+    }
 }
 
 void ui_pages_set_solve_result(const char *markdown, const char *question)
 {
-    ui_solve_set_body(markdown);
-    if (s_solve_question != NULL) {
-        lv_label_set_text(s_solve_question, (question != NULL) ? question : "还有哪里没想明白？");
-    }
     s_voice_state = UI_VOICE_STATE_NONE;
-    ui_solve_voice_apply();
+    ui_solve_set_body(markdown, question);
+    ui_solve_hint_apply();
 }
 
 bool ui_pages_solve_scroll(int delta)
 {
-    int total = (int)s_solve_doc.count;
-    if (total <= 0) {
+    if (s_solve_view == NULL) {
         return false;
     }
-    int max_scroll = total - s_solve_shown;
-    if (max_scroll < 0) {
-        max_scroll = 0;
-    }
-    int next = s_solve_block + delta;
-    if (next < 0) {
-        next = 0;
-    }
-    if (next > max_scroll) {
-        next = max_scroll;
-    }
-    if (next == s_solve_block) {
+    /* 与语音对话页一致：半屏步进；delta=-1 往上（早一点的内容），+1 往下。 */
+    lv_coord_t cur = lv_obj_get_scroll_top(s_solve_view);
+    lv_coord_t max = cur + lv_obj_get_scroll_bottom(s_solve_view);
+    if (max <= 0) {
         return false;
     }
-    s_solve_block = next;
-    ui_solve_render();
+    int step = (int)lv_obj_get_height(s_solve_view) / 2;
+    if (step < 1) {
+        step = 1;
+    }
+    lv_coord_t target = (lv_coord_t)((int)cur + delta * step);
+    if (target < 0) {
+        target = 0;
+    }
+    if (target > max) {
+        target = max;
+    }
+    if (target == cur) {
+        return false;
+    }
+    lv_obj_scroll_to_y(s_solve_view, target, LV_ANIM_OFF);
     return true;
 }
+
 
 lv_obj_t *ui_page_root(ui_page_t page)
 {

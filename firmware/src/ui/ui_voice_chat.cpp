@@ -15,6 +15,7 @@
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "ui_markdown.h"
@@ -28,9 +29,6 @@ constexpr lv_coord_t kBodyW = 296;       /* 正文宽（内容区 304 - 边距�
 constexpr lv_coord_t kLineH = 14;       /* 12 号字行高 */
 constexpr lv_coord_t kGap = 7;          /* 空行段间距 */
 constexpr lv_coord_t kIndent = 14;      /* 列表项缩进 */
-constexpr lv_coord_t kTop = 40;         /* 正文起点（标题之下） */
-constexpr int kLinesPerScreen = 18;     /* 一屏行数 */
-constexpr lv_coord_t kViewH = kLinesPerScreen * kLineH;   /* 视口高 252 */
 
 /* ---------- 对话记录 ---------- */
 struct Turn {
@@ -50,9 +48,11 @@ char *g_bubble_buf = nullptr;      /* 单气泡拼文本缓冲（PSRAM） */
 md_doc_t g_doc = {};
 
 /* ---------- 页面对象 ---------- */
-lv_obj_t *g_body = nullptr;         /* 正文容器（可滚动） */
-lv_obj_t *g_status = nullptr;      /* 状态行（正在思考…） */
-lv_obj_t *g_input = nullptr;       /* 底部「短按说话」提示 */
+lv_obj_t *g_body = nullptr;         /* 正文容器（可滚动，几乎占满整个内容区） */
+
+/* 状态与底部提示合并：空串 = 默认操作提示。 */
+const char *kDefaultHint = "短按说话 | 上下滚动 | 长按退出";
+char g_status_text[64] = { 0 };
 
 /*
  * 字体：**必须**用阅读字库（GB2312 全集）。
@@ -257,15 +257,13 @@ void render_screen()
     if (have) {
         emit_bubble(cur_q, g_bubble_buf, &y);
     }
-    if (y > kViewH) {
-        lv_obj_clear_flag(g_body, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(g_body, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_scroll_dir(g_body, LV_DIR_VER);
-        lv_obj_set_scrollbar_mode(g_body, LV_SCROLLBAR_MODE_OFF);
-        lv_obj_scroll_to_y(g_body, -(y - kViewH), LV_ANIM_OFF);
-    } else {
-        lv_obj_clear_flag(g_body, LV_OBJ_FLAG_SCROLLABLE);
-    }
+    /* 先让 LVGL 重算滚动范围，再滚到最新一条（底部）。
+     * 注意符号：LVGL 8 的 scroll 位置向下为正（get_scroll_top()），
+     * 以前传了负数，被钳到 0 —— 新回答出来后反而回到最上面。 */
+    lv_obj_update_layout(g_body);
+    int view_h = lv_obj_get_height(g_body);
+    int max_scroll = (y > view_h) ? (y - view_h) : 0;
+    lv_obj_scroll_to_y(g_body, (lv_coord_t)max_scroll, LV_ANIM_OFF);
 }
 
 }  // namespace
@@ -327,9 +325,6 @@ void ui_voice_chat_add_answer(const char *text)
     trim_utf8(text, t->a, kMsgBytes);
     rebuild_lines();
     render_screen();
-    if (g_status != nullptr) {
-        lv_label_set_text(g_status, "");
-    }
 }
 
 const char *ui_voice_chat_history(void)
@@ -386,40 +381,23 @@ int ui_voice_chat_turns(void)
 
 void ui_voice_chat_build(lv_obj_t *content)
 {
-    lv_obj_t *title = lv_label_create(content);
-    lv_label_set_text(title, "语音问答");
-    lv_obj_set_width(title, 304);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
-    /* 标题用阅读字库 —— 界面字库有「语音问答」，但统一走阅读字库更保险。 */
-    lv_obj_set_style_text_font(title, ui_pages_read_font(), 0);
-
-    /* 正文容器 —— 对话记录画在这里。 */
+    /* 无标题：正文直接铺满内容区，状态/操作提示并入底部提示条。 */
     g_body = lv_obj_create(content);
-    lv_obj_set_size(g_body, 304, kViewH);
-    lv_obj_align(g_body, LV_ALIGN_TOP_MID, 0, kTop);
+    lv_obj_set_size(g_body, lv_pct(100), lv_pct(100));
+    lv_obj_align(g_body, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_set_style_bg_opa(g_body, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(g_body, 0, 0);
     lv_obj_set_style_pad_all(g_body, 0, 0);
-    lv_obj_clear_flag(g_body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(g_body, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(g_body, LV_SCROLLBAR_MODE_ON);
+    /* 细滚动条：能看出还有多少内容。 */
+    lv_obj_set_style_width(g_body, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(g_body, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(g_body, lv_color_hex(0xc7ced8), LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(g_body, 1, LV_PART_SCROLLBAR);
 
-    /* 状态行：正在思考 / 正在播报… */
-    g_status = lv_label_create(content);
-    lv_label_set_text(g_status, "");
-    lv_obj_set_width(g_status, 304);
-    lv_obj_set_style_text_align(g_status, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(g_status, ui_pages_read_font(), 0);
-    lv_obj_align(g_status, LV_ALIGN_BOTTOM_LEFT, 0, -78);
-
-    /* 输入提示：**不是可点的按钮**（这台设备没有触摸输入）。
-       真正的入口是摇杆中心键短按。 */
-    g_input = lv_label_create(content);
-    lv_label_set_text(g_input, "短按说话");
-    lv_obj_set_width(g_input, 160);
-    lv_obj_set_style_text_align(g_input, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(g_input, ui_pages_read_font(), 0);
-    lv_obj_set_style_text_color(g_input, lv_color_hex(0x166534), 0);
-    lv_obj_align(g_input, LV_ALIGN_BOTTOM_MID, 0, -46);
+    ui_pages_set_page_hint(PAGE_VOICE, kDefaultHint);
 
     rebuild_lines();
     render_screen();
@@ -435,17 +413,40 @@ bool ui_voice_chat_scroll(int delta)
     if (g_body == nullptr) {
         return false;
     }
-    if ((lv_obj_get_scroll_top(g_body) == 0 && delta < 0)) {
+    /* 半屏步进；方向与列表一致：
+     * GESTURE_UP   → delta=-1 → 往上（早一点的内容）
+     * GESTURE_DOWN → delta=+1 → 往下（新一点的内容） */
+    lv_coord_t cur = lv_obj_get_scroll_top(g_body);
+    lv_coord_t max = cur + lv_obj_get_scroll_bottom(g_body);
+    if (max <= 0) {
         return false;
     }
-    lv_obj_scroll_by(g_body, 0, delta * 40, LV_ANIM_OFF);
+    int step = (int)lv_obj_get_height(g_body) / 2;
+    if (step < 1) {
+        step = 1;
+    }
+    lv_coord_t target = (lv_coord_t)((int)cur + delta * step);
+    if (target < 0) {
+        target = 0;
+    }
+    if (target > max) {
+        target = max;
+    }
+    if (target == cur) {
+        return false;
+    }
+    lv_obj_scroll_to_y(g_body, target, LV_ANIM_OFF);
     return true;
 }
 
 void ui_voice_chat_set_status(const char *text)
 {
-    if (g_status != nullptr) {
-        lv_label_set_text(g_status, (text != NULL) ? text : "");
+    if (text != NULL && text[0] != '\0') {
+        snprintf(g_status_text, sizeof(g_status_text), "%s", text);
+        ui_pages_set_page_hint(PAGE_VOICE, g_status_text);
+    } else {
+        g_status_text[0] = '\0';
+        ui_pages_set_page_hint(PAGE_VOICE, kDefaultHint);
     }
 }
 
