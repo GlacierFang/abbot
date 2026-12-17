@@ -71,8 +71,12 @@ static bool s_initialized = false;
  * 进拍照页调 esp_camera_init 之前把它还回去，那一刻就有一个 32KB 的连续块可用。
  * 这是 hal_storage 里 sdmmc guard 的同一套思路，只是规格换成了摄像头要的大小。
  * ------------------------------------------------------------------ */
-#define CAM_RAM_GUARD_BYTES (40 * 1024)   /* 首次预留 40KB：相机 init/deinit 会在块里留 ~2KB 碎片，大一点才能反复重占 */
-#define CAM_RAM_GUARD_RETRY (32 * 1024)   /* 退出后重占只用 32KB（最大连续块已变小） */
+/* 2026-12-17（1.0.50 实测）：guard 40KB 时 WiFi 起不来 ——
+ *   E wifi: Expected to init 4 rx buffer, actual is 3 → esp_wifi_init 257(NO_MEM)
+ *   （静态 RAM 从 1.0.30 的 202KB 长到 1.0.50 的 216KB，再压 40KB guard 就只剩 ~46KB 给 WiFi）
+ * 回落到 32KB：相机 DMA 只要 30720 连续块，32KB 本来就够；留 8KB 给 WiFi 起步。 */
+#define CAM_RAM_GUARD_BYTES (32 * 1024)
+#define CAM_RAM_GUARD_RETRY (32 * 1024)   /* 退出后重占也用 32KB（最大连续块已变小） */
 static void *s_cam_ram_guard = NULL;
 static bool s_guard_logged = false;
 
@@ -83,8 +87,15 @@ void hal_camera_reserve_ram(void)
     }
     size_t want = s_guard_logged ? CAM_RAM_GUARD_RETRY : CAM_RAM_GUARD_BYTES;
     s_cam_ram_guard = heap_caps_malloc(want, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (s_cam_ram_guard == NULL && want > CAM_RAM_GUARD_RETRY) {
-        s_cam_ram_guard = heap_caps_malloc(CAM_RAM_GUARD_RETRY, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    /* 重占失败时逐级缩小：32KB → 31KB → 30720+512（相机只要 30720 连续块） */
+    if (s_cam_ram_guard == NULL) {
+        static const size_t kFallback[] = { 31 * 1024, 30720 + 512 };
+        for (size_t i = 0; i < sizeof(kFallback) / sizeof(kFallback[0]); i++) {
+            s_cam_ram_guard = heap_caps_malloc(kFallback[i], MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (s_cam_ram_guard != NULL) {
+                break;
+            }
+        }
     }
     if (!s_guard_logged) {
         s_guard_logged = true;
