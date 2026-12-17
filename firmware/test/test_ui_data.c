@@ -425,8 +425,9 @@ static void test_prev_page_offset_real(void)
 
     /* 混排内容（半角+全角）下页边界同样必须精确 */
     {
-        /* 每个混排单元 = 1 个半角 + 1 个全角 = 3 单位；取两页的量 */
-        int n_mix = (UI_DATA_PAGE_LINES * (UI_DATA_LINE_UNITS / 2) / 3) * 2;
+        /* 每个混排单元 = 1 个半角 + 1 个全角 = 3 单位；一行能放下
+         * UI_DATA_LINE_UNITS/3 个单元（不足一个单元的余量放不下），取两页的量。 */
+        int n_mix = ((UI_DATA_LINE_UNITS / 3) * UI_DATA_PAGE_LINES) * 2;
         uint8_t mix[12000];
         uint32_t m = 0;
         for (i = 0; i < n_mix; i++) {

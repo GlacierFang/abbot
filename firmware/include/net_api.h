@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.49"  /* 学科包进度：按包计进度（pack/card 键）+列表里所有包常显进度+4KB 缓冲 */
+#define NET_FW_VERSION "1.0.50"  /* txt 阅读行宽常量跟上 16px 字体（46→33 单位，不再被 LVGL 二次折行） */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
