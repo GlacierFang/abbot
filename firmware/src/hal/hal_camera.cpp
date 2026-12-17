@@ -574,6 +574,35 @@ hal_status_t hal_camera_stop_preview(void)
     return s_initialized ? HAL_OK : HAL_ERR_INVALID;
 }
 
+/* fmt2jpg() 内部把输出缓冲写死成 128KB（jpg_buf_len = 128*1024）并静默截断：
+ * 质量 85 时 800x600 的 JPEG 才 40~112KB，刚探不到上限；质量提到 92 后
+ * 大图直接顶到 131072 字节 —— 截断的 JPEG 没有 EOI、扫描数据不全，
+ * 模型看到的是「没拍清楚 / 云端异常」。改用 fmt2jpg_cb 自己给 PSRAM 缓冲。 */
+namespace {
+constexpr size_t kJpgOutCap = 512u * 1024u;
+
+struct JpgOutSink {
+    uint8_t *buf;
+    size_t len;
+    bool overflow;
+};
+
+size_t jpg_out_append(void *arg, size_t index, const void *data, size_t len)
+{
+    JpgOutSink *sink = (JpgOutSink *)arg;
+    if (sink == NULL || data == NULL) {
+        return 0;
+    }
+    if (index != sink->len || len > kJpgOutCap - sink->len) {
+        sink->overflow = true;
+        return 0;
+    }
+    memcpy(sink->buf + index, data, len);
+    sink->len = index + len;
+    return len;
+}
+}  // namespace
+
 hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
 {
     if (out_jpg == NULL || out_len == NULL) {
@@ -631,15 +660,26 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
     uint8_t *copy = NULL;
     size_t len = 0;
     if (fb->format == PIXFORMAT_RGB565) {
-        if (!fmt2jpg(fb->buf, fb->len, fb->width, fb->height, PIXFORMAT_RGB565, 92,
-                     &copy, &len) || copy == NULL) {
-            Serial.printf("[%s] fmt2jpg failed (%ux%u)\n", TAG, (unsigned)fb->width,
-                          (unsigned)fb->height);
+        JpgOutSink sink = {
+            (uint8_t *)heap_caps_malloc(kJpgOutCap, MALLOC_CAP_SPIRAM), 0, false};
+        if (sink.buf == NULL) {
             esp_camera_fb_return(fb);
+            cam_restore_after_capture();
+            return HAL_ERR_NO_SPACE;
+        }
+        bool enc_ok = fmt2jpg_cb(fb->buf, fb->len, fb->width, fb->height,
+                                 PIXFORMAT_RGB565, 92, jpg_out_append, &sink);
+        esp_camera_fb_return(fb);
+        if (!enc_ok || sink.overflow || sink.len < 4u) {
+            Serial.printf("[%s] fmt2jpg_cb failed (%ux%u, len=%u, overflow=%d)\n", TAG,
+                          (unsigned)fb->width, (unsigned)fb->height, (unsigned)sink.len,
+                          (int)sink.overflow);
+            heap_caps_free(sink.buf);
             cam_restore_after_capture();
             return HAL_ERR_IO;
         }
-        esp_camera_fb_return(fb);
+        copy = sink.buf;
+        len = sink.len;
     } else {
         /* 兼容驱动直接给 JPEG 的情况 */
         copy = (uint8_t *)heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM);
