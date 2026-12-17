@@ -251,7 +251,7 @@ static void cam_restore_after_capture(void)
 {
     /* 联合检查实时预览开关：若抓拍期间用户已退出拍题页，直接切回 JPEG 待机 */
     if (s_preview_active && preview_pool_is_active()) {
-        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_QVGA);
+        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_SVGA);
         cam_af_continuous();   /* 抓拍完回到预览：恢复持续对焦 */
     } else {
         s_preview_active = false;
@@ -558,7 +558,7 @@ hal_status_t hal_camera_start_preview(void)
     if (s == NULL || s->set_framesize == NULL) {
         return HAL_ERR_IO;
     }
-    s->set_framesize(s, FRAMESIZE_QVGA);
+    s->set_framesize(s, FRAMESIZE_SVGA);
     return HAL_OK;
 }
 
