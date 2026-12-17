@@ -838,10 +838,6 @@ class Router:
         # 播报用纯文本：显示字段 display_markdown 保留 Markdown，
         # 但念出来的东西不该带 ** 和 #。
         text = _plain_for_speech(result.get("speech_text"))
-        # 完全后备：模型偶尔不听提示词写很长的播报文本（TTS 会慢、甚至空返回）。
-        # 播报只需一句话：超过 80 字就截断。
-        if len(text) > 80:
-            text = text[:80].rstrip("，。；：,.;: ") + "。"
         result["speech_text"] = text  # 一并回给设备，状态行显示也干净
         if not text:
             result.setdefault("has_audio", False)
@@ -852,7 +848,8 @@ class Router:
 
         try:
             rel_path = tts_jobs.register(text)
-            tts_jobs.warm(text)
+            # 不再后台整段预热：设备来取音频时服务端边收 MiniMax 分片边推给设备，
+            # 预热会抢先占住合成锁，把流式首片拖到整段合成完。
         except Exception as exc:
             print(f"[router] 语音登记异常：{exc}")
             result.setdefault("has_audio", False)
