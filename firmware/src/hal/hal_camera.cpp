@@ -287,7 +287,7 @@ static void cam_restore_after_capture(void)
 {
     /* 联合检查实时预览开关：若抓拍期间用户已退出拍题页，直接切回 JPEG 待机 */
     if (s_preview_active && preview_pool_is_active()) {
-        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_QVGA);
+        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_SVGA);
         cam_af_continuous();   /* 抓拍完回到预览：恢复持续对焦 */
     } else {
         s_preview_active = false;
@@ -324,7 +324,7 @@ hal_status_t hal_camera_preview_start(void)
     }
     /* 预览要 RGB565（LVGL 直接显示），驱动默认的 JPEG 不能直接显示。
        用 QVGA（320x240）出图：预览目标 304x228，数据量更小、刷新更快、发热更低。 */
-    cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_QVGA);
+    cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_SVGA);
     /* LV_COLOR_16_SWAP=1（面板按高字节先发）：相机 OV5640 出的 RGB565 是
      * 小端字节序，而 LVGL 的绘制缓冲已被 LV_COLOR_16_SWAP 交换成高字节先行，
      * 二者必须一致 —— 预览拷贝路径要逐像素换一次字节，否则像素的两个字节
@@ -499,12 +499,12 @@ hal_status_t hal_camera_init(void)
        之前 JPEG 初始化再运行时切 RGB565，预览一直取不到帧。 */
     config.pixel_format = PIXFORMAT_RGB565;
     /* 驱动按初始化时的 frame_size 预分配 DMA 缓冲（内部 RAM，需要连续块）。
-     * 之前设成 SVGA => 每帧 800x600x2=960KB，驱动要 32KB 的 DMA 连续块，
-     * 字号调大后内部最大连续块只剩 27KB → esp_camera_init 直接失败
-     * （cam_dma_config: DMA buffer 32000 Byte malloc failed）。
-     * 这里按预览用的 QVGA 分配（320x240x2=153KB，DMA 块小一个数量级），
-     * 抓拍时再升 SVGA 用 fmt2jpg 压缩。 */
-    config.frame_size = FRAMESIZE_QVGA;
+     * 早先分配了 QVGA（320x240）然后抓拍时 set_framesize(SVGA) —— 但驱动
+     * 缓冲块并不会重新分配：fb->width/height 变成 800x600 而 fb->len 还是 153600，
+     * fmt2jpg 拿着截断的缓冲压缩 → 得到花屏/garbage JPEG（识物一律说“织物”）。
+     * 现在内部 RAM 已腾出：初始化就开 SVGA（驱动要 32KB DMA 连续块，
+     * 开机时最大连续块 ~50KB，够）；预览与抓拍都用 SVGA 缓冲。 */
+    config.frame_size = FRAMESIZE_SVGA;
     config.jpeg_quality = 10;
     config.fb_count = 1;
     config.fb_location = CAMERA_FB_IN_PSRAM;
@@ -581,7 +581,7 @@ hal_status_t hal_camera_start_preview(void)
     if (s == NULL || s->set_framesize == NULL) {
         return HAL_ERR_IO;
     }
-    s->set_framesize(s, FRAMESIZE_QVGA);
+    s->set_framesize(s, FRAMESIZE_SVGA);
     return HAL_OK;
 }
 

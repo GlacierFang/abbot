@@ -20,7 +20,6 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <Preferences.h>
 
 #include <stdlib.h>
@@ -524,8 +523,6 @@ static const char *net_local_books_json(void)
             size_t blen = 0;
             if (len > 5 && strcmp(name + len - 4, ".txt") == 0) {
                 blen = len - 4;
-            } else if (len > 6 && strcmp(name + len - 5, ".epub") == 0) {
-                blen = len - 5;
             } else {
                 continue;
             }
@@ -1850,243 +1847,6 @@ bool net_download_signed_asset(const char *signed_url, const char *save_path,
     return net_write_asset_to_card(body, len, save_path);
 }
 
-/* ---- 大文件流式落盘：HTTP 分块读 → 存储任务逐块追加写 ---- */
-static bool net_storage_append_chunk_sync(const char *path, uint32_t offset, uint8_t *buf,
-                                           uint32_t len)
-{
-    QueueHandle_t q = hal_storage_req_queue();
-    if (q == NULL) {
-        return false;
-    }
-    SemaphoreHandle_t sem = xSemaphoreCreateBinary();
-    if (sem == NULL) {
-        return false;
-    }
-    storage_io_t io;
-    memset(&io, 0, sizeof io);
-    io.buf = buf;
-    io.buf_cap = len;
-    io.result = (int32_t)HAL_ERR_IO;
-    static storage_req_t req;
-    memset(&req, 0, sizeof req);
-    req.op = STORAGE_OP_APPEND_CHUNK;
-    snprintf(req.path, sizeof req.path, "%.*s", (int)sizeof req.path - 1, path);
-    req.offset = offset;
-    req.len = len;
-    req.io = &io;
-    req.reply = sem;
-    if (xQueueSend(q, &req, pdMS_TO_TICKS(200)) != pdTRUE) {
-        vSemaphoreDelete(sem);
-        return false;
-    }
-    bool got = (xSemaphoreTake(sem, pdMS_TO_TICKS(15000)) == pdTRUE);
-    vSemaphoreDelete(sem);
-    return got && io.result == (int32_t)HAL_OK;
-}
-
-#if MBEDTLS_VERSION_MAJOR >= 3
-#define NET_SHA_STARTS(c) mbedtls_sha256_starts((c), 0)
-#define NET_SHA_UPDATE(c, b, l) mbedtls_sha256_update((c), (b), (l))
-#define NET_SHA_FINISH(c, o) mbedtls_sha256_finish((c), (o))
-#else
-#define NET_SHA_STARTS(c) mbedtls_sha256_starts_ret((c), 0)
-#define NET_SHA_UPDATE(c, b, l) mbedtls_sha256_update_ret((c), (b), (l))
-#define NET_SHA_FINISH(c, o) mbedtls_sha256_finish_ret((c), (o))
-#endif
-
-static bool net_is_epub_path(const char *rel_path)
-{
-    if (rel_path == NULL) {
-        return false;
-    }
-    size_t n = strlen(rel_path);
-    return n > 5 && strcasecmp(rel_path + n - 5, ".epub") == 0;
-}
-
-/* 大文件流式下载到 TF：HTTP 分块读 → 存储任务追加写；断线用 Range 从已收字节续传 */
-static bool net_stream_download_to_card(const char *url, const char *dev_path)
-{
-    const char *scheme = strstr(url, "://");
-    if (scheme == NULL) {
-        return false;
-    }
-    const char *host_start = scheme + 3;
-    const char *slash = strchr(host_start, 47);
-    if (slash == NULL) {
-        return false;
-    }
-    char host[128];
-    size_t host_len = (size_t)(slash - host_start);
-    uint16_t port = 80;
-    const char *colon = (const char *)memchr(host_start, 58, host_len);
-    if (colon != NULL) {
-        host_len = (size_t)(colon - host_start);
-        port = (uint16_t)atoi(colon + 1);
-    }
-    if (host_len == 0 || host_len >= sizeof(host)) {
-        return false;
-    }
-    memcpy(host, host_start, host_len);
-    host[host_len] = 0;
-    const char *path = slash;
-    const uint32_t kChunk = 32u * 1024u;
-    uint8_t *buf = (uint8_t *)heap_caps_malloc(kChunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (buf == NULL) {
-        return false;
-    }
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    NET_SHA_STARTS(&sha);
-    uint32_t total = 0;
-    uint32_t file_total = 0;
-    char sha_expect[NC_SHA256_HEX_LEN + 1];
-    sha_expect[0] = 0;
-    bool done = false;
-    for (int attempt = 0; attempt < 20 && !done; attempt++) {
-        WiFiClient client;
-        if (!client.connect(host, port, NET_HTTP_TIMEOUT_MS)) {
-            delay(300);
-            continue;
-        }
-        client.setTimeout((uint32_t)(NET_HTTP_TIMEOUT_MS / 1000));
-        client.print("GET ");
-        client.print(path);
-        client.println(" HTTP/1.1");
-        client.print("Host: ");
-        client.println(host);
-        client.print("X-Device-Id: ");
-        client.println(net_device_id());
-        if (total > 0) {
-            client.print("Range: bytes=");
-            client.print((unsigned long)total);
-            client.println("-");
-        }
-        client.println("Connection: close");
-        client.println();
-        char head[512];
-        size_t head_len = 0;
-        bool head_done = false;
-        uint32_t t0 = millis();
-        while (!head_done && (millis() - t0) < NET_HTTP_TIMEOUT_MS) {
-            int c = client.read();
-            if (c < 0) {
-                if (!client.connected()) {
-                    break;
-                }
-                delay(2);
-                continue;
-            }
-            if (head_len + 1 >= sizeof(head)) {
-                break;
-            }
-            head[head_len++] = (char)c;
-            if (head_len >= 4 && head[head_len - 4] == 13 && head[head_len - 3] == 10 && head[head_len - 2] == 13 && head[head_len - 1] == 10) {
-                head_done = true;
-            }
-        }
-        head[head_len] = 0;
-        if (!head_done || strncmp(head, "HTTP/1.", 7) != 0) {
-            client.stop();
-            delay(200);
-            continue;
-        }
-        int status = atoi(head + 9);
-        if (status != 200 && status != 206) {
-            client.stop();
-            break;
-        }
-        char len_text[24];
-        if (!net_header_value(head, head_len, "Content-Length", len_text, sizeof len_text)) {
-            client.stop();
-            break;
-        }
-        uint32_t resp_len = (uint32_t)strtoul(len_text, NULL, 10);
-        if (sha_expect[0] == 0) {
-            net_header_value(head, head_len, "X-File-Sha256", sha_expect, sizeof sha_expect);
-        }
-        char crange[64];
-        if (net_header_value(head, head_len, "Content-Range", crange, sizeof crange)) {
-            const char *sl2 = strchr(crange, 47);
-            if (sl2 != NULL) {
-                file_total = (uint32_t)strtoul(sl2 + 1, NULL, 10);
-            }
-        } else if (status == 200) {
-            file_total = resp_len;
-        }
-        if (status == 200 && total > 0) {
-            /* 服务端没按 Range 回（返回整份）：从头来 */
-            total = 0;
-            mbedtls_sha256_free(&sha);
-            mbedtls_sha256_init(&sha);
-            NET_SHA_STARTS(&sha);
-        }
-        uint32_t got_resp = 0;
-        while (got_resp < resp_len) {
-            uint32_t want = resp_len - got_resp;
-            if (want > kChunk) want = kChunk;
-            uint32_t got = 0;
-            while (got < want) {
-                int n = client.read(buf + got, (int)(want - got));
-                if (n > 0) {
-                    got += (uint32_t)n;
-                    continue;
-                }
-                if (!client.connected()) {
-                    break;
-                }
-                delay(2);
-            }
-            if (got == 0) {
-                break;
-            }
-            NET_SHA_UPDATE(&sha, buf, got);
-            if (!net_storage_append_chunk_sync(dev_path, total, buf, got)) {
-                client.stop();
-                mbedtls_sha256_free(&sha);
-                heap_caps_free(buf);
-                return false;
-            }
-            total += got;
-            got_resp += got;
-        }
-        client.stop();
-        if (file_total > 0 && total >= file_total) {
-            done = true;
-        }
-        delay(100);
-    }
-    bool ok = done && file_total > 0 && total == file_total;
-    if (ok && sha_expect[0] != 0) {
-        unsigned char digest[32];
-        NET_SHA_FINISH(&sha, digest);
-        static const char kHex[] = "0123456789abcdef";
-        char calc[65];
-        for (int i = 0; i < 32; i++) {
-            calc[i * 2] = kHex[(digest[i] >> 4) & 0x0F];
-            calc[i * 2 + 1] = kHex[digest[i] & 0x0F];
-        }
-        calc[64] = 0;
-        if (strcasecmp(calc, sha_expect) != 0) {
-            ok = false;
-        }
-    }
-    mbedtls_sha256_free(&sha);
-    heap_caps_free(buf);
-    if (!ok) {
-        Serial.printf("[%s] 流式下载失败：%s（已收 %u / %u）\n", NET_TAG, dev_path,
-                      (unsigned)total, (unsigned)file_total);
-        storage_req_t dreq;
-        memset(&dreq, 0, sizeof dreq);
-        dreq.op = STORAGE_OP_DELETE;
-        snprintf(dreq.path, sizeof dreq.path, "%.*s", (int)sizeof dreq.path - 1, dev_path);
-        QueueHandle_t q = hal_storage_req_queue();
-        if (q != NULL) {
-            xQueueSend(q, &dreq, 0);
-        }
-    }
-    return ok;
-}
-
 /* ===================== 待同步资产 ===================== */
 
 /** 下载单个资产：服务端相对路径 -> 设备路径 -> 下载落盘。 */
@@ -2113,7 +1873,7 @@ static bool net_download_one(const char *rel_path, const char *token, const char
             return false;
         }
     }
-    bool dl_ok = net_is_epub_path(rel_path) ? net_stream_download_to_card(url, dev_path) : net_download_signed_asset(url, dev_path, NULL);
+    bool dl_ok = net_download_signed_asset(url, dev_path, NULL);
     if (!dl_ok) {
         Serial.printf("[%s] 下载失败：%s\n", NET_TAG, dev_path);
         net_net_note_result(false);
@@ -2176,13 +1936,14 @@ static bool net_https_get_json(const char *host, const char *path, char *out, si
     if (WiFi.status() != WL_CONNECTED) {
         return false;
     }
-    WiFiClientSecure client;
-    client.setInsecure();
-    if (!client.connect(host, 443, 15000)) {
-        Serial.printf("[%s] https connect %s failed\n", NET_TAG, host);
+    /* 用明文 HTTP：Open-Meteo 官方接口 http 也直接 200不跳转；
+     * 避免 TLS 在 net 任务里长时间阻塞（拍照上传会被堵住）。 */
+    WiFiClient client;
+    client.setTimeout(8);
+    if (!client.connect(host, 80, 8000)) {
+        Serial.printf("[%s] http connect %s failed\n", NET_TAG, host);
         return false;
     }
-    client.setTimeout(15);
     client.print("GET ");
     client.print(path);
     client.println(" HTTP/1.1");
@@ -2195,7 +1956,7 @@ static bool net_https_get_json(const char *host, const char *path, char *out, si
     bool in_body = false;
     size_t n = 0;
     uint32_t t0 = millis();
-    while ((millis() - t0) < 15000u) {
+    while ((millis() - t0) < 8000u) {
         int c = client.read();
         if (c < 0) {
             if (!client.connected()) {
@@ -2439,10 +2200,8 @@ bool net_sync_pending_assets(const char *bootstrap_json, size_t len)
                     size_t blen = 0;
                     if (strcmp(ext, ".txt") == 0 || strcmp(ext, ".toc") == 0) {
                         blen = n - 4;
-                    } else if (n > 5 && strcmp(name + n - 5, ".epub") == 0) {
-                        blen = n - 5;   /* 漫画 EPUB：/books/<书名>.epub */
                     } else {
-                        continue;   /* 只认正文、配套目录与 epub */
+                        continue;   /* 只认正文与配套目录 */
                     }
                     /* 书名 = 文件名去掉后缀 */
                     char book[64];

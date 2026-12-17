@@ -464,8 +464,6 @@ void ui_router_go_book(ui_book_page_t page)
         ui_pages_book_toc_enter();
     } else if (page == PAGE_BOOK_JUMP) {
         ui_pages_book_jump_enter();
-    } else if (page == PAGE_EPUB_READER) {
-        ui_pages_epub_refresh();
     }
 }
 
@@ -900,12 +898,6 @@ static void ui_book_gesture(ui_gesture_t gesture)
     case GESTURE_LEFT:
         if (s_current_book == PAGE_READER) {
             ui_pages_reader_prev_page();
-        } else if (s_current_book == PAGE_EPUB_READER) {
-            if (ui_pages_epub_rtl()) {
-                ui_pages_epub_next();
-            } else {
-                ui_pages_epub_prev();
-            }
         } else if (s_current_book == PAGE_BOOK_MENU) {
             if (ui_pages_book_menu_select() == UI_BOOK_ACT_BRIGHT) {
                 ui_brightness(-1);
@@ -920,12 +912,6 @@ static void ui_book_gesture(ui_gesture_t gesture)
     case GESTURE_RIGHT:
         if (s_current_book == PAGE_READER) {
             ui_pages_reader_next_page();
-        } else if (s_current_book == PAGE_EPUB_READER) {
-            if (ui_pages_epub_rtl()) {
-                ui_pages_epub_prev();
-            } else {
-                ui_pages_epub_next();
-            }
         } else if (s_current_book == PAGE_BOOK_MENU) {
             if (ui_pages_book_menu_select() == UI_BOOK_ACT_BRIGHT) {
                 ui_brightness(1);
@@ -943,13 +929,7 @@ static void ui_book_gesture(ui_gesture_t gesture)
                 ui_router_go_book(PAGE_BOOK_LOCKED);
                 break;
             }
-            if (ui_pages_bookshelf_selected_is_epub()) {
-                if (ui_pages_epub_open_selected() == 0) {
-                    ui_router_go_book(PAGE_EPUB_READER);
-                } else {
-                    ui_toast("漫画打开失败");
-                }
-            } else if (ui_pages_bookshelf_open_selected() == 0) {
+            if (ui_pages_bookshelf_open_selected() == 0) {
                 ui_router_go_book(PAGE_READER);
             } else {
                 ui_toast("内容读取失败");
@@ -1142,10 +1122,6 @@ void ui_router_handle_gesture(ui_gesture_t gesture)
             case PAGE_BOOK_TOC:
             case PAGE_BOOK_JUMP:
                 ui_pages_reader_leave();
-                ui_router_go_book(PAGE_BOOKSHELF);
-                break;
-            case PAGE_EPUB_READER:
-                ui_pages_epub_leave();
                 ui_router_go_book(PAGE_BOOKSHELF);
                 break;
             case PAGE_BOOKSHELF:

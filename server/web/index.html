@@ -210,7 +210,7 @@
     <!-- 电子书 -->
     <div class="card pane hide" data-p="books">
       <h2>文字书</h2>
-      <p class="sub" style="margin:0 0 10px">支持 epub / pdf / docx / txt / md。纯本地处理，不调用 AI。输出 UTF-8 纯文本 + 章节目录。漫画请用下面的「漫画 EPUB」上传。</p>
+      <p class="sub" style="margin:0 0 10px">支持 epub / pdf / docx / txt / md。纯本地处理，不调用 AI。输出 UTF-8 纯文本 + 章节目录。</p>
       <input type="file" id="bkFile" accept=".epub,.pdf,.docx,.txt,.md">
       <label>目标设备</label>
       <select id="bkDev" data-devsel>
@@ -219,12 +219,7 @@
       <p class="sub" style="margin:6px 0 0">不选设备 = 所有设备同步下发。</p>
       <div class="msg" id="bkMsg"></div>
       <div class="row" style="margin-top:12px"><button id="bkCleanBtn" onclick="cleanBook()">上传并清洗</button></div>
-      <h2 style="margin-top:20px">漫画 EPUB</h2>
-      <p class="sub" style="margin:0 0 10px">只收 .epub；原样落库不转换，设备端漫画阅读器直接读（支持固定版式/每页一图）。</p>
-      <input type="file" id="cmFile" accept=".epub">
-      <div class="msg" id="cmMsg"></div>
-      <div class="row" style="margin-top:12px"><button id="cmUpBtn" onclick="uploadComic()">上传漫画 EPUB</button></div>
-      <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
+            <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
         <h3 style="margin:0 0 4px;font-size:15px">已入库书籍</h3>
         <p class="sub" style="margin:0 0 8px">文字书与漫画分两组；设备端按这份清单同步，删掉的不再下发。</p>
         <div id="bkList"><span class="sub">读取中…</span></div>
@@ -869,35 +864,6 @@ async function cleanBook(){
   }finally{
     clearTimeout(timer);
     if(btn){ btn.disabled = false; btn.classList.remove('busy'); }
-    loadStatus();
-  }
-}
-
-async function uploadComic(){
-  const f = $("cmFile").files[0];
-  if(!f){ show($("cmMsg"), "先选一个漫画 epub", "warn"); return; }
-  const btn = $("cmUpBtn");
-  const fd = new FormData(); fd.append("file", f);
-  const dev = ($("bkDev") ? $("bkDev").value : "").trim();
-  if (dev) fd.append("device_id", dev);
-  if(btn){ btn.disabled = true; btn.textContent = "⟳ 上传中…"; }
-  show($("cmMsg"), "正在上传（" + (f.size/1048576).toFixed(1) + " MB）…", "warn");
-  try{
-    const r = await fetch("admin/api/books/comic", {
-      method:"POST", headers:{"X-Requested-With":"XMLHttpRequest"},
-      body:fd, credentials:"same-origin"
-    });
-    const j = await r.json();
-    if(j.ok){
-      show($("cmMsg"), j.msg || "漫画 EPUB 已入库", "ok");
-      await loadBooks();
-    } else {
-      show($("cmMsg"), j.msg || ("上传失败（HTTP "+r.status+"）"), "err");
-    }
-  }catch(e){
-    show($("cmMsg"), "连接中断或超时", "err");
-  }finally{
-    if(btn){ btn.disabled = false; btn.textContent = "上传漫画 EPUB"; }
     loadStatus();
   }
 }
