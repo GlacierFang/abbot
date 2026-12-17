@@ -725,6 +725,9 @@ static void task_net_worker(void *arg)
 
     bool audio_pending = false;
     char audio_url[256];
+    /* 多段播报：后面几段的 URL 列表（空格分隔）+ 读取位置。 */
+    char audio_rest[1200];
+    size_t audio_rest_off = 0;
     uint32_t audio_gen = 0;
     audio_retry_state_t audio_retry = { 0, 0 };
 
@@ -744,17 +747,49 @@ static void task_net_worker(void *arg)
                 audio_pending = false;
                 Serial.printf("[%s] 语音已作废（用户抢占）\n", TAG);
             } else {
-                /* 边下边播（2026-12-16）：不再整段落盘再播，
-                 * 直接流式取 PCM 投给音频任务，第一片到手就出声。 */
-                audio_fetch_result_t fr = net_stream_audio_to_speaker(audio_url, audio_gen);
-                audio_pending = false;
-                if (fr == AUDIO_FETCH_OK || fr == AUDIO_FETCH_ABORTED) {
-                    /* 播完/被抢占：op=8 里已回报 UI，这里不再发状态。 */
+                /* 多段播报：从 audio_rest 取下一段 URL（audio_url 空时）。 */
+                if (audio_url[0] == '\0') {
+                    while (audio_rest[audio_rest_off] == ' ') {
+                        audio_rest_off++;
+                    }
+                    size_t n = 0;
+                    while (audio_rest[audio_rest_off + n] != '\0' &&
+                           audio_rest[audio_rest_off + n] != ' ' &&
+                           n + 1 < sizeof(audio_url)) {
+                        audio_url[n] = audio_rest[audio_rest_off + n];
+                        n++;
+                    }
+                    audio_url[n] = '\0';
+                    audio_rest_off += n;
+                }
+                bool has_next = false;
+                {
+                    size_t k = audio_rest_off;
+                    while (audio_rest[k] == ' ') {
+                        k++;
+                    }
+                    has_next = (audio_rest[k] != '\0');
+                }
+                /* 边下边播（2026-12-16）：一段一个完整 WAV，边收边送功放；
+                 * 中间段收口交给最后一段（is_last=false 时不卸 I2S）。 */
+                audio_fetch_result_t fr =
+                    net_stream_audio_to_speaker(audio_url, audio_gen, !has_next);
+                if (fr == AUDIO_FETCH_OK) {
+                    if (has_next) {
+                        audio_url[0] = '\0';
+                        audio_retry_start(&audio_retry, millis());
+                        /* audio_pending 保持 true：下一轮循环立刻播下一段 */
+                    } else {
+                        audio_pending = false;
+                    }
+                } else if (fr == AUDIO_FETCH_ABORTED) {
+                    audio_pending = false;
                 } else if (audio_retry_on_failure(&audio_retry, fr, millis())) {
                     audio_pending = true;
                     Serial.printf("[%s] 语音流式失败，第 %d 次尝试后重试\n",
                                   TAG, audio_retry.attempts_done);
                 } else {
+                    audio_pending = false;
                     Serial.printf("[%s] 语音流式失败，重试用尽\n", TAG);
                     ui_command_t vst = {};
                     vst.kind = UI_CMD_KIND_AUDIO_STATE;
@@ -817,6 +852,13 @@ static void task_net_worker(void *arg)
 
             if (req.op == NET_OP_AUDIO) {
                 snprintf(audio_url, sizeof(audio_url), "%s", req.audio_url);
+                audio_rest[0] = '\0';
+                audio_rest_off = 0;
+                if (req.voice_history[0] != '\0') {
+                    /* 多段播报：voice_history 字段复用为 URL 列表（含第一段）。 */
+                    snprintf(audio_rest, sizeof(audio_rest), "%s", req.voice_history);
+                    audio_url[0] = '\0'; /* 第一次播放时从列表里取第一段 */
+                }
                 audio_gen = req.voice_gen;
                 audio_pending = true;
                 audio_retry_start(&audio_retry, millis());

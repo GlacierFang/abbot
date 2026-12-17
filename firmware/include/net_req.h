@@ -82,6 +82,9 @@ typedef struct {
      * 设备端**不抽 token、不重拼 URL** —— 原样拿去下载。
      */
     char audio_url[256];
+    /* 多段播报的完整 URL 列表（空格分隔，第一项与 audio_url 相同）。
+     * 空串 = 只有一段（老服务端/短回答）。 */
+    char audio_urls[1024];
     int effective_remaining_quota; /* 网关判定的剩余配额 */
 } nr_solve_result_t;
 

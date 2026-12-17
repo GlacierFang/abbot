@@ -1123,6 +1123,14 @@ int nr_parse_solve_result(const char *json, size_t len, nr_solve_result_t *out)
             out->has_audio = false;
         }
     }
+    /* 多段播报 URL 列表（按句分段）。装不下或没有就退回单段 audio_url。 */
+    {
+        int n = nr_json_get_string_trunc(json, len, "audio_urls", out->audio_urls,
+                                         sizeof(out->audio_urls));
+        if (n < 0 || (size_t)n >= sizeof(out->audio_urls)) {
+            out->audio_urls[0] = '\0';
+        }
+    }
     out->effective_remaining_quota = nr_json_get_int(json, len, "effective_remaining_quota", -1);
     return 0;
 }

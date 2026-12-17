@@ -126,7 +126,7 @@ static bool s_identify_next = false;
 /* 这次在途的请求是识物（提交时置位，结果到了用掉；用来把结果页切成「识别结果」）。 */
 static bool s_identify_pending = false;
 
-static void ui_audio_post_to_net(const char *audio_url)
+static void ui_audio_post_to_net(const char *audio_url, const char *audio_urls)
 {
     if (audio_url == NULL || audio_url[0] == '\0') {
         return;
@@ -135,6 +135,9 @@ static void ui_audio_post_to_net(const char *audio_url)
     req.op = NET_OP_AUDIO;
     req.voice_gen = hal_voice_gen_get();
     snprintf(req.audio_url, sizeof(req.audio_url), "%s", audio_url);
+    if (audio_urls != NULL && audio_urls[0] != '\0') {
+        snprintf(req.voice_history, sizeof(req.voice_history), "%s", audio_urls);
+    }
     if (hal_net_request_queue() == NULL ||
         xQueueSend(hal_net_request_queue(), &req, 0) != pdTRUE) {
         ui_toast("语音暂时没准备好，请再问一次");
@@ -1487,7 +1490,7 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
         return;
     }
 
-    nr_solve_result_t res;
+    static nr_solve_result_t res;  /* 3KB+，放静态区避免压 UI 任务的 8KB 栈 */
     if (nr_parse_solve_result(s_last_reply, s_last_reply_len, &res) == 0 &&
         res.status[0] != '\0') {
         bool from_card = s_voice_is_card || (strcmp(res.context_page, "card") == 0);
@@ -1526,7 +1529,7 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
 
         if (res.has_audio && res.audio_url[0] != '\0') {
             ui_router_set_voice_status(UI_VOICE_STATE_FETCHING);
-            ui_audio_post_to_net(res.audio_url);
+            ui_audio_post_to_net(res.audio_url, res.audio_urls);
         }
     } else {
         ui_toast("回复没读出来，请再问一次");

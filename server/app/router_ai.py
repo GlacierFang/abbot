@@ -227,6 +227,42 @@ def _parse_identify_payload(raw: str) -> Dict[str, Any]:
     return data
 
 
+def _split_speech_segments(text: str, max_segments: int = 4, max_chars: int = 60):
+    """把播报文本按句切成小段（每段一个 TTS 文件）。
+
+    目的：第一段尽量短 → 首段合成快、起播快；后面的段在播放期间后台合成。
+    句末标点保留在段尾；超长句再按逗号/顿号拆；段数超上限时尾巴合并。
+    """
+    t = str(text or "").strip()
+    if not t:
+        return []
+    parts = [
+        p.strip()
+        for p in re.findall(r"[^。！？!?；;\n]+[。！？!?；;\n]?", t)
+        if p.strip()
+    ]
+    if not parts:
+        parts = [t]
+    out = []
+    for p in parts:
+        if len(p) <= max_chars:
+            out.append(p)
+            continue
+        sub = [s for s in re.split(r"(?<=[，,、：:])", p) if s]
+        buf = ""
+        for s in sub:
+            if buf and len(buf) + len(s) > max_chars:
+                out.append(buf)
+                buf = s
+            else:
+                buf += s
+        if buf:
+            out.append(buf)
+    if len(out) > max_segments:
+        out = out[: max_segments - 1] + ["".join(out[max_segments - 1 :])]
+    return [s for s in out if s.strip()]
+
+
 # 语音播报要念的文本里不能有 Markdown 标记：屏幕渲染靠它们，朗读不需要。
 # 实测 **植物"吃"二氧化碳** 这种会原样进 TTS，念出来是怪停顿或「星号」。
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
@@ -838,10 +874,6 @@ class Router:
         # 播报用纯文本：显示字段 display_markdown 保留 Markdown，
         # 但念出来的东西不该带 ** 和 #。
         text = _plain_for_speech(result.get("speech_text"))
-        # 完全后备：模型偶尔不听提示词写很长的播报文本（TTS 会慢、甚至空返回）。
-        # 播报只需一句话：超过 80 字就截断。
-        if len(text) > 80:
-            text = text[:80].rstrip("，。；：,.;: ") + "。"
         result["speech_text"] = text  # 一并回给设备，状态行显示也干净
         if not text:
             result.setdefault("has_audio", False)
@@ -850,29 +882,32 @@ class Router:
         # 之前 TTS 把整个响应卡住 20~60 秒，文字也跟着晚到。
         from app import tts_jobs
 
-        try:
-            rel_path = tts_jobs.register(text)
-            tts_jobs.warm(text)
-        except Exception as exc:
-            print(f"[router] 语音登记异常：{exc}")
-            result.setdefault("has_audio", False)
-            return
         storage = get_storage()
         device = storage.get_device(device_id) or {}
         secret = str(device.get("device_secret_hex") or "")
         if not secret:
             result.setdefault("has_audio", False)
             return
+        # 按句拆段，每段一个完整小 WAV：设备先播第一段（短、合成快），
+        # 播完自己取下一段；各段后台按序预热。段数上限 4，保证 URL 列表
+        # 能塞进固件的 audio_urls[1024]（单条 URL 约 230 字节）。
+        segments = _split_speech_segments(text)
+        urls = []
         try:
-            token = security.issue_token(device_id, rel_path, secret)
-        except security.SecurityError as exc:
-            print(f"[router] 签发音频令牌失败：{exc}")
+            for seg in segments:
+                rel_path = tts_jobs.register(seg)
+                token = security.issue_token(device_id, rel_path, secret)
+                urls.append(
+                    f"{settings.public_base_url}/api/v1/content/download?token={token}"
+                )
+            tts_jobs.warm_many(segments)
+        except Exception as exc:
+            print(f"[router] 语音登记异常：{exc}")
             result.setdefault("has_audio", False)
             return
         result["has_audio"] = True
-        result["audio_url"] = (
-            f"{settings.public_base_url}/api/v1/content/download?token={token}"
-        )
+        result["audio_url"] = urls[0]
+        result["audio_urls"] = " ".join(urls) if len(urls) > 1 else ""
 
 
 _ROUTER: Optional[Router] = None

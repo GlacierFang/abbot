@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.62"  /*摄像头初始化即SVGA（修拍照帧长不匹配）+天气改明文HTTP（不阻塞net）+砍掉epub漫画 */
+#define NET_FW_VERSION "1.0.63"  /*摄像头初始化即SVGA（修拍照帧长不匹配）+天气改明文HTTP（不阻塞net）+砍掉epub漫画 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
@@ -94,6 +94,8 @@ typedef struct {
      * 原样拿去下载（doc/05 §A2）。
      */
     char audio_url[256];
+    /* 注：NET_OP_AUDIO 的**多段 URL 列表**（空格分隔）复用上面的 voice_history 字段传递，
+     * 不新增字段（队列元素 4 份、以及 UI 任务栈上的临时变量都很紧）。 */
     /* NET_OP_AUDIO：这次播报所属的**语音代次**（F4-5）。
      *
      * 作用：网络任务据此判断「用户是不是已经转去做别的事了」——
@@ -428,7 +430,8 @@ bool net_weather_direct(char **out_json);
  * 返回 AUDIO_FETCH_OK = 播完；AUDIO_FETCH_ABORTED = 被用户抢占（正常让位）；
  *      AUDIO_FETCH_NET_FAIL = 网络层失败（可重试）；AUDIO_FETCH_LOCAL_FAIL = 参数非法。
  */
-audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t voice_gen);
+audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t voice_gen,
+                                                bool is_last_segment);
 
 
 /* ===================== 调度层（纯 C，可主机侧单测） ===================== */

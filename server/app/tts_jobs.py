@@ -73,6 +73,21 @@ def warm(text: str) -> None:
     threading.Thread(target=_run, name="tts-warm", daemon=True).start()
 
 
+def warm_many(texts) -> None:
+    """按序后台预热多段文本（第一段最先开始合成）。失败静默。"""
+    items = [str(t or "").strip() for t in (texts or []) if str(t or "").strip()]
+
+    def _run():
+        for text in items:
+            try:
+                synthesize_now(text)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[tts] 分段预热失败：{exc}")
+
+    if items:
+        threading.Thread(target=_run, name="tts-warm-many", daemon=True).start()
+
+
 def ensure(rel_path: str) -> None:
     """下载前调用：若目标文件缺失且登记过原文，则现场合成。"""
     text = _lookup(rel_path)

@@ -1535,7 +1535,8 @@ static bool net_http_get(const char *url, uint8_t **out_body, uint32_t *out_len,
  * 返回 AUDIO_FETCH_OK = 播完；AUDIO_FETCH_ABORTED = 被用户抢占（正常让位）；
  *      AUDIO_FETCH_NET_FAIL = 网络层失败（可重试）；AUDIO_FETCH_LOCAL_FAIL = 参数非法。
  */
-audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t voice_gen)
+audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t voice_gen,
+                                                bool is_last_segment)
 {
     if (audio_url == NULL || audio_url[0] == '\0') {
         return AUDIO_FETCH_LOCAL_FAIL;
@@ -1736,8 +1737,13 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
         if (hdr == 1 && expect_pcm > pcm_skip) { expect_pcm -= (uint32_t)pcm_skip; }
         if (total_bytes + 8u < expect_pcm) { incomplete = true; }
     }
-    hal_audio_request_stream_end(voice_gen, 1);
-    Serial.printf("[%s] 流式音频结束：%u 字节%s%s\n", NET_TAG, (unsigned)total_bytes,
+    /* 多段播报：中间段播完不收口（保持 I2S 连续），最后一段、被抢占或失败才收口。 */
+    const bool seg_failed = (total_bytes == 0 || incomplete);
+    if (is_last_segment || aborted || seg_failed) {
+        hal_audio_request_stream_end(voice_gen, 1);
+    }
+    Serial.printf("[%s] 流式音频%d段结束：%u 字节%s%s\n", NET_TAG,
+                  is_last_segment ? 1 : 0, (unsigned)total_bytes,
                   aborted ? "（被抢占）" : "", incomplete ? "（不完整，待重试）" : "");
     if (aborted) {
         return AUDIO_FETCH_ABORTED;
