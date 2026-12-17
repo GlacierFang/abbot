@@ -221,7 +221,7 @@
       <div class="row" style="margin-top:12px"><button id="bkCleanBtn" onclick="cleanBook()">上传并清洗</button></div>
             <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:12px">
         <h3 style="margin:0 0 4px;font-size:15px">已入库书籍</h3>
-        <p class="sub" style="margin:0 0 8px">文字书与漫画分两组；设备端按这份清单同步，删掉的不再下发。</p>
+        <p class="sub" style="margin:0 0 8px">设备端按这份清单同步，删掉的不再下发。</p>
         <div id="bkList"><span class="sub">读取中…</span></div>
       </div>
     </div>
@@ -739,42 +739,30 @@ async function loadBooks(){
   const r = await api("/admin/api/books");
   if(!r.j.ok){ el.innerHTML = '<span class="sub">读取失败</span>'; return; }
   const list = r.j.data || [];
-  const isComic = b => (b.files || []).some(f => f.toLowerCase().endsWith(".epub"));
-  const groups = [ ["文字书", list.filter(b => !isComic(b))], ["漫画", list.filter(isComic)] ];
   el.innerHTML = "";
-  for(const [title, items] of groups){
-    const h = document.createElement("div");
-    h.style.cssText = "font-size:14px;font-weight:600;margin:10px 0 4px";
-    h.textContent = title + "（" + items.length + "）";
-    el.appendChild(h);
-    if(!items.length){
-      const e = document.createElement("span");
-      e.className = "sub"; e.textContent = title === "漫画" ? "还没有漫画" : "还没有文字书";
-      el.appendChild(e);
-      continue;
-    }
-    for(const b of items){
-      const row = document.createElement("div");
-      row.style.cssText = "display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)";
-      const name = document.createElement("span");
-      name.style.cssText = "flex:1;font-size:14px";
-      name.textContent = b.book_id;
-      const meta = document.createElement("span");
-      meta.className = "sub";
-      if(isComic(b)){
-        meta.textContent = (b.bytes/1048576).toFixed(1) + " MB";
-      } else {
-        meta.textContent = (b.sections||0) + " 章 · " + (b.chars||0) + " 字";
-      }
-      const btn = document.createElement("button");
-      btn.textContent = "删除";
-      btn.style.cssText = "padding:4px 10px;font-size:12px";
-      btn.onclick = () => deleteBook(b.book_id);
-      row.appendChild(name); row.appendChild(meta);
-      row.appendChild(assignSelect("books", b.book_id, b.assigned_to));
-      row.appendChild(btn);
-      el.appendChild(row);
-    }
+  if(!list.length){
+    const e = document.createElement("span");
+    e.className = "sub"; e.textContent = "还没有书";
+    el.appendChild(e);
+    return;
+  }
+  for(const b of list){
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)";
+    const name = document.createElement("span");
+    name.style.cssText = "flex:1;font-size:14px";
+    name.textContent = b.book_id;
+    const meta = document.createElement("span");
+    meta.className = "sub";
+    meta.textContent = (b.sections||0) + " 章 · " + (b.chars||0) + " 字";
+    const btn = document.createElement("button");
+    btn.textContent = "删除";
+    btn.style.cssText = "padding:4px 10px;font-size:12px";
+    btn.onclick = () => deleteBook(b.book_id);
+    row.appendChild(name); row.appendChild(meta);
+    row.appendChild(assignSelect("books", b.book_id, b.assigned_to));
+    row.appendChild(btn);
+    el.appendChild(row);
   }
 }
 
