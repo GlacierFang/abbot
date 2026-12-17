@@ -647,11 +647,11 @@ void net_wifi_init_auto_connect()
 {
     /* 诊断（2026-12-17）：WiFi 起不来（Expected to init 4 rx buffer, actual is 3 /
      * esp_wifi_init 257=NO_MEM）就是内部 RAM 不够 —— 把起步前的余量打出来。 */
-    Serial.printf("[%s] wifi init begin: internal_free=%u largest=%u\n", TAG,
+    Serial.printf("[%s] wifi init begin: internal_free=%u largest=%u\n", NET_TAG,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     WiFi.mode(WIFI_STA);
-    Serial.printf("[%s] wifi init done: internal_free=%u largest=%u\n", TAG,
+    Serial.printf("[%s] wifi init done: internal_free=%u largest=%u\n", NET_TAG,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     WiFi.setAutoReconnect(true);
