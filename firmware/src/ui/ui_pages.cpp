@@ -24,6 +24,7 @@
 #include "preview_pool.h"
 #include "card_progress.h"
 #include "ui_error.h"
+#include "esp_heap_caps.h"
 
 #include "hal_interfaces.h"
 #include "keypad_editor.h"
@@ -141,7 +142,21 @@ static lv_obj_t *s_grid_parent[PAGE_COUNT];
 static lv_obj_t *s_grid_cell[PAGE_COUNT][UI_GRID_MAX_CELLS];
 static lv_obj_t *s_grid_label[PAGE_COUNT][UI_GRID_MAX_CELLS];
 static lv_obj_t *s_grid_value[PAGE_COUNT][UI_GRID_MAX_CELLS];
-static char s_grid_text[PAGE_COUNT][UI_GRID_MAX_CELLS][UI_ITEM_TEXT_MAX];
+/* 网格文案表（PAGE_COUNT×40×72 ≈ 43KB）放 PSRAM：放 .bss 太吃内部 RAM，
+ * 1.0.50/51 就是因为内部 RAM 不足导致 WiFi / TF 卡读写失败。 */
+static char *s_grid_text = NULL;
+
+static char *ui_grid_text_at(ui_page_t page, int i)
+{
+    if (s_grid_text == NULL) {
+        s_grid_text = (char *)heap_caps_malloc((size_t)PAGE_COUNT * UI_GRID_MAX_CELLS * UI_ITEM_TEXT_MAX,
+                                               MALLOC_CAP_SPIRAM);
+        if (s_grid_text == NULL) {
+            return NULL;
+        }
+    }
+    return s_grid_text + ((size_t)page * UI_GRID_MAX_CELLS + (size_t)i) * UI_ITEM_TEXT_MAX;
+}
 static int s_grid_cols[PAGE_COUNT];
 static int s_grid_rows[PAGE_COUNT];
 static int s_grid_scroll[PAGE_COUNT];
@@ -186,7 +201,10 @@ void ui_pages_grid_begin(ui_page_t page, lv_obj_t *parent, int cols, int rows_vi
         s_grid_cell[page][i] = NULL;
         s_grid_label[page][i] = NULL;
         s_grid_value[page][i] = NULL;
-        s_grid_text[page][i][0] = '\0';
+        char *gt = ui_grid_text_at(page, i);
+        if (gt != NULL) {
+            gt[0] = '\0';
+        }
     }
 }
 
@@ -248,7 +266,12 @@ int ui_pages_grid_add(ui_page_t page, const char *text, lv_obj_t **out_value)
     s_grid_label[page][n] = label;
     s_grid_value[page][n] = value;
     s_grid_created[page] = n + 1;
-    snprintf(s_grid_text[page][n], UI_ITEM_TEXT_MAX, "%s", (text != NULL) ? text : "");
+    {
+        char *gt = ui_grid_text_at(page, n);
+        if (gt != NULL) {
+            snprintf(gt, UI_ITEM_TEXT_MAX, "%s", (text != NULL) ? text : "");
+        }
+    }
     if (n < UI_MAX_ITEMS) {
         snprintf(s_items[page][n].text, UI_ITEM_TEXT_MAX, "%s", (text != NULL) ? text : "");
         s_items[page][n].row = cell;
@@ -274,7 +297,10 @@ void ui_pages_grid_set_text(ui_page_t page, int index, const char *text)
     if (page < 0 || page >= (int)PAGE_COUNT || index < 0 || index >= UI_GRID_MAX_CELLS) {
         return;
     }
-    snprintf(s_grid_text[page][index], UI_ITEM_TEXT_MAX, "%s", (text != NULL) ? text : "");
+    char *gt = ui_grid_text_at(page, index);
+    if (gt != NULL) {
+        snprintf(gt, UI_ITEM_TEXT_MAX, "%s", (text != NULL) ? text : "");
+    }
 }
 
 void ui_pages_grid_render(ui_page_t page)
@@ -317,7 +343,8 @@ void ui_pages_grid_render(ui_page_t page)
                      s_grid_y[page] + vr * (ui_grid_cell_h(page) + UI_GRID_GAP));
         lv_obj_t *label = s_grid_label[page][idx];
         if (label != NULL) {
-            lv_label_set_text(label, s_grid_text[page][idx]);
+            char *gt = ui_grid_text_at(page, idx);
+            lv_label_set_text(label, (gt != NULL) ? gt : "");
             lv_obj_set_style_text_color(label,
                                         (idx == sel) ? UI_C_ACCENT : UI_C_TEXT, 0);
         }
@@ -2609,13 +2636,21 @@ void ui_pages_mark_card_learned(const char *card_id)
     }
     char key[96];
     snprintf(key, sizeof(key), "%s/%s", pack, card_id);
-    static char buf[UI_PROGRESS_BUF];
+    /* 进度缓冲放 PSRAM：4KB 放静态 → .bss 占内部 RAM，
+     * 1.0.50 曾因内部 RAM 不足导致 WiFi 初始化失败（esp_wifi_init 257）。 */
+    static char *buf = NULL;
+    if (buf == NULL) {
+        buf = (char *)heap_caps_malloc(UI_PROGRESS_BUF, MALLOC_CAP_SPIRAM);
+        if (buf == NULL) {
+            return;
+        }
+    }
     uint32_t len = 0;
-    if (ui_data_read_text(UI_DATA_PATH_PROGRESS, buf, (uint32_t)sizeof(buf), &len) <= 0 || len == 0) {
-        snprintf(buf, sizeof(buf), "{\n  \"cards\": {}\n}\n");
+    if (ui_data_read_text(UI_DATA_PATH_PROGRESS, buf, UI_PROGRESS_BUF, &len) <= 0 || len == 0) {
+        snprintf(buf, UI_PROGRESS_BUF, "{\n  \"cards\": {}\n}\n");
         len = (uint32_t)strlen(buf);
     }
-    if (card_progress_mark_learned(buf, (uint32_t)sizeof(buf), &len, key) != 0) {
+    if (card_progress_mark_learned(buf, (uint32_t)UI_PROGRESS_BUF, &len, key) != 0) {
         return;
     }
     ui_data_write_text(UI_DATA_PATH_PROGRESS, buf, len);
@@ -2635,10 +2670,14 @@ void ui_pages_refresh_subject_list(void)
     int rc = ui_data_list_files(UI_DATA_DIR_SUBJECTS, files, UI_DATA_MAX_FILES, &count);
 
     /* 进度文件只读一次：列表里每个包要求都单独读一遍 TF 卡会慢。 */
-    static char prog[UI_PROGRESS_BUF];
+    static char *prog = NULL;
+    if (prog == NULL) {
+        prog = (char *)heap_caps_malloc(UI_PROGRESS_BUF, MALLOC_CAP_SPIRAM);
+    }
     uint32_t prog_len = 0;
     bool have_prog = false;
-    if (ui_data_read_text(UI_DATA_PATH_PROGRESS, prog, (uint32_t)sizeof(prog), &prog_len) > 0 &&
+    if (prog != NULL &&
+        ui_data_read_text(UI_DATA_PATH_PROGRESS, prog, UI_PROGRESS_BUF, &prog_len) > 0 &&
         prog_len > 0) {
         have_prog = true;
     }
