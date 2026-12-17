@@ -371,7 +371,9 @@ hal_status_t hal_camera_preview_grab(uint8_t *dst, uint32_t dst_len)
     if (!s_initialized) {
         return HAL_ERR_INVALID;
     }
+    const uint32_t t_get0 = millis();
     camera_fb_t *fb = esp_camera_fb_get();
+    const uint32_t t_get = millis() - t_get0;
     if (fb == NULL) {
         return HAL_ERR_TIMEOUT;
     }
@@ -416,6 +418,17 @@ hal_status_t hal_camera_preview_grab(uint8_t *dst, uint32_t dst_len)
         memcpy(dst + (size_t)i * row_bytes, srow, row_bytes);
     }
     esp_camera_fb_return(fb); /* 驱动缓冲立刻归还（fb_count=1，不能占着） */
+
+    /* 计时诊断（1.0.56）：到底慢在等帧还是拷贝？每次进页面先打 3 行 + 之后每 120 帧一行 */
+    {
+        static uint32_t s_diag_cnt = 0;
+        s_diag_cnt++;
+        if (s_diag_cnt <= 3 || (s_diag_cnt % 120u) == 0u) {
+            Serial.printf("[%s] preview timing #%u: fb_get=%ums copy=%ums (%ux%u)\n", TAG,
+                          (unsigned)s_diag_cnt, (unsigned)t_get,
+                          (unsigned)(millis() - t_get0 - t_get), (unsigned)src_w, (unsigned)src_h);
+        }
+    }
 
     const uint32_t n = ch * row_bytes;
     if (s_preview_swap) {
