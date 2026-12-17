@@ -52,11 +52,6 @@ def _lookup(rel_path: str) -> Optional[str]:
         return item[0]
 
 
-def lookup_text(rel_path: str) -> Optional[str]:
-    """取登记过的待合成原文（没登记/过期返回 None）。"""
-    return _lookup(rel_path)
-
-
 def synthesize_now(text: str) -> str:
     """同步合成（缓存命中直接返回路径）。供下载处理器和预热线程调用。"""
     from app.storage import get_storage  # 延迟导入，避免循环

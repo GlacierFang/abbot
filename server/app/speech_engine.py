@@ -32,7 +32,6 @@ import io
 import json
 import math
 import os
-import struct
 import sys
 import threading
 import time
@@ -194,16 +193,6 @@ def _ws_error(msg: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         if code not in (None, 0, "0"):
             return f"语音合成上游报错（{code}）：{base.get('status_msg') or ''}"
     return ""
-
-
-def wav_stream_header(sample_rate: int = SAMPLE_RATE) -> bytes:
-    """流式 WAV 头：长度先写 0（设备只找 data 起点，不依赖长度）。"""
-    block = CHANNELS * SAMPLE_WIDTH
-    return (
-        b"RIFF" + struct.pack("<I", 0) + b"WAVE"
-        + b"fmt " + struct.pack("<IHHIIHH", 16, 1, CHANNELS, sample_rate, sample_rate * block, block, SAMPLE_WIDTH * 8)
-        + b"data" + struct.pack("<I", 0)
-    )
 
 
 def pcm_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -440,10 +429,8 @@ class SpeechEngine:
             },
         )
 
-    def _iter_ws_pcm(self, cfg: Dict[str, Any], content: str):
-        """WebSocket 流式合成：边收 `task_continued` 分片边 yield PCM。"""
-        """
-        WebSocket 流式合成（旧整段版保留给 synthesize 用）。
+    def _synthesize_ws(self, cfg: Dict[str, Any], content: str) -> bytes:
+        """WebSocket 流式合成，返回完整 PCM。
 
         事件序（2026-12-16 实测）：
         连上 → `connected_success` → `task_start` → `task_started`
@@ -464,6 +451,7 @@ class SpeechEngine:
 
         voice_setting, audio_setting = self._tts_settings(cfg)
         started: Optional[float] = None
+        chunks = []
         hello_sent = False
         try:
             with _ws_connect(
@@ -522,7 +510,7 @@ class SpeechEngine:
                         if chunk:
                             if started is None:
                                 started = time.time()
-                            yield chunk
+                            chunks.append(chunk)
                     if msg.get("is_final"):
                         break
                 if hello_sent:
@@ -536,64 +524,10 @@ class SpeechEngine:
         except Exception as exc:
             raise SpeechError(f"语音合成连接失败：{exc}", 5001) from exc
 
-    def _synthesize_ws(self, cfg: Dict[str, Any], content: str) -> bytes:
-        """WebSocket 流式合成，返回完整 PCM（一次收齐，供缓存落盘）。"""
-        pcm = b"".join(self._iter_ws_pcm(cfg, content))
+        pcm = b"".join(chunks)
         if not pcm:
             raise SpeechError(f"语音合成返回里没有音频数据（文本 {len(content)} 字）", 5001)
         return pcm
-
-    def stream_wav(self, text: str, cache_dir: Path):
-        """流式合成播报：先给 WAV 头，再随 WS 分片到达边合成边 yield；
-        同时把完整 WAV 原子落盘做缓存（下次直接读文件）。
-
-        缓存命中时直接按 32KB 分块读文件（与旧路径一致）。
-        """
-        content = str(text or "").strip()
-        if not content:
-            raise SpeechError("合成文本为空", 4003)
-        cfg = _config()
-        if not cfg["api_key"]:
-            raise SpeechError("语音合成未配置 API Key", 5001)
-        directory = Path(cache_dir)
-        key = tts_cache_key(content)
-        target = directory / f"{key}.wav"
-        if target.is_file() and target.stat().st_size > WAV_HEADER_BYTES:
-            with open(target, "rb") as fh:
-                while True:
-                    block = fh.read(32768)
-                    if not block:
-                        break
-                    yield block
-            return
-        with self._synth_lock:
-            if target.is_file() and target.stat().st_size > WAV_HEADER_BYTES:
-                with open(target, "rb") as fh:
-                    while True:
-                        block = fh.read(32768)
-                        if not block:
-                            break
-                        yield block
-                return
-            yield wav_stream_header()
-            parts = []
-            for chunk in self._iter_ws_pcm(cfg, content):
-                parts.append(chunk)
-                yield chunk
-            pcm = b"".join(parts)
-            if not pcm:
-                raise SpeechError(f"语音合成返回里没有音频数据（文本 {len(content)} 字）", 5001)
-            wav = pcm_to_wav(pcm)
-            try:
-                directory.mkdir(parents=True, exist_ok=True)
-                tmp = directory / f".{key}.wav.tmp"
-                with open(tmp, "wb") as fh:
-                    fh.write(wav)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, target)
-            except OSError:
-                pass
 
     def synthesize(self, text: str, cache_dir: Path) -> Path:
         """合成语音并落盘，返回 WAV 路径（16kHz / 单声道 / 16bit）。

@@ -474,29 +474,14 @@ async def api_download(req: Request, token: str = ""):
     elif rel_path == "schedules/latest.json":
         if not storage.visible_to("schedule", "", device_id):
             return err(CODE_SIGN, "课表不属于本设备")
-    # 语音文件按需合成：缓存没有时，边收 MiniMax 分片边推给设备（无 Content-Length，
-    # 连接关闭即结束；nginx 对 /abbot/ 关闭了 buffering 与 chunked，设备端按
-    # 裸流读到关闭即可，与旧 WAV 下载同一条读法）。缓存命中走下方普通文件流。
+    # 语音文件按需合成：响应先回文字，设备来取音频时才合成（通常已由预热线程做好）。
     if rel_path.startswith("cache/tts/"):
         try:
             from app import tts_jobs
 
-            cached = (storage.root / rel_path).resolve()
-            if not cached.is_file():
-                text = tts_jobs.lookup_text(rel_path)
-                if text:
-                    def wav_stream():
-                        from app.speech_engine import get_speech_engine
-
-                        yield from get_speech_engine().stream_wav(text, storage.tts_cache_dir)
-
-                    return StreamingResponse(
-                        wav_stream(),
-                        media_type="audio/wav",
-                        headers={"Cache-Control": "no-store"},
-                    )
+            await run_in_threadpool(tts_jobs.ensure, rel_path)
         except Exception as exc:  # noqa: BLE001
-            print(f"[download] 语音流式合成准备失败：{exc}")
+            print(f"[download] 语音按需合成失败：{exc}")
 
     target = (storage.root / rel_path).resolve()
     root = storage.root.resolve()
