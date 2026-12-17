@@ -98,11 +98,22 @@ static void test_broken(void)
     CHECK(strcmp(buf, "{\"cards\":5}") == 0, "拒绝时不该改内容");
 }
 
+static void test_pack_count(void)
+{
+    const char *j = "{\"cards\":{\"m6_math_1/c001\":{\"learned\":true},\"m6_math_1/c002\":{\"learned\":true},\"m6_math_2/c001\":{\"learned\":true},\"c009\":{\"learned\":true}}}";
+    uint32_t len = (uint32_t)strlen(j);
+    CHECK(card_progress_count_pack_learned(j, len, "m6_math_1") == 2, "按包计数 math_1 应为 2");
+    CHECK(card_progress_count_pack_learned(j, len, "m6_math_2") == 1, "按包计数 math_2 应为 1");
+    CHECK(card_progress_count_pack_learned(j, len, "m6_chinese_1") == 0, "无该包记录应为 0");
+    CHECK(card_progress_count_pack_learned(j, len, "c009") == 0, "旧裸键不应误计");
+}
+
 int main(void)
 {
     test_read();
     test_mark();
     test_broken();
+    test_pack_count();
     printf("card_progress host tests: %d checks, %d failures\n", g_checks, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

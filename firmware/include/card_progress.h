@@ -36,6 +36,11 @@ bool card_progress_is_learned(const char *json, uint32_t len, const char *card_i
 /** 数一数已学的张数（给「[3/8 已学]」的分子）。 */
 int card_progress_count_learned(const char *json, uint32_t len);
 
+/** 数一数**某个学科包**已学的张数。
+ *  进度文件的键是「包ID/卡号」（如 m6_math_1/c001），
+ *  这里只数带该包前缀且 learned=true 的条目。 */
+int card_progress_count_pack_learned(const char *json, uint32_t len, const char *pack_id);
+
 /**
  * 把一张卡标记成已学（就地改写 json 文本）。
  *

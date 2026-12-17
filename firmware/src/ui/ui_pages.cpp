@@ -2531,18 +2531,30 @@ static void ui_build_ota(lv_obj_t *content)
 
 /* ===================== 学科卡片：公开接口 ===================== */
 
-const char *ui_subject_pack_display_name(const char *pack_id)
+/* 进度文件读改写缓冲：4 个包 × 几十张卡也放得下（原来 1024 会截断 JSON）。 */
+#define UI_PROGRESS_BUF 4096
+
+/* 读某个学科包的 meta.json：取中文显示名和卡片总数（card_count）。 */
+static bool ui_subject_meta_read(const char *pack_id, char *name_out, size_t name_cap, int *count_out)
 {
-    static char s_name[96];
-    s_name[0] = 0;
+    if (name_out != NULL && name_cap > 0) {
+        name_out[0] = 0;
+    }
+    if (count_out != NULL) {
+        *count_out = 0;
+    }
     if (pack_id == NULL || pack_id[0] == 0) {
-        return "";
+        return false;
     }
     char path[96];
     snprintf(path, sizeof(path), "/subjects/%s/meta.json", pack_id);
     static char meta[512];
     uint32_t len = 0;
-    if (ui_data_read_text(path, meta, (uint32_t)sizeof(meta), &len) > 0 && len > 0) {
+    if (ui_data_read_text(path, meta, (uint32_t)sizeof(meta), &len) <= 0 || len == 0) {
+        return false;
+    }
+    bool got_name = false;
+    if (name_out != NULL && name_cap > 0) {
         const char *key = strstr(meta, "\"name\"");
         if (key != NULL) {
             const char *p = strchr(key + 6, ':');
@@ -2553,48 +2565,36 @@ const char *ui_subject_pack_display_name(const char *pack_id)
                     const char *end = strchr(beg, '"');
                     if (end != NULL && end > beg) {
                         size_t n = (size_t)(end - beg);
-                        if (n >= sizeof(s_name)) { n = sizeof(s_name) - 1; }
-                        memcpy(s_name, beg, n);
-                        s_name[n] = 0;
-                        if (s_name[0] != 0) {
-                            return s_name;
+                        if (n >= name_cap) {
+                            n = name_cap - 1;
                         }
+                        memcpy(name_out, beg, n);
+                        name_out[n] = 0;
+                        got_name = (name_out[0] != 0);
                     }
                 }
             }
         }
     }
-    snprintf(s_name, sizeof(s_name), "%s", pack_id);
-    return s_name;
-}
-
-bool ui_subject_pack_progress(const char *pack_id, char *out, size_t cap)
-{
-    if (out == NULL || cap == 0) {
-        return false;
-    }
-    out[0] = 0;
-    if (pack_id == NULL || s_cards == NULL || s_cards->count <= 0) {
-        return false;
-    }
-    if (strcmp(s_cards->pack_id, pack_id) != 0) {
-        return false;
-    }
-    static char buf[1024];
-    uint32_t len = 0;
-    if (ui_data_read_text(UI_DATA_PATH_PROGRESS, buf, (uint32_t)sizeof(buf), &len) <= 0 || len == 0) {
-        snprintf(out, cap, "[0/%d 已学]", s_cards->count);
-        return true;
-    }
-    int learned = 0;
-    int i;
-    for (i = 0; i < s_cards->count; i++) {
-        if (card_progress_is_learned(buf, len, s_cards->items[i].id)) {
-            learned++;
+    if (count_out != NULL) {
+        const char *kc = strstr(meta, "\"card_count\"");
+        if (kc != NULL) {
+            const char *p = strchr(kc + 12, ':');
+            if (p != NULL) {
+                *count_out = atoi(p + 1);
+            }
         }
     }
-    snprintf(out, cap, "[%d/%d 已学]", learned, s_cards->count);
-    return true;
+    return got_name || (count_out != NULL && *count_out > 0);
+}
+
+const char *ui_subject_pack_display_name(const char *pack_id)
+{
+    static char s_name[96];
+    if (!ui_subject_meta_read(pack_id, s_name, sizeof(s_name), NULL) || s_name[0] == 0) {
+        snprintf(s_name, sizeof(s_name), "%s", (pack_id != NULL) ? pack_id : "");
+    }
+    return s_name;
 }
 
 void ui_pages_mark_card_learned(const char *card_id)
@@ -2602,13 +2602,20 @@ void ui_pages_mark_card_learned(const char *card_id)
     if (card_id == NULL || card_id[0] == 0) {
         return;
     }
-    static char buf[1024];
+    /* 进度键 = 包ID/卡号：各包的卡号都从 c001 重新编，裸卡号会串包。 */
+    const char *pack = ui_pages_current_pack_id();
+    if (pack == NULL || pack[0] == 0) {
+        return;
+    }
+    char key[96];
+    snprintf(key, sizeof(key), "%s/%s", pack, card_id);
+    static char buf[UI_PROGRESS_BUF];
     uint32_t len = 0;
     if (ui_data_read_text(UI_DATA_PATH_PROGRESS, buf, (uint32_t)sizeof(buf), &len) <= 0 || len == 0) {
         snprintf(buf, sizeof(buf), "{\n  \"cards\": {}\n}\n");
         len = (uint32_t)strlen(buf);
     }
-    if (card_progress_mark_learned(buf, (uint32_t)sizeof(buf), &len, card_id) != 0) {
+    if (card_progress_mark_learned(buf, (uint32_t)sizeof(buf), &len, key) != 0) {
         return;
     }
     ui_data_write_text(UI_DATA_PATH_PROGRESS, buf, len);
@@ -2627,6 +2634,15 @@ void ui_pages_refresh_subject_list(void)
     uint32_t count = 0;
     int rc = ui_data_list_files(UI_DATA_DIR_SUBJECTS, files, UI_DATA_MAX_FILES, &count);
 
+    /* 进度文件只读一次：列表里每个包要求都单独读一遍 TF 卡会慢。 */
+    static char prog[UI_PROGRESS_BUF];
+    uint32_t prog_len = 0;
+    bool have_prog = false;
+    if (ui_data_read_text(UI_DATA_PATH_PROGRESS, prog, (uint32_t)sizeof(prog), &prog_len) > 0 &&
+        prog_len > 0) {
+        have_prog = true;
+    }
+
     uint32_t i;
     for (i = 0; rc == UI_DATA_OK && i < count && s_pack_count < UI_MAX_PACKS; i++) {
         const char *name = files[i].name;
@@ -2641,11 +2657,21 @@ void ui_pages_refresh_subject_list(void)
             continue;
         }
         snprintf(s_pack_ids[s_pack_count], UI_PACK_ID_MAX, "%s", name);
+        int card_total = 0;
+        char disp[96];
+        if (!ui_subject_meta_read(name, disp, sizeof(disp), &card_total) || disp[0] == 0) {
+            snprintf(disp, sizeof(disp), "%s", name);
+        }
         char right_text[24];
         right_text[0] = '\0';
-        (void)ui_subject_pack_progress(name, right_text, sizeof(right_text));
-        ui_pages_grid_set_text(PAGE_SUBJECT_LIST, s_pack_count,
-                               ui_subject_pack_display_name(name));
+        if (card_total > 0) {
+            int learned = have_prog ? card_progress_count_pack_learned(prog, prog_len, name) : 0;
+            if (learned > card_total) {
+                learned = card_total;
+            }
+            snprintf(right_text, sizeof(right_text), "[%d/%d 已学]", learned, card_total);
+        }
+        ui_pages_grid_set_text(PAGE_SUBJECT_LIST, s_pack_count, disp);
         ui_pages_grid_set_value(PAGE_SUBJECT_LIST, s_pack_count, right_text);
         s_pack_count++;
     }

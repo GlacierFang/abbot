@@ -265,6 +265,70 @@ int card_progress_count_learned(const char *json, uint32_t len)
     return n;
 }
 
+int card_progress_count_pack_learned(const char *json, uint32_t len, const char *pack_id)
+{
+    if (json == NULL || pack_id == NULL || pack_id[0] == '\0') {
+        return 0;
+    }
+    uint32_t s = 0;
+    uint32_t e = 0;
+    if (!cp_cards_range(json, len, &s, &e)) {
+        return 0;
+    }
+    size_t plen = strlen(pack_id);
+    int n = 0;
+    uint32_t i = s;
+    while (i < e) {
+        if (json[i] != '"') {
+            i++;
+            continue;
+        }
+        uint32_t ks = i + 1;
+        uint32_t ke = ks;
+        while (ke < e && json[ke] != '"') {
+            ke++;
+        }
+        if (ke >= e) {
+            break;
+        }
+        uint32_t j = ke + 1;
+        while (j < e && cp_is_space(json[j])) {
+            j++;
+        }
+        if (j < e && json[j] == ':') {
+            j++;
+            while (j < e && cp_is_space(json[j])) {
+                j++;
+            }
+            uint32_t vs = j;
+            int depth = 0;
+            while (j < e) {
+                char c = json[j];
+                if (c == '{' || c == '[') {
+                    depth++;
+                } else if (c == '}' || c == ']') {
+                    if (depth == 0) {
+                        break;
+                    }
+                    depth--;
+                } else if (c == ',' && depth == 0) {
+                    break;
+                }
+                j++;
+            }
+            /* 键须为 「包ID/卡号」 */
+            if ((ke - ks) > (plen + 1) && memcmp(json + ks, pack_id, plen) == 0 &&
+                json[ks + plen] == '/' && cp_has_learned_true(json + vs, j - vs)) {
+                n++;
+            }
+            i = j;
+            continue;
+        }
+        i = ke + 1;
+    }
+    return n;
+}
+
 int card_progress_mark_learned(char *json, uint32_t cap, uint32_t *len, const char *card_id)
 {
     if (json == NULL || len == NULL || card_id == NULL || card_id[0] == '\0') {
