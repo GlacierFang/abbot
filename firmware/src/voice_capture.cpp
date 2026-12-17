@@ -259,6 +259,14 @@ void voice_capture_audio_poll(void)
         return;
     }
 
+    /* 自愈：kPending 但已经没有任何启动意图（启动请求丢了 / 被清掉）——
+     * 若不复位，状态会卡在非 idle：task_audio 会永远停在 busy 分支、
+     * 不消费播放队列（番茄钟到点的提示音就会被一直压在队列里）。 */
+    if (s_state == kPending && !s_req_start) {
+        discard_recording();
+        return;
+    }
+
     if (s_req_start) {
         s_req_start = false;
         hal_status_t st = hal_audio_start_record();

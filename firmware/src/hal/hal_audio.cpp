@@ -502,6 +502,7 @@ hal_status_t hal_audio_play_wav_mem(const uint8_t *wav, size_t len)
         err = i2s_set_pin(I2S_NUM_0, &pins);
     }
     if (err != ESP_OK) {
+        Serial.printf("[%s] wav_mem i2s setup failed: %s\n", TAG, esp_err_to_name(err));
         return HAL_ERR_IO;
     }
     s_state = AUDIO_PLAYING;

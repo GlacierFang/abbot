@@ -183,6 +183,7 @@ hal_status_t hal_audio_request_ding(void)
     memset(&msg, 0, sizeof(msg));
     msg.op = 6; /* 内嵌提示音 */
     if (xQueueSend(s_q_audio, &msg, 0) != pdTRUE) {
+        Serial.printf("[hal_shared] ding queue full\n");
         return HAL_ERR_NO_SPACE;
     }
     return HAL_OK;

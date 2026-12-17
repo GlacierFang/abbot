@@ -333,16 +333,31 @@ static void task_audio(void *arg)
 {
     (void)arg;
     QueueHandle_t q = hal_audio_pcm_queue();
+    bool busy_waiting = false;
+    uint32_t busy_since = 0;
     for (;;) {
         /*
          * 录音进行中：I2S 的 RX 归录音用（半双工），期间**不碰播放队列** ——
          * 播放会 uninstall I2S 驱动换向，直接把正在录的这段掐断。
          */
         if (voice_capture_busy()) {
+            /* 看门狗：状态卡在非 idle 时，音频任务会永远停在这个分支，
+             * 播放队列永远不消费（番茄钟到点的提示音会一直压在队列里）。
+             * 正常录音最长 30 秒自动收尾：超过 35 秒定性恢复 → 强制取消。 */
+            if (!busy_waiting) {
+                busy_waiting = true;
+                busy_since = (uint32_t)millis();
+            } else if ((uint32_t)millis() - busy_since > VOICE_MAX_MS + 5000u) {
+                Serial.printf("[%s] voice_capture busy > %ums, force cancel\n", TAG,
+                              (unsigned)(VOICE_MAX_MS + 5000u));
+                voice_capture_cancel();
+                busy_waiting = false;
+            }
             voice_capture_audio_poll();
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
         }
+        busy_waiting = false;
         audio_msg_t msg;
         if (q == NULL || xQueueReceive(q, &msg, portMAX_DELAY) != pdTRUE) {
             continue;
@@ -409,7 +424,12 @@ static void task_audio(void *arg)
             hal_audio_play_tone(msg.freq_hz, msg.duration_ms);
             break;
         case 6: /* 内嵌提示音（倒计时结束的 ding，离线可用） */
-            hal_audio_play_wav_mem(kDingWav, kDingWavLen);
+        {
+            hal_status_t dst = hal_audio_play_wav_mem(kDingWav, kDingWavLen);
+            if (dst != HAL_OK) {
+                Serial.printf("[%s] ding play failed: %d\n", TAG, (int)dst);
+            }
+        }
             break;
         default:
             break;
