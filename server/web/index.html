@@ -244,8 +244,7 @@
       <label>灰度设备编号（逗号分隔）</label>
       <input id="otaCanary" placeholder="esp32s3_xxx,esp32s3_yyy">
       <div class="row" style="margin-top:12px"><button id="otaSaveBtn" onclick="saveOtaPolicy()">保存策略</button></div>
-      <label style="margin-top:16px">已发布版本</label>
-      <table id="otaTable"><thead><tr><th>版本</th><th>大小</th><th>时间</th></tr></thead><tbody></tbody></table>
+      <div class="sub" style="margin-top:16px">当前 OTA 版本：<span id="otaLatest">—</span></div>
     </div>
 
   </div>
@@ -369,12 +368,12 @@ async function loadStatus(){
     kv('运行时长', fmtDur(d.uptime_seconds)) + kv('已接入设备', d.device_count + ' 台') +
     kv('语音缓存占用', d.tts_cache_mb + ' MB') + kv('每日配额', d.daily_quota + ' 次/台') +
     kv('学科包', (d.packs||[]).length + ' 个') + kv('电子书', (d.books||[]).length + ' 本') +
-    kv('固件版本', (d.ota_versions||[]).join('、') || '—');
+    kv('固件版本', d.ota_latest || '—');
   const tb = $('devTable').querySelector('tbody');
   tb.innerHTML = (d.devices||[]).map(x=>`<tr><td><input class="devname" value="${esc(x.name||'')}" placeholder="未命名" onchange="renameDevice('${esc(x.device_id)}', this.value)"></td><td><code>${esc(x.device_id)}</code></td><td>${esc(x.status||'已接入')}</td><td>${x.used_count}</td><td>${x.remaining}</td><td><button class="sec" onclick="resetQuota('${esc(x.device_id)}')">重置配额</button> <button class="sec" onclick="repush('${esc(x.device_id)}')">重新推送</button> <button class="sec" onclick="unbind('${esc(x.device_id)}')">解绑</button></td></tr>`).join('')
     || '<tr><td colspan="6" style="color:var(--mut)">还没有设备接入</td></tr>';
-  const ot = $('otaTable').querySelector('tbody');
-  ot.innerHTML = (d.ota_versions||[]).map(v=>`<tr><td>${esc(v)}</td><td></td><td></td></tr>`).join('');
+  const ol = $('otaLatest');
+  if(ol) ol.textContent = d.ota_latest || '—';
 }
 // ---- 归属（定向下发）----
 var _devList = [];

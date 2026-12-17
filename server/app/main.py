@@ -830,6 +830,7 @@ async def admin_status(req: Request):
                 "packs": storage.list_pack_ids(),
                 "books": storage.list_book_ids(),
                 "ota_versions": [v.get("version") for v in _ota_manager().list_versions()],
+                "ota_latest": (_ota_manager().load_manifest().get("latest") or ""),
             },
         }
     )

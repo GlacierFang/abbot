@@ -73,6 +73,32 @@ def main() -> int:
         print(f"[publish] 发布失败：{exc}", file=sys.stderr)
         return 4
 
+    # 只保留最新 2 个版本（当前 + 上一版）：管理台不再列历史版本，旧 bin 没用却占磁盘。
+    try:
+        manifest = manager.load_manifest()
+        versions = manifest.get("versions") or {}
+        def _vkey(v):
+            return tuple(int(x) for x in str(v).split(".") if x.isdigit())
+        latest_ver = str(info.get("version") or "")
+        keep = {latest_ver}
+        others = sorted([v for v in versions if v != latest_ver], key=_vkey, reverse=True)
+        if others:
+            keep.add(others[0])
+        for old in list(versions.keys()):
+            if old not in keep:
+                try:
+                    (ota_dir / f"fw_{old}.bin").unlink()
+                except OSError:
+                    pass
+                versions.pop(old, None)
+        manifest["versions"] = versions
+        if latest_ver in versions:
+            manifest["latest"] = latest_ver
+        manager.save_manifest(manifest)
+        print(f"[publish] 清理旧版本，仅保留：{', '.join(sorted(keep, key=_vkey, reverse=True))}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[publish] 清理旧版本失败：{exc}", file=sys.stderr)
+
     # 附带产物只归档，不登记进 manifest
     for extra in [e for e in args.extra.split(",") if e.strip()]:
         ep = Path(extra.strip()).resolve()
