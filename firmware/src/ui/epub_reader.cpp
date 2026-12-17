@@ -105,6 +105,36 @@ static bool find_attr(const char *start, const char *end, const char *attr, char
     return false;
 }
 
+/*
+ * 解压一个 ZIP 成员到 buf。
+ *
+ * 不能用 mz_zip_reader_extract_to_mem：它内部走的 to_callback 把
+ * tinfl_decompressor（约 11KB）摆在**栈上**；而本模块在 UI 任务里调用
+ * （任务栈 8192 字节）→ 一解压就栈溢出（真机表现：点开漫画立刻重启/打不开，
+ * 但同一份文件在主机上（8MB 栈）能正常打开 225 页）。
+ * 迭代器 API 的解压状态随 iterator 结构一起走 pZip->m_pAlloc（本模块指向 PSRAM），
+ * 栈上只剩几十字节。
+ */
+static bool extract_member_to_buf(int idx, void *buf, size_t n)
+{
+    mz_zip_reader_extract_iter_state *it =
+        mz_zip_reader_extract_iter_new(&s_zip, (mz_uint)idx, 0);
+    if (it == NULL) {
+        return false;
+    }
+    uint8_t *out = (uint8_t *)buf;
+    size_t done = 0;
+    while (done < n) {
+        size_t got = mz_zip_reader_extract_iter_read(it, out + done, n - done);
+        if (got == 0) {
+            break;
+        }
+        done += got;
+    }
+    bool ok = mz_zip_reader_extract_iter_free(it);
+    return ok && done == n;
+}
+
 static uint8_t *read_member(const char *name, size_t *out_len)
 {
     int idx = mz_zip_reader_locate_file(&s_zip, name, NULL, 0);
@@ -120,8 +150,8 @@ static uint8_t *read_member(const char *name, size_t *out_len)
     if (buf == NULL) {
         return NULL;
     }
-    if (!mz_zip_reader_extract_to_mem(&s_zip, idx, buf, n, 0)) {
-        free(buf);
+    if (!extract_member_to_buf(idx, buf, n)) {
+        heap_caps_free(buf);
         return NULL;
     }
     buf[n] = 0;
@@ -458,7 +488,7 @@ bool epub_render_page(int index)
         s_img_buf = nb;
         s_img_cap = n + 1;
     }
-    if (!mz_zip_reader_extract_to_mem(&s_zip, idx, s_img_buf, n, 0)) {
+    if (!extract_member_to_buf(idx, s_img_buf, n)) {
         fb_fill(0xFFFF);
         return false;
     }

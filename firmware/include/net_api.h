@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.46"  /* 修复录音状态卡死导致播放队列不消费（番茄钟提示音不响） */
+#define NET_FW_VERSION "1.0.47"  /* 漫画 EPUB 开不了：miniz 解压状态 12KB 在栈上（UI 任务栈 8KB）→ 改迭代器 API 走 PSRAM */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
