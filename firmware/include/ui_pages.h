@@ -142,6 +142,8 @@ const char *ui_pages_solve_result_text(void);
 /* 结果页模式：true = 拍照识物（标题改「识别结果」，隐藏追问 UI）；false = 拍题导学 */
 void ui_pages_set_result_identify(bool on);
 bool ui_pages_result_is_identify(void);
+/** 结果页底栏临时状态（如「正在思考…」；传空串恢复默认提示）。 */
+void ui_pages_solve_set_status(const char *text);
 
 /**
  * 语音播报状态行（解析结果页**底部菜单上方**，F4-4）。

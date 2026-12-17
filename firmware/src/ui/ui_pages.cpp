@@ -119,6 +119,7 @@ static void ui_cursor_render(ui_page_t page);
 static lv_obj_t *s_solve_title = NULL;   /* 题目/结果标题（解题步骤 / 识别结果） */
 static bool s_solve_identify = false;    /* true = 当前结果来自拍照识物 */
 static int s_voice_state = UI_VOICE_STATE_NONE;
+static char s_solve_status_text[32] = {0};  /* 临时状态（如「正在思考…」），优先于播报状态 */
 static lv_obj_t *s_solve_view = NULL;    /* 可滚动正文视口（与语音对话页同一种滚动方式） */
 static char s_solve_text[UI_SOLVE_TEXT_MAX];
 static char s_solve_md[UI_SOLVE_TEXT_MAX];
@@ -4961,7 +4962,9 @@ static const char *ui_solve_base_hint(void)
 static void ui_solve_hint_apply(void)
 {
     const char *text = ui_solve_base_hint();
-    if (s_voice_state == UI_VOICE_STATE_FETCHING) {
+    if (s_solve_status_text[0] != '\0') {
+        text = s_solve_status_text;
+    } else if (s_voice_state == UI_VOICE_STATE_FETCHING) {
         text = "正在获取语音…";
     } else if (s_voice_state == UI_VOICE_STATE_PLAYING) {
         text = "正在播报…";
@@ -4969,6 +4972,13 @@ static void ui_solve_hint_apply(void)
         text = "语音获取失败，请稍后重试";
     }
     ui_pages_set_page_hint(PAGE_SOLVE_RESULT, text);
+}
+
+void ui_pages_solve_set_status(const char *text)
+{
+    snprintf(s_solve_status_text, sizeof(s_solve_status_text), "%s",
+             (text != NULL) ? text : "");
+    ui_solve_hint_apply();
 }
 
 void ui_pages_set_voice_status(int state)
@@ -5079,6 +5089,7 @@ const char *ui_pages_solve_result_text(void)
 void ui_pages_set_solve_result(const char *markdown, const char *question)
 {
     s_voice_state = UI_VOICE_STATE_NONE;
+    s_solve_status_text[0] = '\0';
     ui_solve_set_body(markdown, question);
     ui_solve_hint_apply();
 }

@@ -47,6 +47,9 @@ static bool s_keyboard_return_to_pomodoro = false;
  * 为 true 时，在解析结果页长按退出直接回到原翻卡学习页（PAGE_CARD_STUDY），不回首页。
  */
 static bool s_solve_from_card = false;
+/* 当前语音会话是从拍题结果页「追问」进来的一串对话：后续每轮仍按 RESULT
+ * 上下文发（服务端据此把刚拍那道题的讲解一起带上）。 */
+static bool s_solve_follow = false;
 
 static ui_book_page_t s_current_book = PAGE_BOOKSHELF;
 static bool s_in_book = false;
@@ -389,6 +392,7 @@ void ui_router_go(ui_page_t page)
     /* 语音问答退出即清历史：下次进来是全新对话（也避免旧上下文串进新问题）。 */
     if (s_current == PAGE_VOICE && page != PAGE_VOICE) {
         ui_voice_chat_clear();
+        s_solve_follow = false;
     }
     if (page != PAGE_SOLVE_RESULT) {
         s_solve_from_card = false;
@@ -976,6 +980,8 @@ static void ui_handle_recording_gesture(ui_gesture_t gesture)
             ui_voice_chat_set_status("正在思考…");
         } else if (s_current == PAGE_CARD_STUDY) {
             ui_pages_card_set_status("正在思考…");
+        } else if (s_current == PAGE_SOLVE_RESULT) {
+            ui_pages_solve_set_status("正在思考…");
         }
         break;
     case GESTURE_UP:
@@ -985,6 +991,8 @@ static void ui_handle_recording_gesture(ui_gesture_t gesture)
             ui_voice_chat_set_status("");
         } else if (s_current == PAGE_CARD_STUDY) {
             ui_pages_card_set_status("");
+        } else if (s_current == PAGE_SOLVE_RESULT) {
+            ui_pages_solve_set_status("");
         }
         break;
     case GESTURE_LONG:
@@ -994,6 +1002,8 @@ static void ui_handle_recording_gesture(ui_gesture_t gesture)
             ui_voice_chat_set_status("");
         } else if (s_current == PAGE_CARD_STUDY) {
             ui_pages_card_set_status("");
+        } else if (s_current == PAGE_SOLVE_RESULT) {
+            ui_pages_solve_set_status("");
         }
         break;
     default:
@@ -1017,8 +1027,14 @@ static void ui_voice_enter(const char *page, const char *pack_id, const char *ca
     snprintf(ctx.card_id, sizeof(ctx.card_id), "%s", card_id != NULL ? card_id : "");
     if (page != NULL && strcmp(page, "VOICE") == 0) {
         snprintf(ctx.history, sizeof(ctx.history), "%s", ui_voice_chat_history());
+        if (s_solve_follow) {
+            /* 拍题追问的后续轮次仍按 RESULT 发，服务端会补上刚拍那道题。 */
+            snprintf(ctx.page, sizeof(ctx.page), "%s", "RESULT");
+        }
     }
     if (page != NULL && strcmp(page, "RESULT") == 0) {
+        s_solve_follow = true;
+        ui_voice_chat_clear();
         /* 拍题结果页追问：把刚讲过的解题内容带上去，否则云端只听到一句
          * 「那第二步呢」，根本不知道在问哪道题。按 UTF-8 边界截断。 */
         const char *md = ui_pages_solve_result_text();
@@ -1423,6 +1439,8 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
         ui_voice_chat_set_status("");
     } else if (s_current == PAGE_CARD_STUDY) {
         ui_pages_card_set_status("");
+    } else if (s_current == PAGE_SOLVE_RESULT) {
+        ui_pages_solve_set_status("");
     }
 
     if (s_last_biz == 4004) {
@@ -1473,7 +1491,8 @@ void ui_router_handle_net_reply(int32_t biz_code, char *payload, uint32_t len)
     if (nr_parse_solve_result(s_last_reply, s_last_reply_len, &res) == 0 &&
         res.status[0] != '\0') {
         bool from_card = s_voice_is_card || (strcmp(res.context_page, "card") == 0);
-        if (strcmp(res.context_page, "voice") == 0 || from_card) {
+        bool from_result = (strcmp(res.context_page, "result") == 0);
+        if (strcmp(res.context_page, "voice") == 0 || from_card || from_result) {
             /* 卡片追问也用气泡对话页展示（不再塞进粗糙的解题结果页）。
              * 卡片问答就是答疑 —— 和普通语音问答同一条路，没有「答对」这回事
              * （已学由翻看答案单独记，与问答解耦）。 */

@@ -746,10 +746,11 @@ class Router:
         history = str(payload.get("history") or "").strip()
         # 拍题结果页追问：新版固件会把刚讲过的内容放进 history；
         # 老固件没带时用服务端记的最近一次拍题结果兜底。
-        if context_page == "result" and not history:
+        if context_page == "result":
             last_md = self._last_solve.get(device_id, "")
-            if last_md:
-                history = "学生刚拍了一道题，之前的讲解结果如下：\n" + last_md
+            prefix = "学生刚拍了一道题，之前的讲解结果如下：\n"
+            if last_md and not history.startswith(prefix):
+                history = (prefix + last_md + ("\n\n" + history if history else ""))
 
         if not pcm_b64:
             raise RouterError("请求里没有音频", CODE_ASR, "没有听清，再说一次好吗")
