@@ -549,23 +549,6 @@ hal_status_t hal_camera_init(void)
         s->set_ae_level(s, 0);
     }
 
-    /* 清晰度：OV5640 锐度开到最大（level 3，对齐 ov5640.c set_sharpness 的寄存器写法）。
-     * 关闭自动锐度后写 0x5300~0x530c。 */
-    if (hal_i2c_acquire()) {
-        uint8_t v = 0;
-        if (cam_read_reg(0x5308, &v)) {
-            cam_write_reg(0x5308, (uint8_t)(v & ~0x40));
-        }
-        cam_write_reg(0x5300, 0x10);
-        cam_write_reg(0x5301, 0x10);
-        cam_write_reg(0x5302, 0x31);
-        cam_write_reg(0x5303, 0x30);
-        cam_write_reg(0x5309, 0x10);
-        cam_write_reg(0x530a, 0x10);
-        cam_write_reg(0x530b, 0x04);
-        cam_write_reg(0x530c, 0x06);
-        hal_i2c_release();
-    }
     s_initialized = true;
     Serial.printf("[%s] OV5640 AF ready, sensor addr=0x%02X, xclk=%dHz\n", TAG, s_sensor_addr,
                   (int)CAM_XCLK_HZ);
