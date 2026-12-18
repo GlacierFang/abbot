@@ -87,52 +87,94 @@ static void ota_page_render(char *out, size_t cap)
     out[0] = '\0';
     ota_get_status(&st);
 
-    /* 底部按钮跟着状态走：发现新版本 → 「开始升级」，其余 → 「检查更新」 */
-    ui_pages_ota_set_button_text(
-        (st.state == OTA_STATE_UPDATE_READY && st.has_update) ? "开始升级" : "检查更新");
+    /* 底部按钮文案与状态一一对应：忙时明确显示“正在…”，不可误以为还能再点。 */
+    const char *btn = "检查更新";
+    switch (st.state) {
+    case OTA_STATE_PRECHECK:
+        btn = "正在检查…";
+        break;
+    case OTA_STATE_CHECKING:
+        btn = "正在检查…";
+        break;
+    case OTA_STATE_DOWNLOADING:
+        btn = "正在下载…";
+        break;
+    case OTA_STATE_VERIFYING:
+        btn = "正在校验…";
+        break;
+    case OTA_STATE_WRITING:
+        btn = "正在写入…";
+        break;
+    case OTA_STATE_REBOOTING:
+        btn = "正在重启…";
+        break;
+    case OTA_STATE_UPDATE_READY:
+        if (st.has_update) {
+            btn = "立即升级";
+        }
+        break;
+    default:
+        break;
+    }
+    ui_pages_ota_set_button_text(btn);
 
     snprintf(line, sizeof(line), "当前版本：%s\n",
              (st.current_ver[0] != '\0') ? st.current_ver : "-");
     ota_append(out, cap, &off, line);
 
+    /* 只在确实有新版本时才展示“最新版本 + 更新说明”。 */
     if (st.has_update && st.latest_ver[0] != '\0') {
         snprintf(line, sizeof(line), "最新版本：%s\n", st.latest_ver);
-    } else {
-        snprintf(line, sizeof(line), "最新版本：暂无新版本\n");
-    }
-    ota_append(out, cap, &off, line);
-
-    char cl[OTA_CHANGELOG_MAX + 2];
-    ota_changelog_flat(st.changelog, cl, sizeof(cl));
-    if (cl[0] != '\0') {
-        snprintf(line, sizeof(line), "更新说明：%s\n", cl);
         ota_append(out, cap, &off, line);
+        char cl[OTA_CHANGELOG_MAX + 2];
+        ota_changelog_flat(st.changelog, cl, sizeof(cl));
+        if (cl[0] != '\0') {
+            snprintf(line, sizeof(line), "更新说明：%s\n", cl);
+            ota_append(out, cap, &off, line);
+        }
     }
 
-    if (st.state == OTA_STATE_UPDATE_READY) {
-        ota_append(out, cap, &off, "发现新版本，按「开始升级」确认安装\n");
-    } else if (st.state == OTA_STATE_PRECHECK) {
+    switch (st.state) {
+    case OTA_STATE_UPDATE_READY:
+        ota_append(out, cap, &off, "发现新版本，按「立即升级」确认安装\n");
+        break;
+    case OTA_STATE_PRECHECK:
         ota_append(out, cap, &off, "正在检查升级条件…\n");
-    } else if (st.state == OTA_STATE_CHECKING) {
+        break;
+    case OTA_STATE_CHECKING:
         ota_append(out, cap, &off, "正在检查更新…\n");
-    } else if (st.state == OTA_STATE_DOWNLOADING) {
-        snprintf(line, sizeof(line), "下载进度：%d%%\n", st.progress_pct);
+        break;
+    case OTA_STATE_DOWNLOADING:
+        snprintf(line, sizeof(line), "正在下载固件：%d%%\n", st.progress_pct);
         ota_append(out, cap, &off, line);
-    } else if (st.state == OTA_STATE_VERIFYING) {
+        break;
+    case OTA_STATE_VERIFYING:
         ota_append(out, cap, &off, "正在校验固件…\n");
-    } else if (st.state == OTA_STATE_REBOOTING) {
+        break;
+    case OTA_STATE_WRITING:
+        ota_append(out, cap, &off, "正在写入固件，请勿断电…\n");
+        break;
+    case OTA_STATE_REBOOTING:
         ota_append(out, cap, &off, "正在重启，请稍候…\n");
-    }
-
-    /* 时钟熔断（doc/04 §1.3）：查更新被 net 层拦下时，别显示笼统的
-     * 「网络连接失败」—— 换成「设备时间尚未校准」这句真正有用的提示 */
-    if (st.state == OTA_STATE_FAILED && st.result == OTA_ERR_NET &&
-        net_clock_is_unverified()) {
-        ota_append(out, cap, &off, ui_error_text(ERR_CLOCK_NEED_SYNC));
+        break;
+    case OTA_STATE_DONE:
+        if (st.message[0] != '\0') {
+            ota_append(out, cap, &off, st.message);
+            ota_append(out, cap, &off, "\n");
+        }
+        break;
+    case OTA_STATE_FAILED:
+        /* 时钟熔断（doc/04 §1.3）：查更新被 net 层拦下时，别显示笼统的
+         * 「网络连接失败」—— 换成「设备时间尚未校准」这句真正有用的提示 */
+        if (st.result == OTA_ERR_NET && net_clock_is_unverified()) {
+            ota_append(out, cap, &off, ui_error_text(ERR_CLOCK_NEED_SYNC));
+        } else if (st.message[0] != '\0') {
+            ota_append(out, cap, &off, st.message);
+        }
         ota_append(out, cap, &off, "\n");
-    } else if (st.message[0] != '\0') {
-        ota_append(out, cap, &off, st.message);
-        ota_append(out, cap, &off, "\n");
+        break;
+    default:
+        break;
     }
 }
 

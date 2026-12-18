@@ -746,17 +746,13 @@ static void ui_page_action(ui_page_t page)
         }
         break;
     case PAGE_OTA:
-        /* 进页已自动查过：发现新版本时按钮是「开始升级」（需确认才下载安装），
-         * 否则按钮是「检查更新」。 */
+        /* 进页已自动查过；按钮文案随状态变（立即升级 / 正在… / 检查更新）。
+         * 成功入队后不弹 toast——页面状态区 500ms 内会自己刷新显示进度。 */
         if (ui_ota_page_update_ready()) {
-            if (ui_ota_page_request_install()) {
-                ui_toast("开始升级…");
-            } else {
+            if (!ui_ota_page_request_install()) {
                 ui_toast("正在处理中，请稍候");
             }
-        } else if (ui_ota_page_request_check()) {
-            ui_toast("正在检查更新…");
-        } else {
+        } else if (!ui_ota_page_request_check()) {
             ui_toast("正在处理中，请稍候");
         }
         break;
