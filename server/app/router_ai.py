@@ -227,32 +227,6 @@ def _parse_identify_payload(raw: str) -> Dict[str, Any]:
     return data
 
 
-def _debug_save_image(kind: str, image_b64: str) -> None:
-    """诊断用：把最近一张上传的图存盘并打印基本统计（不看内容，只看是否像正常照片）。"""
-    try:
-        raw = base64.b64decode(image_b64, validate=True)
-        path = f"/tmp/abbot_last_{kind}.jpg"
-        with open(path, "wb") as fh:
-            fh.write(raw)
-        try:
-            from PIL import Image
-            import io as _io
-
-            im = Image.open(_io.BytesIO(raw))
-            im = im.convert("RGB")
-            small = im.resize((64, 48))
-            px = list(small.getdata())
-            mean = sum(sum(p) for p in px) / (len(px) * 3)
-            var = sum((sum(p) - mean * 3) ** 2 for p in px) / len(px)
-            print(
-                f"[{kind}] 图片 {len(raw)} 字节 {im.size} 均值={mean:.1f} 方差={var:.0f}"
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(f"[{kind}] 图片 {len(raw)} 字节，解码失败：{exc}")
-    except Exception as exc:  # noqa: BLE001
-        print(f"[{kind}] 图片诊断保存失败：{exc}")
-
-
 def _split_speech_segments(text: str, max_segments: int = 4, max_chars: int = 60):
     """把播报文本按句切成小段（每段一个 TTS 文件）。
 
@@ -594,7 +568,6 @@ class Router:
 
         if not image_b64:
             raise RouterError("请求里没有图片", CODE_PROFILE, "还没拍到题目，再拍一次试试")
-        _debug_save_image("solve", image_b64)
 
         # 配额预检：同会话追问不拦（它本来就不扣），其余拦在模型调用之前
         if not self._already_charged(device_id, session_id):
@@ -644,8 +617,6 @@ class Router:
         status = str(data.get("status") or "").strip().upper()
         if status not in ("NEED_DRAFT", "HINTING", "SOLVED"):
             status = "HINTING"
-        # 诊断：拍题时把模型判定与正文开头打进日志，方便对照“糊了/拍不全”到底是谁说的。
-        print(f"[solve] img_b64={len(image_b64)} status={status} md={str(data.get('display_markdown') or '')[:120]!r}")
         result: Dict[str, Any] = {
             "status": status,
             "display_markdown": str(data.get("display_markdown") or ""),
@@ -681,7 +652,6 @@ class Router:
         image_b64 = str(payload.get("image_b64") or "").strip()
         if not image_b64:
             raise RouterError("请求里没有图片", CODE_PROFILE, "还没拍到东西，再拍一次试试")
-        _debug_save_image("identify", image_b64)
 
         if self.effective_remaining(device_id) <= 0:
             raise RouterError(
