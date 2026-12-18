@@ -730,6 +730,9 @@ static void task_net_worker(void *arg)
      * （OTA 时 Stack canary 触发重启）。 */
     static char audio_rest[1200];
     static size_t audio_rest_off = 0;
+    /* 断点续传用：这段音频已经播掉了多少字节（文件偏移）。
+     * 0 = 整段从头下；>0 = 从这个偏移接着下（1.0.69）。 */
+    static uint32_t audio_resume_off = 0;
     uint32_t audio_gen = 0;
     audio_retry_state_t audio_retry = { 0, 0 };
 
@@ -774,9 +777,11 @@ static void task_net_worker(void *arg)
                 }
                 /* 边下边播（2026-12-16）：一段一个完整 WAV，边收边送功放；
                  * 中间段收口交给最后一段（is_last=false 时不卸 I2S）。 */
-                audio_fetch_result_t fr =
-                    net_stream_audio_to_speaker(audio_url, audio_gen, !has_next);
+                uint32_t next_resume = 0;
+                audio_fetch_result_t fr = net_stream_audio_to_speaker(
+                    audio_url, audio_gen, !has_next, audio_resume_off, &next_resume);
                 if (fr == AUDIO_FETCH_OK) {
+                    audio_resume_off = 0;
                     if (has_next) {
                         audio_url[0] = '\0';
                         audio_retry_start(&audio_retry, millis());
@@ -786,13 +791,28 @@ static void task_net_worker(void *arg)
                     }
                 } else if (fr == AUDIO_FETCH_ABORTED) {
                     audio_pending = false;
+                    audio_resume_off = 0;
                 } else if (audio_retry_on_failure(&audio_retry, fr, millis())) {
                     audio_pending = true;
-                    Serial.printf("[%s] 语音流式失败，第 %d 次尝试后重试\n",
-                                  TAG, audio_retry.attempts_done);
+                    /* next_resume > 0 → 这段能断点续传：下次只补尾巴，
+                     * 已播出去的部分不重播（听感上就没有「断一下」）。 */
+                    audio_resume_off = next_resume;
+                    if (next_resume > 0) {
+                        /* 续传只是补一小截，别再等 1~2 秒 */
+                        audio_retry.next_at_ms = millis();
+                    }
+                    Serial.printf("[%s] 语音流式失败，第 %d 次尝试后重试%s\n",
+                                  TAG, audio_retry.attempts_done,
+                                  next_resume > 0 ? "（断点续传）" : "");
                 } else {
                     audio_pending = false;
+                    audio_resume_off = 0;
                     Serial.printf("[%s] 语音流式失败，重试用尽\n", TAG);
+                    /* 可续传的那次失败没收口（怕把 I2S 卸了接不上），这里补收口；
+                     * 不可续传的失败函数里已经收口过了，别重复收口（会二次卸 I2S）。 */
+                    if (next_resume > 0) {
+                        hal_audio_request_stream_end(audio_gen, 1);
+                    }
                     ui_command_t vst = {};
                     vst.kind = UI_CMD_KIND_AUDIO_STATE;
                     vst.biz_code = UI_VOICE_STATE_FAILED;

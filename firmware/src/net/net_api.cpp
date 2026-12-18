@@ -1523,6 +1523,14 @@ static bool net_http_get(const char *url, uint8_t **out_body, uint32_t *out_len,
 }
 
 /**
+ * 流式读：连续多久没有新字节就判「链路卡死」（毫秒）。
+ * 原来 5s —— 隧道（SakuraFrp → 日本节点）抖动时经常被误判成截断，
+ * 而截断的代价是**整段作废、从头重播**（用户听到「断一下接着又播」）。
+ * 放宽到 10s：宁可多等几秒，也别把已经播出去的内容重播一遍。
+ */
+#define NET_STREAM_STALL_MS 10000u
+
+/**
  * 流式取音频并边收边送功放（「边下边播」，TTS 长句不整段等）。
  *
  * 语音链路只剩这一条：旧路径「整段 WAV 下到 PSRAM → 写 TF 卡 → 播文件」
@@ -1534,10 +1542,19 @@ static bool net_http_get(const char *url, uint8_t **out_body, uint32_t *out_len,
  *
  * 返回 AUDIO_FETCH_OK = 播完；AUDIO_FETCH_ABORTED = 被用户抢占（正常让位）；
  *      AUDIO_FETCH_NET_FAIL = 网络层失败（可重试）；AUDIO_FETCH_LOCAL_FAIL = 参数非法。
+ *
+ * 断点续传（1.0.69）：resume_offset > 0 表示「这段前面已经播掉了这么多字节，
+ * 从文件的这个偏移接着下」。截断时用 out_resume_offset 回报可续传的偏移，
+ * 调用方带着它重试 —— **已播出去的声音不重播**，链路上抖一下不会听感中断。
  */
 audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t voice_gen,
-                                                bool is_last_segment)
+                                                bool is_last_segment,
+                                                uint32_t resume_offset,
+                                                uint32_t *out_resume_offset)
 {
+    if (out_resume_offset != NULL) {
+        *out_resume_offset = 0;
+    }
     if (audio_url == NULL || audio_url[0] == '\0') {
         return AUDIO_FETCH_LOCAL_FAIL;
     }
@@ -1580,6 +1597,14 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
     client.print("X-Device-Id: ");
     client.print(net_device_id());
     client.print("\r\n");
+    if (resume_offset > 0) {
+        /* 断点续传：服务端 /api/v1/content/download 支持 Range（206 + Content-Range）。
+         * TTS 音频的 URL 是**内容寻址**的（路径里带 sha256），文件不会被改写，
+         * 所以从中间接着下是安全的 —— 接上后声音连续，不会把已播的部分重播一遍。 */
+        client.print("Range: bytes=");
+        client.print((unsigned long)resume_offset);
+        client.print("-\r\n");
+    }
     client.print("Connection: close\r\n\r\n");
 
     /* 读响应头到空行 */
@@ -1611,14 +1636,25 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
         return AUDIO_FETCH_NET_FAIL;
     }
     int status = atoi(head + 9);
-    if (status != 200) {
+    const bool want_range = (resume_offset > 0);
+    if (status != 200 && status != 206) {
         client.stop();
         Serial.printf("[%s] 流式音频 HTTP %d\n", NET_TAG, status);
+        return AUDIO_FETCH_NET_FAIL;
+    }
+    if (want_range && status != 206) {
+        /* 服务端没理 Range（当成整份重发）→ 这次响应是完整 WAV，
+         * 直接喂给功放会把已播的部分再播一遍。退回「整段重来」：
+         * out_resume_offset 保持 0，调用方下一次从头下。 */
+        client.stop();
+        Serial.printf("[%s] 断点续传不被支持（HTTP %d），退回整段重下\n", NET_TAG, status);
         return AUDIO_FETCH_NET_FAIL;
     }
 
     /* 取 Content-Length：判断流是否被截断（截断要重试而不是当成功） */
     long content_len = -1;
+    long range_start = -1;
+    long range_total = -1;
     {
         static const char kKey[] = "content-length:";
         for (const char *p = head; *p != 0; p++) {
@@ -1637,6 +1673,42 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
             }
         }
     }
+    /* Content-Range: bytes <start>-<end>/<total> —— 续传时用来核对
+     * 服务端是不是真的从我们要的那个字节开始给。 */
+    {
+        static const char kCr[] = "content-range:";
+        for (const char *p = head; *p != 0; p++) {
+            int k2 = 0;
+            for (; k2 < 14; k2++) {
+                char c = p[k2];
+                if (c == 0) break;
+                if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+                if (c != kCr[k2]) break;
+            }
+            if (k2 == 14) {
+                const char *q = p + 14;
+                while (*q == ' ') q++;
+                if (strncmp(q, "bytes", 5) == 0) {
+                    q += 5;
+                    while (*q == ' ') q++;
+                    range_start = strtol(q, NULL, 10);
+                    const char *slash = strchr(q, '/');
+                    if (slash != NULL) {
+                        range_total = strtol(slash + 1, NULL, 10);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if (want_range && range_start >= 0 && (uint32_t)range_start != resume_offset) {
+        /* 服务端给的起点跟我们要的不是一个字节 → 拼不上（接上去就是噪声）。 */
+        client.stop();
+        Serial.printf("[%s] 断点续传起点不符（要 %u，拿到 %ld）\n", NET_TAG,
+                      (unsigned)resume_offset, range_start);
+        return AUDIO_FETCH_NET_FAIL;
+    }
+    (void)range_total;
     /* 告诉音频任务：接下来 op=1 的 PCM 分块按顺序播。 */
     if (hal_audio_request_stream_begin(voice_gen) != HAL_OK) {
         client.stop();
@@ -1658,6 +1730,11 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
     size_t pcm_head_len = 0;
     size_t pcm_skip = 0;
     int hdr = 0;
+    if (want_range) {
+        /* 续传：请求的起点已经在 WAV 容器头之后，body 全是裸 PCM，
+         * 不用再找容器头（hdr=2 = 「续传来的裸数据」）。 */
+        hdr = 2;
+    } else {
     while ((hdr = nr_wav_find_pcm(pcm_head, pcm_head_len, &pcm_skip, NULL)) == 0 &&
            pcm_head_len < sizeof(pcm_head)) {
         int c = client.read();
@@ -1670,12 +1747,14 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
         }
         pcm_head[pcm_head_len++] = (uint8_t)c;
     }
+    }
     if (hdr == 0) {
         client.stop();
         return AUDIO_FETCH_NET_FAIL; /* 头没读全 / 连接断了 */
     }
     /* hdr == 1：pcm_head 前 pcm_skip 字节是容器头，丢掉；
-     * hdr < 0：不是 WAV / 头异常 → 已读的字节全是数据，从 0 开始送。 */
+     * hdr < 0：不是 WAV / 头异常 → 已读的字节全是数据，从 0 开始送；
+     * hdr == 2：续传 → body 本身就是裸 PCM。 */
     size_t pcm_feed = (hdr == 1) ? pcm_skip : 0;
 
     int16_t chunk[AUDIO_CHUNK_PCM_MAX];
@@ -1688,8 +1767,9 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
     /* 已经读进内存的 pcm_head 里，pcm_feed 之后的字节是数据 */
     size_t head_pos = pcm_feed;
     /* 流式读：客户端没数据时 read 立即返回 -1（不等），
-     * 所以这里用「连续 5s 没新字节」判网络超时，而不是依赖 read 阻塞。 */
-    while ((millis() - last) < 5000) {
+     * 所以这里用「连续 NET_STREAM_STALL_MS 没新字节」判链路卡死，而不是依赖 read 阻塞。
+     * 原来是 5s：隧道抖动常被误判成截断，而截断的代价是整段作废重播。 */
+    while ((millis() - last) < NET_STREAM_STALL_MS) {
         if (voice_gen != 0 && hal_voice_gen_get() != voice_gen) {
             aborted = true;
             break;
@@ -1734,17 +1814,39 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
     bool incomplete = false;
     if (!aborted && content_len > 0) {
         uint32_t expect_pcm = (uint32_t)content_len;
-        if (hdr == 1 && expect_pcm > pcm_skip) { expect_pcm -= (uint32_t)pcm_skip; }
+        /* 续传的 body 全是裸 PCM；整段时 body 含 WAV 容器头，要扣掉。 */
+        if (!want_range && hdr == 1 && expect_pcm > pcm_skip) {
+            expect_pcm -= (uint32_t)pcm_skip;
+        }
         if (total_bytes + 8u < expect_pcm) { incomplete = true; }
     }
-    /* 多段播报：中间段播完不收口（保持 I2S 连续），最后一段、被抢占或失败才收口。 */
+    /* 断点：文件里已经取到的字节数（= 容器头 + 已播 PCM）。
+     * 续传从这儿接着下 —— 已播出去的声音不重播，听感上就没有「断一下」。
+     * pending 那半个字节**故意不算进去**：它是半个样本，丢掉后从下一个整样本
+     * 边界续，16bit 才不会整体错位（错位就是噪声）。 */
+    uint32_t next_resume = 0;
+    if (incomplete && !aborted) {
+        uint32_t base = want_range ? resume_offset : 0u;
+        uint32_t head_bytes = (!want_range && hdr == 1) ? (uint32_t)pcm_skip : 0u;
+        next_resume = base + head_bytes + total_bytes;
+    }
+    const bool resumable = (incomplete && !aborted && next_resume > 0);
+    /* 多段播报：中间段播完不收口（保持 I2S 连续），最后一段、被抢占或失败才收口。
+     * **可续传时不收口** —— 收口会把 I2S 卸掉，续传的那段就没法无缝接上。 */
     const bool seg_failed = (total_bytes == 0 || incomplete);
-    if (is_last_segment || aborted || seg_failed) {
+    if (aborted || (seg_failed && !resumable) || (is_last_segment && !resumable)) {
         hal_audio_request_stream_end(voice_gen, 1);
+    }
+    if (resumable && out_resume_offset != NULL) {
+        *out_resume_offset = next_resume;
     }
     Serial.printf("[%s] 流式音频%d段结束：%u 字节%s%s\n", NET_TAG,
                   is_last_segment ? 1 : 0, (unsigned)total_bytes,
                   aborted ? "（被抢占）" : "", incomplete ? "（不完整，待重试）" : "");
+    if (resumable) {
+        Serial.printf("[%s] 断点续传：下次从第 %u 字节继续（已播 %u 字节）\n", NET_TAG,
+                      (unsigned)next_resume, (unsigned)total_bytes);
+    }
     if (aborted) {
         return AUDIO_FETCH_ABORTED;
     }

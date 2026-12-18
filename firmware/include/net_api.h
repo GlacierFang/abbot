@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.68"  /*摄像头初始化即SVGA（修拍照帧长不匹配）+天气改明文HTTP（不阻塞net）+砍掉epub漫画 */
+#define NET_FW_VERSION "1.0.69"  /*TTS断点续传：流式音频被截断后续着下（Range），已播部分不重播；链路卡死判据5s→10s */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。
@@ -429,9 +429,15 @@ bool net_weather_direct(char **out_json);
  *
  * 返回 AUDIO_FETCH_OK = 播完；AUDIO_FETCH_ABORTED = 被用户抢占（正常让位）；
  *      AUDIO_FETCH_NET_FAIL = 网络层失败（可重试）；AUDIO_FETCH_LOCAL_FAIL = 参数非法。
+ *
+ * 断点续传（1.0.69）：resume_offset > 0 = 这段前面已经播掉了这么多字节，
+ * 从文件的这个偏移接着下（服务端支持 Range）。截断时用 out_resume_offset 回报
+ * 可续传的偏移 —— 已播出去的声音不重播，链路抖一下不会听感中断。
  */
 audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t voice_gen,
-                                                bool is_last_segment);
+                                                bool is_last_segment,
+                                                uint32_t resume_offset,
+                                                uint32_t *out_resume_offset);
 
 
 /* ===================== 调度层（纯 C，可主机侧单测） ===================== */
