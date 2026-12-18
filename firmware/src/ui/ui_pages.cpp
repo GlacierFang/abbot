@@ -507,10 +507,12 @@ static bool s_af_timeout_shown = false;
 /* AF 是否已触发过（按需开合改造后，驱动可能要 2~3 秒才就绪）。 */
 static bool s_af_started = false;
 
-#define UI_AF_BOX_W_FOCUSING 180
-#define UI_AF_BOX_H_FOCUSING 130
-#define UI_AF_BOX_W_FOCUSED  120
-#define UI_AF_BOX_H_FOCUSED  90
+/* 对焦指示改成小取景标记（48x48）：之前 180x130 的大框看着像「取景框」，
+ * 学生以为框外不拍 → 稍微偏出就担心。上传本来是全幅 800x600，不裁剪。 */
+#define UI_AF_BOX_W_FOCUSING 48
+#define UI_AF_BOX_H_FOCUSING 48
+#define UI_AF_BOX_W_FOCUSED  40
+#define UI_AF_BOX_H_FOCUSED  40
 #define UI_AF_COLOR_FOCUSING lv_color_hex(0xEAB308)
 
 #define UI_AF_PREVIEW_CX 160
@@ -1279,7 +1281,7 @@ void ui_pages_camera_set_identify(bool on)
         lv_label_set_text(s_camera_title, on ? "拍照识物" : "拍题导学");
     }
     if (s_camera_tip != NULL) {
-        lv_label_set_text(s_camera_tip, on ? "把要认的东西放进取景框" : "把题目放进取景框，保持平稳");
+        lv_label_set_text(s_camera_tip, on ? "把物品完整放在画面内，保持平稳" : "把题目完整放在画面内，保持平稳");
     }
     if (s_camera_busy != NULL) {
         lv_label_set_text(s_camera_busy, on ? "正在识别…" : "正在识别题目…");
@@ -1326,17 +1328,16 @@ static void ui_af_apply_state(af_state_t st)
         lv_obj_set_style_border_color(s_af_box, UI_AF_COLOR_FOCUSING, 0);
         break;
     case AF_STATE_FOCUSED:
-        w = UI_AF_BOX_W_FOCUSED;
-        h = UI_AF_BOX_H_FOCUSED;
-        lv_obj_set_style_border_color(s_af_box, UI_C_ACCENT, 0);
-        break;
+        /* 合焦后不常驻大框：对焦提示只在“对焦中”闪现。 */
+        lv_obj_add_flag(s_af_box, LV_OBJ_FLAG_HIDDEN);
+        return;
     case AF_STATE_TIMEOUT:
-        lv_obj_set_style_border_color(s_af_box, UI_C_WARN, 0);
         if (!s_af_timeout_shown) {
             s_af_timeout_shown = true;
             ui_show_friendly_error(ERR_CAM_AF_FAIL);
         }
-        break;
+        lv_obj_add_flag(s_af_box, LV_OBJ_FLAG_HIDDEN);
+        return;
     default:
         lv_obj_add_flag(s_af_box, LV_OBJ_FLAG_HIDDEN);
         return;
