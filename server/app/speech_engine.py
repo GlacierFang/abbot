@@ -460,16 +460,25 @@ class SpeechEngine:
                 max_size=None,
                 open_timeout=self._timeout or cfg["timeout"],
             ) as ws:
+                # 官方事件顺序：先收 connected_success，再发 task_start。
+                # 之前连上就立刻发 task_start，continuous_sound 等参数会被忽略（实测）。
+                _ws_recv_json(ws)
                 header = {
                     "voice_setting": voice_setting,
                     "audio_setting": audio_setting,
                 }
-                ws.send(json.dumps({
+                start_payload = {
                     "event": "task_start",
                     "model": cfg["tts_model"],
                     "text_normalization_mode": "basic",
                     **header,
-                }, ensure_ascii=False))
+                }
+                # continuous_sound=true：模型侧不切分文本、连续推理，整句韵律自然；
+                # 默认 false 会切分并发推理 → 句中出现多段拼接停顿（"我能陪你（停）学各种（停）知识"）。
+                # 官方说明仅 speech-2.8-hd / speech-2.8-turbo 支持，其他模型不传。
+                if str(cfg["tts_model"]).strip() in ("speech-2.8-hd", "speech-2.8-turbo"):
+                    start_payload["continuous_sound"] = True
+                ws.send(json.dumps(start_payload, ensure_ascii=False))
                 deadline = time.time() + (self._timeout or cfg["timeout"]) + 30
                 while True:
                     if time.time() > deadline:

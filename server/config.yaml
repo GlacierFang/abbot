@@ -15,7 +15,7 @@ ai:
 speech:
   api_key: ''
   asr_model: asr-1.0
-  tts_model: speech-2.6-turbo
+  tts_model: speech-2.8-hd
   tts_voice: Chinese (Mandarin)_Warm_Girl
   tts_base_url: https://api-bj.minimaxi.com
   asr_language: zh
@@ -32,7 +32,7 @@ ota:
 reading:
   curfew_start: ''
   curfew_end: ''
-  daily_limit_min: 0
+  daily_limit_min: 60
 weather:
   city: 北京
   latitude: 39.9042
