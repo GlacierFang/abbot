@@ -29,9 +29,12 @@ static const char *TAG = "hal_power";
 #define MAX17043_REG_VCELL 0x02 /* 16 位，78.125µV/LSB */
 #define MAX17043_REG_SOC   0x04 /* 16 位，1/256 %/LSB */
 
-/* 低电判定阈值（doc/02 §3.6） */
-#define LOW_VOLT_THRESHOLD_MV 3400
-#define LOW_SOC_THRESHOLD     5
+/* 低电判定阈值（doc/02 §3.6）
+ * 只接 MAX17043、不接电池时芯片空载会读到 ~3.27V / SOC 0%，
+ * 旧阈值 3.4V(SOC<=5%) 会误判「电量耗尽」→ 开机 3 秒直接深睡（屏幕白屏卡住）。
+ * 改为 电压与 SOC 同时满足才触发，且阈值下探到锂电池过放临界 3.0V。 */
+#define LOW_VOLT_THRESHOLD_MV 3000
+#define LOW_SOC_THRESHOLD     2
 
 /* 无操作降功耗阈值 */
 #define IDLE_TO_DIM_MS   60000
@@ -165,7 +168,7 @@ hal_status_t hal_power_init(void)
         /* 低电保护（doc/02 §3.6）：电压持续低于 3.40V（SOC <= 5%）时
          * 提示 3 秒后强制深度睡眠，保护锂电池不过放。 */
         uint32_t mv = (uint32_t)(v * 1000.0f);
-        if (mv < LOW_VOLT_THRESHOLD_MV || soc <= LOW_SOC_THRESHOLD) {
+        if (mv < LOW_VOLT_THRESHOLD_MV && soc <= LOW_SOC_THRESHOLD) {
             ui_command_t cmd = {};
             cmd.kind = 1;
             snprintf(cmd.text, sizeof(cmd.text), "电量耗尽，请充电");
