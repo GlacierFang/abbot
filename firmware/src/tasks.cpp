@@ -725,9 +725,11 @@ static void task_net_worker(void *arg)
 
     bool audio_pending = false;
     char audio_url[256];
-    /* 多段播报：后面几段的 URL 列表（空格分隔）+ 读取位置。 */
-    char audio_rest[1200];
-    size_t audio_rest_off = 0;
+    /* 多段播报：后面几段的 URL 列表（空格分隔）+ 读取位置。
+     * ⚠ 必须 static：t_net 栈只有 12KB，1.0.63 放栈上把它顶爆了
+     * （OTA 时 Stack canary 触发重启）。 */
+    static char audio_rest[1200];
+    static size_t audio_rest_off = 0;
     uint32_t audio_gen = 0;
     audio_retry_state_t audio_retry = { 0, 0 };
 
