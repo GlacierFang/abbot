@@ -1,24 +1,24 @@
 ### build 目录内容
 total 51312
-drwxr-xr-x 12 runner runner     4096 Dec 18 14:01 .
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:00 ..
--rw-r--r--  1 runner runner  2083848 Dec 18 14:01 .sconsign311.dblite
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:01 FrameworkArduino
--rw-r--r--  1 runner runner    15104 Dec 18 14:01 bootloader.bin
--rw-r--r--  1 runner runner  3581248 Dec 18 14:01 firmware.bin
--rwxr-xr-x  1 runner runner 26867056 Dec 18 14:01 firmware.elf
--rw-r--r--  1 runner runner 15603301 Dec 18 14:01 firmware.map
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:01 lib30b
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:00 lib353
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:01 lib7aa
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:01 lib989
--rw-r--r--  1 runner runner  4327130 Dec 18 14:01 libFrameworkArduino.a
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:01 liba33
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:01 libc3a
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:01 libe70
-drwxr-xr-x  3 runner runner     4096 Dec 18 14:01 libf3b
--rw-r--r--  1 runner runner     3072 Dec 18 14:01 partitions.bin
-drwxr-xr-x  7 runner runner     4096 Dec 18 14:01 src
+drwxr-xr-x 12 runner runner     4096 Dec 18 14:19 .
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 ..
+-rw-r--r--  1 runner runner  2083377 Dec 18 14:19 .sconsign311.dblite
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 FrameworkArduino
+-rw-r--r--  1 runner runner    15104 Dec 18 14:19 bootloader.bin
+-rw-r--r--  1 runner runner  3581248 Dec 18 14:19 firmware.bin
+-rwxr-xr-x  1 runner runner 26867056 Dec 18 14:19 firmware.elf
+-rw-r--r--  1 runner runner 15603301 Dec 18 14:19 firmware.map
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 lib30b
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 lib353
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 lib7aa
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 lib989
+-rw-r--r--  1 runner runner  4327130 Dec 18 14:19 libFrameworkArduino.a
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 liba33
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 libc3a
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 libe70
+drwxr-xr-x  3 runner runner     4096 Dec 18 14:19 libf3b
+-rw-r--r--  1 runner runner     3072 Dec 18 14:19 partitions.bin
+drwxr-xr-x  7 runner runner     4096 Dec 18 14:19 src
 
 ### 收集到的产物
   bootloader.bin  15104 字节
