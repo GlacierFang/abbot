@@ -251,8 +251,8 @@ static void cam_restore_after_capture(void)
 {
     /* 联合检查实时预览开关：若抓拍期间用户已退出拍题页，直接切回 JPEG 待机 */
     if (s_preview_active && preview_pool_is_active()) {
-        cam_set_format(PIXFORMAT_RGB565, FRAMESIZE_SVGA);
-        cam_af_continuous();   /* 抓拍完回到预览：恢复持续对焦 */
+        /* 抓拍没有改过格式/分辨率，预览无需重设；只恢复持续对焦。 */
+        cam_af_continuous();
     } else {
         s_preview_active = false;
         cam_set_format(PIXFORMAT_JPEG, FRAMESIZE_HVGA);
@@ -622,26 +622,17 @@ hal_status_t hal_camera_capture_jpeg(uint8_t **out_jpg, size_t *out_len)
     /* 不在拍照前等 AF：实测每次都是 1500ms 超时且镜头仍在拉风箱，徒增 1.5 秒延迟。
      * 直接拍；取景期间的持续对焦仍保留。 */
 
-    /* 全程保持 RGB565（初始化格式），只把分辨率升到 SVGA，再用 fmt2jpg 压成 JPEG。
-       之前运行时切 PIXFORMAT_JPEG 在 OV5640 上不可靠，而且会再次破坏预览。 */
+    /* 全程保持 RGB565 + SVGA（初始化格式，预览也一直在跑），**抓拍时不再重设
+     * framesize、也不再丢 2 帧等 AE**：这两步会让拍照延迟 ~2.5 秒 —— 用户按下快门
+     * 后 UI 已冻结画面，但真正抓帧在 1~2 秒之后，期间手/纸一动，拍到的就是另一幅
+     * 画面（用户 2026-12-18 反馈「拍的是 1+1，识别成别的画面」）。
+     * 预览已持续自动曝光/对焦，直接取最新一帧即可。 */
     const uint32_t cap_t0 = millis();
-    s->set_framesize(s, FRAMESIZE_SVGA);
-
-    /* 丢弃前 2 帧缓冲，等自动曝光/白平衡稳定；抓第 3 帧。 */
     camera_fb_t *fb = NULL;
-    int frame_no = 0;
-    for (int attempt = 0; attempt < 30 && frame_no < 3; attempt++) {
-        camera_fb_t *f = esp_camera_fb_get();
-        if (f == NULL) {
-            delay(20);
-            continue;
-        }
-        if (frame_no < 2) {
-            esp_camera_fb_return(f); /* 丢弃 */
-            frame_no++;
-        } else {
-            fb = f;
-            frame_no++;
+    for (int attempt = 0; attempt < 10 && fb == NULL; attempt++) {
+        fb = esp_camera_fb_get();
+        if (fb == NULL) {
+            delay(10);
         }
     }
     if (fb == NULL) {
