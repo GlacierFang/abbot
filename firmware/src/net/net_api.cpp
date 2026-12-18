@@ -1752,6 +1752,14 @@ audio_fetch_result_t net_stream_audio_to_speaker(const char *audio_url, uint32_t
         client.stop();
         return AUDIO_FETCH_NET_FAIL; /* 头没读全 / 连接断了 */
     }
+    if (hdr < 0 && pcm_head_len > 0 && (pcm_head[0] == '{' || pcm_head[0] == '[')) {
+        /* 服务端回了 JSON 错误体而不是音频（老服务端是 HTTP 200 + JSON，
+         * 于是这里把 JSON 当裸 PCM 播了出去 —— 2026-12-18 实测：一声「咔」，
+         * 然后这一段就没声了）。现在判失败 → 走重试，绝不把错误体当音频播。 */
+        client.stop();
+        Serial.printf("[%s] 音频响应不是音频（服务端错误体），判失败\n", NET_TAG);
+        return AUDIO_FETCH_NET_FAIL;
+    }
     /* hdr == 1：pcm_head 前 pcm_skip 字节是容器头，丢掉；
      * hdr < 0：不是 WAV / 头异常 → 已读的字节全是数据，从 0 开始送；
      * hdr == 2：续传 → body 本身就是裸 PCM。 */

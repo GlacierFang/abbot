@@ -95,7 +95,12 @@ ERROR_TEXT = {
 
 
 def err(
-    code: int, detail: str = "", secret_hex: str = "", ts: str = "", user_msg: str = ""
+    code: int,
+    detail: str = "",
+    secret_hex: str = "",
+    ts: str = "",
+    user_msg: str = "",
+    status_code: int = 200,
 ) -> JSONResponse:
     """
     统一错误响应。
@@ -116,7 +121,7 @@ def err(
     body = json.dumps(
         {"code": code, "msg": text, "payload": ""}, ensure_ascii=False, separators=(",", ":")
     ).encode("utf-8")
-    resp = Response(content=body, media_type="application/json")
+    resp = Response(content=body, media_type="application/json", status_code=status_code)
     if secret_hex and ts:
         resp.headers["X-Resp-Signature"] = security.sign_response(ts, body, secret_hex)
     return resp
@@ -454,14 +459,14 @@ async def api_download(req: Request, token: str = ""):
     """统一签名资产流式下载。响应头含 `Content-Length` 与 `X-File-Sha256`。"""
     device_id = req.headers.get("X-Device-Id", "")
     if not device_id:
-        return err(CODE_SIGN, "缺少设备标识")
+        return err(CODE_SIGN, "缺少设备标识", status_code=400)
     secret = _device_secret(device_id)
     if not secret:
-        return err(CODE_UNREGISTERED, f"设备未登记：{device_id}")
+        return err(CODE_UNREGISTERED, f"设备未登记：{device_id}", status_code=401)
     try:
         rel_path = security.verify_token(token, device_id, secret)
     except security.SecurityError as exc:
-        return err(CODE_SIGN, str(exc))
+        return err(CODE_SIGN, str(exc), status_code=403)
 
     storage = get_storage()
     # 归属校验：即使设备拿着旧令牌，也不让它拿到指定给别人的内容。
@@ -489,7 +494,12 @@ async def api_download(req: Request, token: str = ""):
     # 用公共前缀判断包含关系：startswith 会把 /data/storage_evil
     # 误判为 /data/storage 的子路径（前缀相同但实际是兄弟目录）。
     if not target.is_file() or os.path.commonpath([str(root), str(target)]) != str(root):
-        return err(CODE_SIGN, f"资源不存在或路径非法：{rel_path}")
+        # **必须回非 200**：这个接口的正常响应是音频流（固件按「200 + WAV」播放）。
+        # 早先这里回的是 200 + JSON 错误体 → 固件把 JSON 当裸 PCM 播了出去
+        # （2026-12-18 实测：TTS 对 1 个字的尾段合成不出音频 → 这里回 4001 →
+        # 设备端收到 70 字节 JSON，播成一声「咔」，然后这段就没声了）。
+        # 回 404 后固件会判失败并重试（重试会再次触发按需合成，有机会补上）。
+        return err(CODE_SIGN, f"资源不存在或路径非法：{rel_path}", status_code=404)
 
     sha = hashlib.sha256(target.read_bytes()).hexdigest()
     size = target.stat().st_size

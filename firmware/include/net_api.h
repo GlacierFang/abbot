@@ -41,7 +41,7 @@ extern "C" {
 #define NET_OP_AUDIO   10 /* 下载一段语音音频（L-2 音频通道：拿到 URL → 下载 → 播放） */
 
 /** 固件版本号（心跳上报与 OTA 比对用）。 */
-#define NET_FW_VERSION "1.0.69"  /*TTS断点续传：流式音频被截断后续着下（Range），已播部分不重播；链路卡死判据5s→10s */
+#define NET_FW_VERSION "1.0.70"  /*1.0.69(TTS断点续传)+音频响应是JSON错误体时判失败重试，不再把错误体当PCM播 */
 
 /**
  * 网络请求（UI 核 / 相机任务 → 网络任务）。

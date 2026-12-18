@@ -227,6 +227,11 @@ def _parse_identify_payload(raw: str) -> Dict[str, Any]:
     return data
 
 
+# 一段的最小字数：低于这个长度的片段 TTS 合成不出音频（实测 1 个字返回空音频），
+# 所以要并进上一段，而不是单独成段。
+MIN_SEGMENT_CHARS = 2
+
+
 def _split_speech_segments(text: str, max_segments: int = 4, max_chars: int = 60):
     """把播报文本按句切成小段（每段一个 TTS 文件）。
 
@@ -260,7 +265,17 @@ def _split_speech_segments(text: str, max_segments: int = 4, max_chars: int = 60
             out.append(buf)
     if len(out) > max_segments:
         out = out[: max_segments - 1] + ["".join(out[max_segments - 1 :])]
-    return [s for s in out if s.strip()]
+    # 并掉太短的尾段（2026-12-18 实测）：回答最后只剩 1 个字时（如「好」），
+    # 这一段会单独成段 → MiniMax TTS 对 1 个字返回空音频
+    # （语音合成返回里没有音频数据，文本 1 字）→ 服务端没有文件可给 →
+    # 设备端拿不到这一段 → 播报断尾。合成不出音频的短片段，合并进上一段。
+    merged = []
+    for seg in out:
+        if merged and len(seg.strip()) < MIN_SEGMENT_CHARS:
+            merged[-1] = merged[-1] + seg
+        else:
+            merged.append(seg)
+    return [s for s in merged if s.strip()]
 
 
 # 语音播报要念的文本里不能有 Markdown 标记：屏幕渲染靠它们，朗读不需要。
@@ -892,6 +907,12 @@ class Router:
         # 播完自己取下一段；各段后台按序预热。段数上限 4，保证 URL 列表
         # 能塞进固件的 audio_urls[1024]（单条 URL 约 230 字节）。
         segments = _split_speech_segments(text)
+        # 太短的片段（1 个字）TTS 合成不出音频 → 不给它发 URL，
+        # 否则设备端会拿到一个 404 的音频地址。
+        segments = [s for s in segments if len(str(s or "").strip()) >= MIN_SEGMENT_CHARS]
+        if not segments:
+            result.setdefault("has_audio", False)
+            return
         urls = []
         try:
             for seg in segments:
