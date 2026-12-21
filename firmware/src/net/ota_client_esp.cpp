@@ -100,6 +100,15 @@ static void ota_copy(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
+/** 常驻提示（OTA 页一直显示的那一行，比如「未检测到电池…」）。空串 = 清掉。 */
+static void ota_set_hint(const char *hint)
+{
+    ota_lock();
+    ota_copy(g_status.hint, sizeof(g_status.hint), hint != NULL ? hint : "");
+    g_status.seq++;
+    ota_unlock();
+}
+
 static void ota_set_state(ota_state_t st, ota_result_t res, const char *msg)
 {
     ota_lock();
@@ -134,6 +143,7 @@ void ota_init(void)
         g_status.latest_ver[0] = '\0';
         g_status.changelog[0] = '\0';
         g_status.message[0] = '\0';
+        g_status.hint[0] = '\0';
         g_status.seq++;
     }
     ota_unlock();
@@ -528,12 +538,29 @@ static ota_result_t ota_run(void)
     /* ---- 1. 前置采样 ---- */
     ota_set_state(OTA_STATE_PRECHECK, OTA_OK, "正在检查升级条件…");
     int avg_mv = 0;
-    if (!ota_sample_battery(&avg_mv)) {
+    bool gauge_ok = ota_sample_battery(&avg_mv);
+    if (!gauge_ok) {
         /* 读不到电量计（没接 MAX17043 / I²C 不通）：按 USB 供电处理，跳过电量闸。
          * 旧逻辑直接判「前置不满足」—— 于是没接电量计的开发板永远没法 OTA，
          * 而且屏幕上显示的是「电量不足或信号太弱」，误导方向。 */
         Serial.printf("[%s] 读不到电量计，按 USB 供电继续（跳过电量闸）\n", TAG);
         avg_mv = OTA_MIN_BATTERY_MV;
+    }
+    /* 方案 A（2026-12-21）：只接了电量计、没装电池时 VCELL 悬空读到 ~3.27V，
+     * 老逻辑把它当「电量不足」拦下来 → 没电池的设备永远升不了级。
+     * 现在：读不到电量计、或读数低于 OTA_NO_BATTERY_MV → 当「没电池 / 仅 USB 供电」：
+     * **不拦升级**，只在升级页常驻一行「请接通外接供电、勿断电」的提示。
+     * 介于 OTA_NO_BATTERY_MV 与 OTA_MIN_BATTERY_MV 之间才算真·电量低 → 仍然拦。 */
+    ota_battery_state_t bat = ota_battery_state(gauge_ok ? avg_mv : OTA_MIN_BATTERY_MV);
+    if (!gauge_ok || bat == OTA_BAT_NONE) {
+        Serial.printf("[%s] 电量 %dmV → 按「未接电池 / USB 供电」处理：不拦升级，仅提示\n",
+                      TAG, avg_mv);
+        ota_set_hint("未检测到电池：升级请接通外接供电，全程勿断电");
+    } else {
+        ota_set_hint("");
+    }
+    if (bat == OTA_BAT_LOW) {
+        Serial.printf("[%s] 电池电量低：%dmV（门槛 %dmV）\n", TAG, avg_mv, OTA_MIN_BATTERY_MV);
     }
     int rssi = (int)net_wifi_get_rssi();
     if (!ota_precondition_ok(avg_mv, rssi)) {

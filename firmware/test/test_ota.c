@@ -264,6 +264,14 @@ static void test_precondition(void)
     CHECK(ota_precondition_ok(3700, -76) == false, "信号 -76dBm -> 拒绝");
     CHECK(ota_precondition_ok(3000, -90) == false, "低电弱信号 -> 拒绝");
 
+    /* 方案 A（2026-12-21）：没装电池（MAX17043 悬空 ~3.27V）不拦，只由页面提示；
+     * 3400..3599 才是真·电量低，仍然拦。 */
+    CHECK(ota_battery_state(3270) == OTA_BAT_NONE, "3270mV（未装电池悬空读数）-> 没电池");
+    CHECK(ota_battery_state(3400) == OTA_BAT_LOW, "3400mV -> 真低电");
+    CHECK(ota_battery_state(3600) == OTA_BAT_OK, "3600mV -> 够用");
+    CHECK(ota_precondition_ok(3270, -60) == true, "没电池/仅 USB -> 不拦升级");
+    CHECK(ota_precondition_ok(3400, -60) == false, "3400mV 真低电 -> 仍拦");
+
     /* 错误文案不得出现技术术语 */
     static const ota_result_t kAll[] = {
         OTA_OK,           OTA_ERR_NO_UPDATE,     OTA_ERR_PRECONDITION,

@@ -176,6 +176,13 @@ static void ota_page_render(char *out, size_t cap)
     default:
         break;
     }
+
+    /* 常驻提示：目前只有「未检测到电池：升级请接通外接供电，全程勿断电」。
+     * 不拦升级，只在页面一直挂着这一行（任何状态都显示）。 */
+    if (st.hint[0] != '\0') {
+        ota_append(out, cap, &off, st.hint);
+        ota_append(out, cap, &off, "\n");
+    }
 }
 
 void ui_ota_page_refresh(void)

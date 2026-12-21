@@ -48,6 +48,17 @@ extern "C" {
 #define OTA_MIN_BATTERY_MV 3600
 #define OTA_MIN_RSSI_DBM (-75)
 
+/**
+ * 「没装电池 / 只有 USB 供电」的判定线（mV）—— 2026-12-21 方案 A。
+ *
+ * 只接 MAX17043、不接电池时 VCELL 是悬空的，实测读到 ~3.27V（3.272V / SOC 0%）。
+ * 老逻辑「低于 OTA_MIN_BATTERY_MV 一律拦」会把这个读数当成「电量不足」，
+ * 于是没装电池的设备永远升不了级。
+ * 现在：低于这条线 → 当「没电池 / 仅 USB 供电」：**不拦升级**，页面只提示
+ * 「请接通外接供电、勿断电」；介于它和 OTA_MIN_BATTERY_MV 之间才算真·电量低 → 拦。
+ */
+#define OTA_NO_BATTERY_MV 3400
+
 /* ================= 结果码 ================= */
 
 typedef enum {
@@ -95,6 +106,7 @@ typedef struct {
     char latest_ver[24];
     char changelog[256];     /* 更新说明（原文） */
     char message[128];       /* 中文结果提示 */
+    char hint[96];           /* 常驻提示（目前只有「未检测到电池：请接通外接供电…」） */
 } ota_status_t;
 
 /* ================= 纯 C 校验原语（主机侧可测） ================= */
@@ -163,9 +175,20 @@ bool ota_header_value(const char *head, const char *name, char *out, size_t cap)
 bool ota_should_update(const char *cur, const char *latest);
 
 
+/** 电池状态分类（OTA 前置用，纯逻辑，主机侧可测）。 */
+typedef enum {
+    OTA_BAT_NONE = 0, /**< 没装电池 / 只有 USB 供电（读数低于 OTA_NO_BATTERY_MV）—— 不拦，只提示 */
+    OTA_BAT_LOW = 1,  /**< 有电池但电量低（OTA_NO_BATTERY_MV .. OTA_MIN_BATTERY_MV）—— 拦 */
+    OTA_BAT_OK = 2,   /**< 电压够（>= OTA_MIN_BATTERY_MV）—— 放行 */
+} ota_battery_state_t;
+
+/** 按平均电压把电池分成「没电池 / 真低电 / 够用」三档。 */
+ota_battery_state_t ota_battery_state(int avg_mv);
+
 /**
- * 升级前置条件：平均电压 >= OTA_MIN_BATTERY_MV 且 RSSI >= OTA_MIN_RSSI_DBM。
+ * 升级前置条件：电池不是「真低电」且 RSSI >= OTA_MIN_RSSI_DBM。
  * 不满足时 UI 给温和中文提示，不启动 OTA。
+ * 注意：OTA_BAT_NONE（没装电池/仅 USB）**算满足** —— 只由页面提示，不拦。
  */
 bool ota_precondition_ok(int avg_mv, int rssi_dbm);
 

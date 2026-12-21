@@ -298,9 +298,22 @@ bool ota_header_value(const char *head, const char *name, char *out, size_t cap)
     return false;
 }
 
+ota_battery_state_t ota_battery_state(int avg_mv)
+{
+    /* 低于「没电池」线：MAX17043 悬空读数（~3.27V）→ 当 USB 供电，放行（页面另给提示）。 */
+    if (avg_mv < OTA_NO_BATTERY_MV) {
+        return OTA_BAT_NONE;
+    }
+    /* 有电池但不到门槛 → 真·电量低，拦。 */
+    if (avg_mv < OTA_MIN_BATTERY_MV) {
+        return OTA_BAT_LOW;
+    }
+    return OTA_BAT_OK;
+}
+
 bool ota_precondition_ok(int avg_mv, int rssi_dbm)
 {
-    if (avg_mv < OTA_MIN_BATTERY_MV) {
+    if (ota_battery_state(avg_mv) == OTA_BAT_LOW) {
         return false;
     }
     if (rssi_dbm < OTA_MIN_RSSI_DBM) {
