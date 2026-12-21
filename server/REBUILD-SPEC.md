@@ -71,7 +71,7 @@
 | 能力 | 端点 | 模型 |
 |---|---|---|
 | 文本 | `/v1/text/chatcompletion_v2`（或 `/v1/chat/completions`） | `MiniMax-M2.5` / `MiniMax-M3.1-Flash` |
-| 视觉（拍题） | `/v1/text/chatcompletion_v2`（**必须** v2） | `MiniMax-M3` / `MiniMax-M3.1-Flash` |
+| 视觉（拍题） | `/v1/text/chatcompletion_v2`（**必须** v2） | `MiniMax-M3.1-Flash`（2026-12-22 起统一；只接受 `thinking.type=adaptive`） |
 | ASR | `/v1/speech_to_text`（multipart/form-data，语言走 `language` 请求头） | `asr-1.0` |
 | TTS | `/v1/t2a_v2`（返回 hex 字符串，`response_format: hex`） | `speech-02-hd` + `male-qn-qingse` |
 
@@ -115,7 +115,7 @@ ai:
   base_url: "https://api.minimaxi.com"
   api_key: ""              # 空则读环境变量 MINIMAX_API_KEY
   text_model: "MiniMax-M3.1-Flash"
-  vision_model: "MiniMax-M3"
+  vision_model: "MiniMax-M3.1-Flash"
   timeout_seconds: 60
 speech:
   api_key: ""              # 空则回落 ai.api_key
@@ -390,7 +390,7 @@ def get_router() -> Router:
   - 首次成功返回扣 1 次；
   - **同 `solve_session_id` 的追问不再扣**（`charged_sessions` 去重，跨轮次持久化）；
   - 配额用尽 → `RouterError(code=CODE_QUOTA, user_msg="今天的深度导学次数用完啦，明天再来")`。
-- 视觉调用：图片以 base64 内联传给 `chatcompletion_v2` 的 `MiniMax-M3`；
+- 视觉调用：图片以 base64 内联传给 `chatcompletion_v2` 的 `MiniMax-M3.1-Flash`；
   要求模型返回**严格 JSON**，解析失败 → `RouterError(code=CODE_UPSTREAM)`。
   模型不可用（`base_resp.status_code != 0`）→ 同样映射 5001。
 - 出错文案走 `main.py` 的 `ERROR_TEXT`，模块只管 `code` 和 `user_msg`。

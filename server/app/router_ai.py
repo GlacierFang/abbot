@@ -451,11 +451,12 @@ class Router:
         # 只在意「短回答」的调用（识物）显式限长：不写就吃服务端默认，白花钱。
         if max_tokens is not None and max_tokens > 0:
             body["max_tokens"] = int(max_tokens)
-        # M3 默认会先吐一段“思考”再给正文。限长很小时思考会把额度吃光，
-        # 正文变成空串（实测：max_tokens=220 时识物返回空内容）。
-        # 只在意短答案的调用直接关掉思考。
+        # 2026-12-22：统一 MiniMax-M3.1-Flash —— 它只接受 adaptive
+        # （thinking.type="disabled" 会返回 2013 requires adaptive thinking），
+        # 所以“少思考”改用 reasoning.effort=low 实现，正文同样不带思考内容。
+        body["thinking"] = {"type": "adaptive"}
         if disable_thinking:
-            body["thinking"] = {"type": "disabled"}
+            body["reasoning"] = {"effort": "low"}
         try:
             with httpx.Client(timeout=timeout, trust_env=False) as client:
                 resp = client.post(
@@ -603,7 +604,7 @@ class Router:
             f"学生口述：{voice_text or '（学生没有说话）'}\n"
             "请按四步脚手架回答，只输出 JSON。"
         )
-        vision_model = str(settings.section("ai").get("vision_model") or "MiniMax-M3")
+        vision_model = str(settings.section("ai").get("vision_model") or "MiniMax-M3.1-Flash")
         # 模型偶尔不吐纯 JSON（实测会夹带解释文字）—— 加严提示**重试一次**，
         # 别让一次模型抖动把学生的题目打回 5001。
         data: Optional[Dict[str, Any]] = None
@@ -673,7 +674,7 @@ class Router:
                 "今天的次数用完了", CODE_QUOTA, "今天的次数用完啦，明天再来"
             )
 
-        vision_model = str(settings.section("ai").get("vision_model") or "MiniMax-M3")
+        vision_model = str(settings.section("ai").get("vision_model") or "MiniMax-M3.1-Flash")
         data: Optional[Dict[str, Any]] = None
         last_error: Optional[RouterError] = None
         user_text = "请识别这张图片里的主体。"
@@ -683,8 +684,8 @@ class Router:
                 user_text,
                 image_b64=image_b64,
                 model=vision_model,
-                max_tokens=220,  # 三行 JSON 足够；默认上限太大，白花钱
-                disable_thinking=True,  # 否则思考把额度吃光，正文为空
+                max_tokens=600,  # 三行 JSON 足够；但 M3.1 思考占 token 预算，220 会把正文挤空
+                disable_thinking=True,  # 走 reasoning.effort=low，尽量少思考
             )
             try:
                 data = _parse_identify_payload(raw)

@@ -37,7 +37,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "base_url": "https://api.minimaxi.com",
         "api_key": "",
         "text_model": "MiniMax-M3.1-Flash",
-        "vision_model": "MiniMax-M3",
+        "vision_model": "MiniMax-M3.1-Flash",
         "timeout_seconds": 60,
     },
     "speech": {
