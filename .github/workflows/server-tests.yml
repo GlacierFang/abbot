@@ -19,7 +19,7 @@ jobs:
           python-version: "3.12"
 
       - name: 装依赖
-        run: pip install httpx pyyaml
+        run: pip install cryptography httpx pyyaml
 
       # 安全向量闸门是「端云加密信封」这条不变式的地基：
       # 改 app/security.py 而不同步 vectors.json → 这里必报 FAIL。
