@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 贡献与反馈方式
+    url: https://github.com/GlacierFang/abbot/blob/main/CONTRIBUTING.md
+    about: 本项目公开代码供查看、审计与自行修改，不接受代码 PR；反馈请用上面的模板

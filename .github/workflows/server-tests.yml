@@ -1,0 +1,41 @@
+name: 服务端单测
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  server-tests:
+    name: 服务端离线单测
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 装依赖
+        run: pip install httpx pyyaml
+
+      # 安全向量闸门是「端云加密信封」这条不变式的地基：
+      # 改 app/security.py 而不同步 vectors.json → 这里必报 FAIL。
+      - name: 安全向量（16 项）
+        run: PYTHONPATH=server python3 server/tests/test_security_vectors.py
+
+      - name: 其余离线单测
+        run: |
+          set -e
+          for t in test_schedule_normalize test_panel_feedback test_voice_card_context \
+                   test_dissect test_assignments test_city_data test_weather_city test_weather; do
+            echo "── $t"
+            PYTHONPATH=server python3 server/tests/$t.py
+          done
+
+      # e2e（test_e2e_flow.py，40 项）需要真实网关 + 真实模型密钥，
+      # CI 里跑不了 → 在自托管 runner 上跑，命令见 README「测试」。
+      - name: 提示 e2e 需自托管环境
+        run: echo "e2e 需真实网关与模型密钥，见 README「测试」章节"

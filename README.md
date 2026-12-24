@@ -1,5 +1,10 @@
 # abbot · 学科盒子
 
+![固件构建](https://github.com/GlacierFang/abbot/actions/workflows/firmware-build.yml/badge.svg)
+![许可证](https://img.shields.io/badge/license-abbot%201.0-lightgrey)
+![固件平台](https://img.shields.io/badge/firmware-ESP32--S3%20%2B%20LVGL%208.3-orange?logo=espressif)
+![服务端](https://img.shields.io/badge/gateway-FastAPI%20%2B%20Raspberry%20Pi-blue?logo=raspberrypi)
+
 **一台装在书桌上的学习终端 —— 拍一道题，它讲给你听；摘一册书，它陪你读。**
 
 面向自主学习的**本地优先、云端增强**型随身学习终端。
