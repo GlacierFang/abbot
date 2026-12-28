@@ -2559,8 +2559,10 @@ static void ui_build_ota(lv_obj_t *content)
 
 /* ===================== 学科卡片：公开接口 ===================== */
 
-/* 进度文件读改写缓冲：4 个包 × 几十张卡也放得下（原来 1024 会截断 JSON）。 */
-#define UI_PROGRESS_BUF 4096
+/* 进度文件读改写缓冲（PSRAM）：一条记录约 38 字节，16KB 能存 ~430 条。
+ * 1.0.72 从 4096 抬上来：4096 只够约 100 条，而每周一包的卡量（48~56 张）两份就逼近上限；
+ * 满了以后 card_progress_mark_learned 静默失败（已学不再记录），列表读到的还是截断 JSON。 */
+#define UI_PROGRESS_BUF 16384
 
 /* 读某个学科包的 meta.json：取中文显示名和卡片总数（card_count）。 */
 static bool ui_subject_meta_read(const char *pack_id, char *name_out, size_t name_cap, int *count_out)
