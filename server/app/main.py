@@ -1418,16 +1418,21 @@ async def _review_cards_from_page_image(jpeg: bytes) -> List[Dict[str, Any]]:
     raise last_exc or RouterError("整理失败")
 
 
-async def _review_cards_from_scanned_pdf(raw: bytes) -> List[Dict[str, Any]]:
+async def _review_cards_from_scanned_pdf(raw: bytes, progress=None) -> List[Dict[str, Any]]:
     """扫描版 PDF → 逐页渲染 → 看图出卡 → 合并去重。"""
     pages = await run_in_threadpool(_review_render_pdf_pages, raw)
     sem = asyncio.Semaphore(2)
+    total = len(pages)
 
-    async def one(page: bytes) -> List[Dict[str, Any]]:
+    async def one(page: bytes, index: int) -> List[Dict[str, Any]]:
         async with sem:
+            if progress:
+                progress(f"第 {index + 1}/{total} 页在看图整理…")
             return await _review_cards_from_page_image(page)
 
-    results = await asyncio.gather(*[one(p) for p in pages], return_exceptions=True)
+    results = await asyncio.gather(
+        *[one(p, i) for i, p in enumerate(pages)], return_exceptions=True
+    )
     cards: List[Dict[str, Any]] = []
     errors: List[BaseException] = []
     for item in results:
@@ -1569,6 +1574,35 @@ def _review_pack_ids(base: str, count: int) -> List[str]:
     return [f"{base}-{i + 1}" for i in range(count)]
 
 
+# ================================================================ 复习卡上传任务
+#
+# 为什么改成异步任务：扫描件一页一次模型调用，整套要几分钟；
+# 走隧道/nginx 的**长连接**会被中途掐断（浏览器收到 502 Bad Gateway）。
+# 现在：POST 立刻返回 job_id → 前端每几秒轮询一次进度。
+
+_REVIEW_JOBS: Dict[str, Dict[str, Any]] = {}
+REVIEW_JOB_TTL = 3600
+
+
+def _review_job_new(total_files: int) -> str:
+    now = time.time()
+    for key in [
+        k for k, v in _REVIEW_JOBS.items() if now - float(v.get("created", 0)) > REVIEW_JOB_TTL
+    ]:
+        _REVIEW_JOBS.pop(key, None)
+    job_id = "job-" + secrets.token_hex(6)
+    _REVIEW_JOBS[job_id] = {
+        "state": "running",
+        "progress": f"已接收 {total_files} 个文件，准备中…",
+        "msg": "",
+        "card_count": 0,
+        "data": None,
+        "error": "",
+        "created": now,
+    }
+    return job_id
+
+
 @app.post("/admin/api/review/upload")
 async def admin_review_upload(
     req: Request,
@@ -1577,7 +1611,7 @@ async def admin_review_upload(
     title: str = Form(""),
     device_id: str = Form(""),
 ):
-    """上传 PDF/图片 → 自动提炼复习卡 → 打包并下发（无需人工校对）。"""
+    """上传 PDF/图片 → 后台整理复习卡（立刻返回 job_id，前端轮询进度）。"""
     if (fail := _require_session(req)):
         return fail
     if (fail := _require_csrf(req)):
@@ -1594,10 +1628,7 @@ async def admin_review_upload(
     if device_id and not get_storage().get_device(device_id):
         return JSONResponse({"ok": False, "msg": "这台设备还没登记"}, status_code=404)
 
-    texts: List[str] = []
-    names: List[str] = []
-    direct_cards: List[Dict[str, Any]] = []
-    scanned_notes: List[str] = []
+    payloads: List[Tuple[str, str, bytes]] = []
     for f in files:
         fname = f.filename or "file"
         suffix = Path(fname).suffix.lower()
@@ -1617,7 +1648,106 @@ async def admin_review_upload(
             )
         if not raw:
             continue
+        payloads.append((fname, suffix, raw))
+    if not payloads:
+        return JSONResponse({"ok": False, "msg": "文件是空的"}, status_code=400)
+
+    job_id = _review_job_new(len(payloads))
+    asyncio.create_task(_review_job_run(job_id, payloads, subject, title, device_id))
+    return JSONResponse(
+        {"ok": True, "job_id": job_id, "msg": "已开始整理，正在后台处理…"}, status_code=202
+    )
+
+
+@app.get("/admin/api/review/job/{job_id}")
+async def admin_review_job(req: Request, job_id: str):
+    """轮询上传任务的进度/结果。"""
+    if (fail := _require_session(req)):
+        return fail
+    job = _REVIEW_JOBS.get(job_id)
+    if not job:
+        return JSONResponse({"ok": False, "msg": "任务不存在或已过期"}, status_code=404)
+    return JSONResponse(
+        {
+            "ok": True,
+            "data": {
+                "job_id": job_id,
+                "state": job.get("state", "running"),
+                "progress": job.get("progress", ""),
+                "msg": job.get("msg", ""),
+                "card_count": job.get("card_count", 0),
+                "result": job.get("data"),
+                "error": job.get("error", ""),
+            },
+        }
+    )
+
+
+async def _review_job_run(
+    job_id: str,
+    payloads: List[Tuple[str, str, bytes]],
+    subject: str,
+    title: str,
+    device_id: str,
+) -> None:
+    """后台跑上传任务，把进度/结果写回任务表。"""
+    job = _REVIEW_JOBS.get(job_id)
+    if job is None:
+        return
+
+    def progress(text: str) -> None:
+        job["progress"] = text
+
+    try:
+        body, status = await _review_process_upload(
+            payloads, subject, title, device_id, progress=progress
+        )
+    except Exception as exc:  # noqa: BLE001
+        job.update(
+            {
+                "state": "error",
+                "error": f"{type(exc).__name__}: {exc}",
+                "msg": f"生成失败：{type(exc).__name__}: {exc}",
+            }
+        )
+        return
+    if body.get("ok"):
+        data = body.get("data") or {}
+        job.update(
+            {
+                "state": "done",
+                "msg": body.get("msg", "已生成"),
+                "card_count": int(data.get("card_count", 0) or 0),
+                "data": data,
+                "progress": "完成",
+            }
+        )
+    else:
+        job.update(
+            {
+                "state": "error",
+                "error": body.get("msg", "生成失败"),
+                "msg": body.get("msg", "生成失败"),
+            }
+        )
+
+
+async def _review_process_upload(
+    payloads: List[Tuple[str, str, bytes]],
+    subject: str,
+    title: str,
+    device_id: str,
+    progress=None,
+) -> Tuple[Dict[str, Any], int]:
+    """真正干活的地方：提取 → 出卡 → 打包下发。返回 (响应体, HTTP 状态码)。"""
+    texts: List[str] = []
+    names: List[str] = []
+    direct_cards: List[Dict[str, Any]] = []
+    scanned_notes: List[str] = []
+    for fname, suffix, raw in payloads:
         names.append(fname)
+        if progress:
+            progress(f"{fname}：识别中…")
         try:
             if suffix in review_cards.REVIEW_IMAGE_SUFFIXES:
                 text = await _review_ocr_image(raw, suffix)
@@ -1626,7 +1756,7 @@ async def admin_review_upload(
                 layer = await _review_pdf_text_layer(raw)
                 if len(layer) < REVIEW_PDF_TEXT_LAYER_MIN:
                     try:
-                        page_cards = await _review_cards_from_scanned_pdf(raw)
+                        page_cards = await _review_cards_from_scanned_pdf(raw, progress=progress)
                     except (BookCleanError, RouterError) as exc:
                         # 看图出卡失败 → 退路：逐页 OCR 转文字，再走文字路径
                         print(f"[review] {fname}：看图出卡失败，改走逐页转写：{exc}")
@@ -1641,11 +1771,9 @@ async def admin_review_upload(
             else:
                 text = await run_in_threadpool(clean_content, raw, suffix)
         except BookCleanError as exc:
-            return JSONResponse({"ok": False, "msg": f"{fname}：{exc}"}, status_code=400)
+            return {"ok": False, "msg": f"{fname}：{exc}"}, 400
         except RouterError as exc:
-            return JSONResponse(
-                {"ok": False, "msg": f"识别 {fname} 失败：{exc}"}, status_code=502
-            )
+            return {"ok": False, "msg": f"识别 {fname} 失败：{exc}"}, 502
         text = str(text or "").strip()
         if text == "【无文字】":
             text = ""
@@ -1662,15 +1790,15 @@ async def admin_review_upload(
         source_text = "\n".join(scanned_notes)
     else:
         if len(source_text) < REVIEW_MIN_TEXT_CHARS:
-            return JSONResponse(
+            return (
                 {
                     "ok": False,
                     "msg": "没提取到足够文字 —— 可能是扫描件或图片不清晰，换清晰点的图/PDF 再试",
                 },
-                status_code=400,
+                400,
             )
         if len(source_text) > review_cards.MAX_SOURCE_CHARS:
-            return JSONResponse(
+            return (
                 {
                     "ok": False,
                     "msg": (
@@ -1678,16 +1806,14 @@ async def admin_review_upload(
                         f"{review_cards.MAX_SOURCE_CHARS} 字）—— 请分两次上传"
                     ),
                 },
-                status_code=400,
+                400,
             )
         try:
             cards = await _review_generate_cards(source_text)
         except RouterError as exc:
-            return JSONResponse({"ok": False, "msg": f"整理失败：{exc}"}, status_code=502)
+            return {"ok": False, "msg": f"整理失败：{exc}"}, 502
         except ValueError:
-            return JSONResponse(
-                {"ok": False, "msg": "整理结果格式不对，请再传一次试试"}, status_code=502
-            )
+            return {"ok": False, "msg": "整理结果格式不对，请再传一次试试"}, 502
 
     subject = review_cards.infer_subject(source_text, names, subject)
     title = review_cards.infer_title(names, title)
@@ -1695,9 +1821,7 @@ async def admin_review_upload(
         now = datetime.now()
         title = f"{now.month}月{now.day}日"
     if not cards:
-        return JSONResponse(
-            {"ok": False, "msg": "没有提炼出有效卡片 —— 换一份资料试试"}, status_code=400
-        )
+        return {"ok": False, "msg": "没有提炼出有效卡片 —— 换一份资料试试"}, 400
 
     splits = review_cards.split_packs(cards)
     stamp = _review_stamp()
@@ -1726,7 +1850,7 @@ async def admin_review_upload(
                 device_id=device_id,
             )
         except PackBuildError as exc:
-            return JSONResponse({"ok": False, "msg": f"打包失败：{exc}"}, status_code=400)
+            return {"ok": False, "msg": f"打包失败：{exc}"}, 400
         created.append(
             {
                 "pack_id": pack_ids[idx],
@@ -1737,7 +1861,7 @@ async def admin_review_upload(
 
     total = sum(c["card_count"] for c in created)
     print(f"[review] 上传 {len(names)} 个文件 → {subject}·{title}：{total} 张卡，{len(created)} 个包")
-    return JSONResponse(
+    return (
         {
             "ok": True,
             "msg": f"已生成 {total} 张复习卡，并下发到设备",
@@ -1749,7 +1873,8 @@ async def admin_review_upload(
                 "subject": subject,
                 "packs": created,
             },
-        }
+        },
+        200,
     )
 
 

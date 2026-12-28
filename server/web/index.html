@@ -832,18 +832,28 @@ async function uploadReview(){
   for(const f of fs) fd.append('files', f);
   fd.append('subject', ($('rvSubject').value || '').trim());
   fd.append('title', ($('rvTitle').value || '').trim());
-  const ctl = new AbortController();
-  const timer = setTimeout(()=>ctl.abort(), 20*60*1000);
   const tok = localStorage.getItem('sg_token');
   const headers = {'X-Requested-With':'XMLHttpRequest'};
   if(tok) headers['X-Session'] = tok;
   btn.dataset.label = '生成并下发'; btn.disabled = true; btn.classList.add('busy'); btn.textContent = '⟳ 正在识别并整理…';
-  show($('rvMsg'), '正在上传、识别文字并整理复习卡（可能要等一会儿）…', '');
+  show($('rvMsg'), '正在上传文件…', '');
   try{
-    const r = await fetch('admin/api/review/upload', {method:'POST', headers:headers, credentials:'same-origin', body:fd, signal:ctl.signal});
+    const r = await fetch('admin/api/review/upload', {method:'POST', headers:headers, credentials:'same-origin', body:fd});
     let j = null; try { j = await r.json(); } catch(e){ j = {ok:false, msg:'服务器返回异常（HTTP '+r.status+'）'}; }
     if(r.status === 401) sessionLost();
-    if(j.ok){
+    if(j.ok && j.job_id){
+      // 后台任务：轮询进度（扫描件一页一次模型调用，整套要几分钟）
+      const done = await pollReviewJob(j.job_id);
+      if(done.ok){
+        btn.classList.remove('busy'); btn.classList.add('ok'); btn.textContent = '✓ 已生成 ' + (done.card_count||0) + ' 张卡';
+        show($('rvMsg'), done.msg || '已生成并下发', 'ok');
+        $('rvFiles').value = '';
+        await loadPacks(); loadStatus();
+      } else {
+        btn.classList.remove('busy'); btn.classList.add('err'); btn.textContent = '✗ 生成失败';
+        show($('rvMsg'), done.msg || '生成失败', 'err');
+      }
+    } else if(j.ok){
       btn.classList.remove('busy'); btn.classList.add('ok'); btn.textContent = '✓ 已生成 ' + ((j.data&&j.data.card_count)||0) + ' 张卡';
       show($('rvMsg'), j.msg || '已生成并下发', 'ok');
       $('rvFiles').value = '';
@@ -856,9 +866,34 @@ async function uploadReview(){
     btn.classList.remove('busy'); btn.classList.add('err'); btn.textContent = '✗ 生成失败';
     show($('rvMsg'), (err && err.name === 'AbortError') ? '超时了，稍后再试' : '请求失败，检查网络或稍后再试', 'err');
   } finally {
-    clearTimeout(timer);
     btn.disabled = false;
   }
+}
+
+async function pollReviewJob(jobId){
+  const tok = localStorage.getItem('sg_token');
+  const headers = {'X-Requested-With':'XMLHttpRequest'};
+  if(tok) headers['X-Session'] = tok;
+  const deadline = Date.now() + 25*60*1000;
+  while(Date.now() < deadline){
+    await new Promise(r=>setTimeout(r, 3000));
+    let j = null;
+    try{
+      const r = await fetch('admin/api/review/job/'+encodeURIComponent(jobId), {headers:headers, credentials:'same-origin'});
+      j = await r.json();
+      if(r.status === 401){ sessionLost(); return {ok:false, msg:'登录已过期'}; }
+    }catch(e){ continue; }
+    if(!j || !j.ok) continue;
+    const d = j.data || {};
+    if(d.state === 'done'){
+      return {ok:true, msg:d.msg, card_count:d.card_count, result:d.result};
+    }
+    if(d.state === 'error'){
+      return {ok:false, msg:d.msg || d.error || '生成失败'};
+    }
+    if(d.progress) show($('rvMsg'), '⟳ ' + d.progress, '');
+  }
+  return {ok:false, msg:'超时了（超过 25 分钟），可以重新传一次'};
 }
 async function compositeReview(){
   const btn = $('cpBtn');
