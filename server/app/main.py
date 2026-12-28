@@ -39,6 +39,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 
 from app import review_cards, security
 from app.book_cleaner import BookCleanError, clean_book, clean_content
+from app.pdf_render import render_pdf_pages
 from app.config import settings
 from app.device_bridge import BridgeError, DeviceBridge, read_pack_cards, scan_wifi
 from app.ota_manager import OtaError, OtaManager
@@ -1247,6 +1248,9 @@ async def admin_packs_build(req: Request):
 REVIEW_UPLOAD_MAX_BYTES = 12 * 1024 * 1024
 REVIEW_UPLOAD_MAX_FILES = 8
 REVIEW_MIN_TEXT_CHARS = 60
+REVIEW_PDF_MAX_PAGES = 30
+# 文字层少于这个字数，就认为是扫描件/图片版 PDF，改走「渲染成图 → 视觉识别」
+REVIEW_PDF_TEXT_LAYER_MIN = 200
 
 _IMAGE_MIME = {
     ".png": "image/png",
@@ -1323,6 +1327,56 @@ async def _review_ocr_image(raw: bytes, suffix: str) -> str:
             if attempt == 0:
                 await asyncio.sleep(3)
     raise last_exc or RouterError("识别失败")
+
+
+def _review_render_pdf_pages(raw: bytes, max_side: int = 1600) -> List[bytes]:
+    """把 PDF 逐页渲染成 JPEG 字节 —— 扫描件/图片版 PDF 只能靠这条路取字。"""
+    return render_pdf_pages(raw, max_side=max_side, max_pages=REVIEW_PDF_MAX_PAGES)
+
+
+async def _review_ocr_pdf(raw: bytes) -> str:
+    """扫描版 PDF → 逐页渲染 → 视觉识别 → 合并成一段文字。"""
+    pages = await run_in_threadpool(_review_render_pdf_pages, raw)
+    sem = asyncio.Semaphore(3)
+
+    async def one(page: bytes) -> str:
+        async with sem:
+            return await _review_ocr_image(page, ".jpg")
+
+    results = await asyncio.gather(*[one(p) for p in pages], return_exceptions=True)
+    texts: List[str] = []
+    errors: List[BaseException] = []
+    for item in results:
+        if isinstance(item, BaseException):
+            errors.append(item)
+        elif item and item.strip():
+            texts.append(item.strip())
+    if not texts:
+        detail = f"：{errors[0]}" if errors else ""
+        raise BookCleanError(f"PDF 逐页识别失败{detail}")
+    return "\n\n".join(texts)
+
+
+async def _review_extract_pdf_text(raw: bytes) -> str:
+    """PDF → 文字：先走文字层；文字层太薄（扫描件）→ 渲染成图逐页视觉识别。"""
+    text_layer = ""
+    try:
+        text_layer = str(await run_in_threadpool(clean_content, raw, ".pdf") or "").strip()
+    except BookCleanError:
+        text_layer = ""
+    except Exception as exc:  # noqa: BLE001
+        print(f"[review] PDF 文字层提取失败（改走渲染识别）：{type(exc).__name__}: {exc}")
+        text_layer = ""
+    ocr_text = ""
+    if len(text_layer) < REVIEW_PDF_TEXT_LAYER_MIN:
+        try:
+            ocr_text = await _review_ocr_pdf(raw)
+        except BookCleanError as exc:
+            if not text_layer:
+                raise
+            print(f"[review] PDF 渲染识别失败（沿用文字层）：{exc}")
+    parts = [part for part in (ocr_text, text_layer) if part]
+    return "\n\n".join(parts)
 
 
 async def _review_verify_once(source: str, cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1492,6 +1546,9 @@ async def admin_review_upload(
         try:
             if suffix in review_cards.REVIEW_IMAGE_SUFFIXES:
                 text = await _review_ocr_image(raw, suffix)
+            elif suffix in review_cards.REVIEW_PDF_SUFFIXES:
+                # 扫描件/图片版 PDF 没有文字层 —— 自动渲染成图再识别
+                text = await _review_extract_pdf_text(raw)
             else:
                 text = await run_in_threadpool(clean_content, raw, suffix)
         except BookCleanError as exc:

@@ -62,7 +62,19 @@ install_deb python3-pypdf pypdf || echo "!! pypdf 没装上 —— PDF 清洗会
 
 # DOCX 不需要外部依赖（纯标准库实现），这里什么都不用装。
 
+# 扫描版/图片版 PDF 渲染 —— 老师发的 PDF 常常没有文字层，只能把每页渲染成图
+# 再交给视觉模型识别。Debian 没有稳定的 pypdfium2 包，走 pypi 的
+# manylinux aarch64 wheel（py3-none，跨版本通用）。
+if PYTHONPATH="$VENDOR" python3 -c 'import pypdfium2' 2>/dev/null; then
+  echo "—— pypdfium2 已存在，跳过"
+else
+  python3 -m pip install --no-deps --target "$VENDOR" \
+    --index-url https://pypi.org/simple pypdfium2 \
+    || echo "!! pypdfium2 没装上 —— 扫描版 PDF 会报「缺少 PDF 渲染依赖」"
+fi
+
 echo
 echo "验证："
 PYTHONPATH="$VENDOR" python3 -c 'import pdfminer; print("  pdfminer", pdfminer.__version__)' 2>/dev/null || true
 PYTHONPATH="$VENDOR" python3 -c 'import pypdf; print("  pypdf", pypdf.__version__)'
+PYTHONPATH="$VENDOR" python3 -c 'import pypdfium2; print("  pypdfium2 ok")' 2>/dev/null || true
