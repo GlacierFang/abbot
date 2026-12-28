@@ -1423,12 +1423,18 @@ async def _review_cards_from_scanned_pdf(raw: bytes, progress=None) -> List[Dict
     pages = await run_in_threadpool(_review_render_pdf_pages, raw)
     sem = asyncio.Semaphore(2)
     total = len(pages)
+    done = 0
 
     async def one(page: bytes, index: int) -> List[Dict[str, Any]]:
+        nonlocal done
         async with sem:
             if progress:
-                progress(f"第 {index + 1}/{total} 页在看图整理…")
-            return await _review_cards_from_page_image(page)
+                progress(f"正在整理第 {index + 1}/{total} 页…")
+            cards = await _review_cards_from_page_image(page)
+            done += 1
+            if progress:
+                progress(f"已整理 {done}/{total} 页…")
+            return cards
 
     results = await asyncio.gather(
         *[one(p, i) for i, p in enumerate(pages)], return_exceptions=True
