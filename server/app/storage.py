@@ -99,6 +99,11 @@ class Storage:
         return self.root / "books"
 
     @property
+    def review_dir(self) -> Path:
+        """复习卡留档目录（每周原文+卡片，给月度/学期综合用；不下发设备）。"""
+        return self.root / "review"
+
+    @property
     def schedules_dir(self) -> Path:
         return self.root / "schedules"
 
@@ -140,6 +145,7 @@ class Storage:
                 self.root,
                 self.packs_dir,
                 self.books_dir,
+                self.review_dir,
                 self.schedules_dir,
                 self.cache_dir,
                 self.tts_cache_dir,
@@ -419,6 +425,10 @@ class Storage:
                 return False
             shutil.rmtree(d)
             self.set_assign("packs", name, "")
+            try:
+                (self.review_dir / (name + ".json")).unlink()
+            except OSError:
+                pass
             return True
         except OSError:
             return False
@@ -441,14 +451,49 @@ class Storage:
                         total += f.stat().st_size
             except OSError:
                 pass
-            out.append({
+            item = {
                 "pack_id": pid,
                 "name": str(meta.get("name") or pid),
                 "card_count": int(meta.get("card_count") or 0),
                 "key_type": str(meta.get("key_type") or ""),
                 "bytes": total,
                 "assigned_to": self.get_assign("packs", pid),
-            })
+            }
+            review = self.read_review_item(pid)
+            if isinstance(review, dict):
+                item["subject"] = str(review.get("subject") or "")
+                item["kind"] = str(review.get("kind") or "")
+                item["review_date"] = str(review.get("date") or "")
+                item["sources"] = list(review.get("sources") or [])
+            out.append(item)
+        return out
+
+    # ------------------------------------------------------------ 复习卡留档
+    def read_review_item(self, pack_id: str) -> Optional[Dict[str, Any]]:
+        """读一份复习卡留档（`review/<pack_id>.json`）；没有返回 None。"""
+        data = _read_json(self.review_dir / (str(pack_id) + ".json"), None)
+        return data if isinstance(data, dict) else None
+
+    def write_review_item(self, pack_id: str, data: Dict[str, Any]) -> bool:
+        return _write_json(self.review_dir / (str(pack_id) + ".json"), data or {})
+
+    def list_review_items(self, kind: str = "", subject: str = "") -> List[Dict[str, Any]]:
+        """列出留档（可按 kind / subject 过滤），按 date 升序。"""
+        out: List[Dict[str, Any]] = []
+        try:
+            files = sorted(self.review_dir.glob("*.json"))
+        except OSError:
+            return []
+        for path in files:
+            item = _read_json(path, None)
+            if not isinstance(item, dict):
+                continue
+            if kind and item.get("kind") != kind:
+                continue
+            if subject and item.get("subject") != subject:
+                continue
+            out.append(item)
+        out.sort(key=lambda x: (str(x.get("date") or ""), str(x.get("pack_id") or "")))
         return out
 
     def list_book_ids(self) -> List[str]:

@@ -418,6 +418,8 @@ class Router:
         model: str = "",
         max_tokens: Optional[int] = None,
         disable_thinking: bool = False,
+        image_mime: str = "image/jpeg",
+        timeout_seconds: Optional[float] = None,
     ) -> str:
         """调 /v1/text/chatcompletion_v2，返回原始文本。"""
         ai = settings.section("ai")
@@ -427,7 +429,7 @@ class Router:
             raise RouterError("模型 API key 没配置", CODE_UPSTREAM, "云端有点忙，稍后再试一次")
         target_model = model or str(ai.get("text_model") or "MiniMax-M3.1-Flash")
         try:
-            timeout = float(ai.get("timeout_seconds") or 60)
+            timeout = float(timeout_seconds or ai.get("timeout_seconds") or 60)
         except (TypeError, ValueError):
             timeout = 60.0
         if image_b64:
@@ -435,7 +437,7 @@ class Router:
                 {"type": "text", "text": user_text},
                 {
                     "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"},
+                    "image_url": {"url": f"data:{image_mime or 'image/jpeg'};base64,{image_b64}"},
                 },
             ]
         else:
@@ -495,9 +497,11 @@ class Router:
             raise RouterError("模型没返回内容", CODE_UPSTREAM, "云端有点忙，稍后再试一次")
         return content
 
-    def _text_call(self, system_prompt: str, user_text: str) -> str:
+    def _text_call(
+        self, system_prompt: str, user_text: str, timeout_seconds: Optional[float] = None
+    ) -> str:
         """纯文本调用（管理台课表解析 / 讲义拆解用它；JSON 解析由 main.py 做）。"""
-        return self._call_model(system_prompt, user_text)
+        return self._call_model(system_prompt, user_text, timeout_seconds=timeout_seconds)
 
     # ------------------------------------------------------------ 拍题导学
     def _call_model_judge(self, user_text: str):

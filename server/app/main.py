@@ -37,8 +37,8 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from app import security
-from app.book_cleaner import BookCleanError, clean_book
+from app import review_cards, security
+from app.book_cleaner import BookCleanError, clean_book, clean_content
 from app.config import settings
 from app.device_bridge import BridgeError, DeviceBridge, read_pack_cards, scan_wifi
 from app.ota_manager import OtaError, OtaManager
@@ -1237,6 +1237,533 @@ async def admin_packs_build(req: Request):
     return JSONResponse({"ok": True, "msg": "打包完成", "data": meta_out})
 
 
+# ================================================================ 复习卡（复习模式）
+#
+# 设计见 docs/abbot-学科卡复习模式设计-2026-12-28.md：
+#   上传 PDF/图片 → 提取文字 → AI 出知识点卡 + 质检 → 自动打包并下发（所有设备）
+#   留档（原文+卡片）→ 手动「综合复习包」按科目+时间范围合并去重，>128 张按章节拆包
+# 固件不动 → 卡片只写 question/answer，严格走 pack_builder 的字段上限。
+
+REVIEW_UPLOAD_MAX_BYTES = 12 * 1024 * 1024
+REVIEW_UPLOAD_MAX_FILES = 8
+REVIEW_MIN_TEXT_CHARS = 60
+
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def _review_stamp() -> str:
+    return datetime.now().strftime("%Y%m%d-%H%M%S") + secrets.token_hex(1)
+
+
+def _review_today() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _review_shrink_image(raw: bytes, max_side: int = 1600) -> Optional[bytes]:
+    """把手机拍的大图缩到 max_side 以内（视觉模型对 4000px 大图会超时）。
+
+    用 vendor 里已有的 Pillow；成功返回 JPEG 字节，失败返回 None（调用方按原图发）。
+    """
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageOps
+
+        im = Image.open(BytesIO(raw))
+        im = ImageOps.exif_transpose(im)
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        w, h = im.size
+        if max(w, h) > max_side:
+            im.thumbnail((max_side, max_side), Image.LANCZOS)
+        buf = BytesIO()
+        im.save(buf, format="JPEG", quality=85, optimize=True)
+        out = buf.getvalue()
+        return out if out else None
+    except Exception as exc:  # noqa: BLE001
+        print(f"[review] 压缩图片失败（按原图发）：{type(exc).__name__}: {exc}")
+        return None
+
+
+async def _review_ocr_image(raw: bytes, suffix: str) -> str:
+    """图片 → 文字（走现有视觉模型，与拍题导学同一套）。"""
+    router = get_router()
+    vision_model = str(settings.section("ai").get("vision_model") or "MiniMax-M3.1-Flash")
+    small = await run_in_threadpool(_review_shrink_image, raw)
+    if small:
+        b64 = base64.b64encode(small).decode("ascii")
+        mime = "image/jpeg"
+    else:
+        b64 = base64.b64encode(raw).decode("ascii")
+        mime = _IMAGE_MIME.get(suffix.lower(), "image/jpeg")
+
+    def _call() -> str:
+        return router._call_model(
+            review_cards.OCR_IMAGE_PROMPT,
+            "请转写这张图片里的全部文字。",
+            image_b64=b64,
+            model=vision_model,
+            disable_thinking=True,
+            image_mime=mime,
+            timeout_seconds=150,
+        )
+
+    # 视觉接口高峰会超时/529 —— 重试两次（每次等 3 秒）
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        try:
+            text = await run_in_threadpool(_call)
+            return (text or "").strip()
+        except RouterError as exc:
+            last_exc = exc
+            if attempt == 0:
+                await asyncio.sleep(3)
+    raise last_exc or RouterError("识别失败")
+
+
+async def _review_verify_once(source: str, cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """质检一轮：模型返回通过的序号数组；失败重试一次，仍失败抛 ValueError。"""
+    user_text = review_cards.verify_user_text(source, cards)
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        try:
+            kept = await _ai_json_call(
+                review_cards.VERIFY_CARDS_PROMPT,
+                user_text,
+                "复习卡质检",
+                timeout_seconds=150,
+                retries=2,
+            )
+            return review_cards.filter_by_indices(cards, kept)
+        except ValueError as exc:
+            last_exc = exc
+            user_text = user_text + "\n（重要：只输出 JSON 数组，例如 [0,1,2]。）"
+    raise ValueError(str(last_exc or "质检结果不是合法 JSON"))
+
+
+async def _review_generate_cards(text: str) -> List[Dict[str, Any]]:
+    """长文分块生成 → 每块质检 → 合并去重。"""
+    merged: List[Dict[str, Any]] = []
+    for chunk in review_cards.split_chunks(text):
+        if not chunk.strip():
+            continue
+        raw = await _ai_json_call(
+            review_cards.REVIEW_CARDS_PROMPT,
+            chunk,
+            "复习卡拆解",
+            timeout_seconds=150,
+            retries=2,
+        )
+        cards = review_cards.normalize_cards(raw)
+        if not cards:
+            print(f"[review] 本块没生成有效卡片（{len(chunk)} 字）")
+            continue
+        kept = await _review_verify_once(chunk, cards)
+        print(f"[review] 本块生成 {len(cards)} 张，质检保留 {len(kept)} 张")
+        merged.extend(kept)
+    return review_cards.dedupe_cards(merged)
+
+
+def _review_write_pack(
+    pack_id: str,
+    name: str,
+    cards: List[Dict[str, Any]],
+    subject: str,
+    kind: str,
+    date: str,
+    title: str,
+    sources: List[str],
+    source_text: str,
+    device_id: str = "",
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """打包 + 落盘 + 留档（不设归属的默认 = 所有设备）。"""
+    device_id = (device_id or "").strip()
+    if device_id:
+        secret = _device_secret(device_id)
+        if not secret:
+            raise PackBuildError(f"这台设备还没登记：{device_id}")
+        key_type, device_secret = "device", secret
+    else:
+        key_type, device_secret = "demo", None
+
+    normalized = review_cards.normalize_cards(cards)
+    if not normalized:
+        raise PackBuildError("没有可打包的卡片")
+    # 跨周合并后 id 可能撞（每周都从 c001 开始）→ 重新编号，保证包内唯一
+    for i, card in enumerate(normalized):
+        card["id"] = "c%03d" % (i + 1)
+
+    built = build_pack(
+        pack_id=pack_id,
+        name=name,
+        cards=normalized,
+        key_type=key_type,
+        device_secret_hex=device_secret,
+    )
+    storage = get_storage()
+    storage.write_pack_file(pack_id, "cards.enc", built["cards.enc"])
+    storage.write_pack_file(pack_id, "index.idx", built["index.idx"])
+    storage.write_pack_file(pack_id, "meta.json", built["meta.json"])
+    storage.write_pack_file(pack_id, "source.json", built["source.json"])
+    storage.set_assign("packs", pack_id, device_id)
+
+    item: Dict[str, Any] = {
+        "pack_id": pack_id,
+        "name": name,
+        "subject": subject,
+        "kind": kind,  # week / composite
+        "date": date,
+        "title": title,
+        "sources": list(sources or []),
+        "cards": normalized,
+        "source_text": str(source_text or ""),
+        "created_at": _now_iso(),
+    }
+    if extra:
+        item.update(extra)
+    storage.write_review_item(pack_id, item)
+
+    meta_out = dict(built["meta"])
+    meta_out["total_cards"] = meta_out.get("card_count", 0)
+    meta_out["assigned_to"] = device_id
+    meta_out["subject"] = subject
+    meta_out["kind"] = kind
+    return meta_out
+
+
+def _review_pack_ids(base: str, count: int) -> List[str]:
+    if count <= 1:
+        return [base]
+    return [f"{base}-{i + 1}" for i in range(count)]
+
+
+@app.post("/admin/api/review/upload")
+async def admin_review_upload(
+    req: Request,
+    files: List[UploadFile] = File(...),
+    subject: str = Form(""),
+    title: str = Form(""),
+    device_id: str = Form(""),
+):
+    """上传 PDF/图片 → 自动提炼复习卡 → 打包并下发（无需人工校对）。"""
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    files = files or []
+    if not files:
+        return JSONResponse({"ok": False, "msg": "先选 PDF 或图片"}, status_code=400)
+    if len(files) > REVIEW_UPLOAD_MAX_FILES:
+        return JSONResponse(
+            {"ok": False, "msg": f"一次最多传 {REVIEW_UPLOAD_MAX_FILES} 个文件，请分两次"},
+            status_code=400,
+        )
+    device_id = (device_id or "").strip()
+    if device_id and not get_storage().get_device(device_id):
+        return JSONResponse({"ok": False, "msg": "这台设备还没登记"}, status_code=404)
+
+    texts: List[str] = []
+    names: List[str] = []
+    for f in files:
+        fname = f.filename or "file"
+        suffix = Path(fname).suffix.lower()
+        if (
+            suffix not in review_cards.REVIEW_PDF_SUFFIXES
+            and suffix not in review_cards.REVIEW_IMAGE_SUFFIXES
+            and suffix not in review_cards.REVIEW_TEXT_SUFFIXES
+        ):
+            return JSONResponse(
+                {"ok": False, "msg": f"不支持这种文件：{fname}（只收 PDF / 图片）"},
+                status_code=400,
+            )
+        raw = await f.read(REVIEW_UPLOAD_MAX_BYTES + 1)
+        if len(raw) > REVIEW_UPLOAD_MAX_BYTES:
+            return JSONResponse(
+                {"ok": False, "msg": f"{fname} 太大（单个上限 12MB）"}, status_code=400
+            )
+        if not raw:
+            continue
+        names.append(fname)
+        try:
+            if suffix in review_cards.REVIEW_IMAGE_SUFFIXES:
+                text = await _review_ocr_image(raw, suffix)
+            else:
+                text = await run_in_threadpool(clean_content, raw, suffix)
+        except BookCleanError as exc:
+            return JSONResponse({"ok": False, "msg": f"{fname}：{exc}"}, status_code=400)
+        except RouterError as exc:
+            return JSONResponse(
+                {"ok": False, "msg": f"识别 {fname} 失败：{exc}"}, status_code=502
+            )
+        text = str(text or "").strip()
+        if text == "【无文字】":
+            text = ""
+        if text:
+            texts.append(text)
+            print(f"[review] 提取 {fname}：{len(text)} 字")
+
+    source_text = "\n\n".join(texts).strip()
+    if len(source_text) < REVIEW_MIN_TEXT_CHARS:
+        return JSONResponse(
+            {
+                "ok": False,
+                "msg": "没提取到足够文字 —— 可能是扫描件或图片不清晰，换清晰点的图/PDF 再试",
+            },
+            status_code=400,
+        )
+    if len(source_text) > review_cards.MAX_SOURCE_CHARS:
+        return JSONResponse(
+            {
+                "ok": False,
+                "msg": (
+                    f"资料太多（提取到 {len(source_text)} 字，一次上限 "
+                    f"{review_cards.MAX_SOURCE_CHARS} 字）—— 请分两次上传"
+                ),
+            },
+            status_code=400,
+        )
+
+    subject = review_cards.infer_subject(source_text, names, subject)
+    title = review_cards.infer_title(names, title)
+    if not title:
+        now = datetime.now()
+        title = f"{now.month}月{now.day}日"
+    try:
+        cards = await _review_generate_cards(source_text)
+    except RouterError as exc:
+        return JSONResponse({"ok": False, "msg": f"整理失败：{exc}"}, status_code=502)
+    except ValueError:
+        return JSONResponse(
+            {"ok": False, "msg": "整理结果格式不对，请再传一次试试"}, status_code=502
+        )
+    if not cards:
+        return JSONResponse(
+            {"ok": False, "msg": "没有提炼出有效卡片 —— 换一份资料试试"}, status_code=400
+        )
+
+    splits = review_cards.split_packs(cards)
+    stamp = _review_stamp()
+    pack_ids = _review_pack_ids(review_cards.next_pack_id("wk", stamp), len(splits))
+    created: List[Dict[str, Any]] = []
+    for idx, part in enumerate(splits):
+        name = review_cards.pack_display_name(
+            subject,
+            part["chapter"],
+            part["part"],
+            part["parts"],
+            kind="week",
+            title=title,
+        )
+        try:
+            meta = _review_write_pack(
+                pack_id=pack_ids[idx],
+                name=name,
+                cards=part["cards"],
+                subject=subject,
+                kind="week",
+                date=_review_today(),
+                title=title,
+                sources=names,
+                source_text=source_text,
+                device_id=device_id,
+            )
+        except PackBuildError as exc:
+            return JSONResponse({"ok": False, "msg": f"打包失败：{exc}"}, status_code=400)
+        created.append(
+            {
+                "pack_id": pack_ids[idx],
+                "name": meta.get("name"),
+                "card_count": meta.get("total_cards", 0),
+            }
+        )
+
+    total = sum(c["card_count"] for c in created)
+    print(f"[review] 上传 {len(names)} 个文件 → {subject}·{title}：{total} 张卡，{len(created)} 个包")
+    return JSONResponse(
+        {
+            "ok": True,
+            "msg": f"已生成 {total} 张复习卡，并下发到设备",
+            "data": {
+                "pack_id": created[0]["pack_id"],
+                "pack_ids": [c["pack_id"] for c in created],
+                "name": created[0]["name"],
+                "card_count": total,
+                "subject": subject,
+                "packs": created,
+            },
+        }
+    )
+
+
+@app.post("/admin/api/review/composite")
+async def admin_review_composite(req: Request):
+    """手动合成「综合复习包」：科目 + 时间范围 → 合并这段时间的周包。"""
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    subject = str(data.get("subject") or "").strip()
+    date_from = str(data.get("date_from") or "").strip()
+    date_to = str(data.get("date_to") or "").strip()
+    device_id = str(data.get("device_id") or "").strip()
+    if not subject:
+        return JSONResponse({"ok": False, "msg": "先填科目"}, status_code=400)
+    if device_id and not get_storage().get_device(device_id):
+        return JSONResponse({"ok": False, "msg": "这台设备还没登记"}, status_code=404)
+
+    storage = get_storage()
+    items = storage.list_review_items(kind="week", subject=subject)
+    picked = []
+    for item in items:
+        d = str(item.get("date") or "")
+        if date_from and d < date_from:
+            continue
+        if date_to and d > date_to:
+            continue
+        picked.append(item)
+    if not picked:
+        return JSONResponse(
+            {
+                "ok": False,
+                "msg": f"这段时间没有「{subject}」的周包 —— 先上传资料生成周包",
+            },
+            status_code=400,
+        )
+
+    merged = review_cards.merge_week_cards([item.get("cards") or [] for item in picked])
+    if not merged:
+        return JSONResponse({"ok": False, "msg": "这些周包里没有卡片"}, status_code=400)
+
+    splits = review_cards.split_packs(merged)
+    stamp = _review_stamp()
+    base = review_cards.next_pack_id("cp", stamp)
+    pack_ids = _review_pack_ids(base, len(splits))
+    created: List[Dict[str, Any]] = []
+    source_ids = [str(item.get("pack_id") or "") for item in picked]
+    for idx, part in enumerate(splits):
+        name = review_cards.pack_display_name(
+            subject, part["chapter"], part["part"], part["parts"], kind="composite"
+        )
+        try:
+            meta = _review_write_pack(
+                pack_id=pack_ids[idx],
+                name=name,
+                cards=part["cards"],
+                subject=subject,
+                kind="composite",
+                date=_review_today(),
+                title="综合复习",
+                sources=source_ids,
+                source_text="",
+                device_id=device_id,
+                extra={"date_from": date_from, "date_to": date_to},
+            )
+        except PackBuildError as exc:
+            return JSONResponse({"ok": False, "msg": f"打包失败：{exc}"}, status_code=400)
+        created.append(
+            {
+                "pack_id": pack_ids[idx],
+                "name": meta.get("name"),
+                "card_count": meta.get("total_cards", 0),
+            }
+        )
+
+    total = sum(c["card_count"] for c in created)
+    print(
+        f"[review] 综合 {subject}（{date_from or '最早'}~{date_to or '最新'}）："
+        f"{len(picked)} 个周包 → {total} 张卡，{len(created)} 个包"
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "msg": f"已合成 {total} 张综合卡，并下发到设备",
+            "data": {
+                "packs": created,
+                "source_count": len(picked),
+                "card_count": total,
+            },
+        }
+    )
+
+
+@app.post("/admin/api/review/rename")
+async def admin_review_rename(req: Request):
+    """改复习包显示名（重写 meta.json；标记设备重新同步让新名字生效）。"""
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    pack_id = str(data.get("pack_id") or "").strip()
+    name = str(data.get("name") or "").strip()
+    if not pack_id:
+        return JSONResponse({"ok": False, "msg": "没指定复习包"}, status_code=400)
+    if not name:
+        return JSONResponse({"ok": False, "msg": "名字不能为空"}, status_code=400)
+    storage = get_storage()
+    try:
+        raw = storage.read_pack_file(pack_id, "meta.json")
+        meta = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return JSONResponse({"ok": False, "msg": f"找不到这个包：{pack_id}"}, status_code=404)
+    if not isinstance(meta, dict):
+        return JSONResponse({"ok": False, "msg": "meta 内容不对"}, status_code=400)
+    meta["name"] = name[:48]
+    raw_new = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(raw_new) > 511:
+        meta["name"] = review_cards.trim_with_mark(name, 32)
+        raw_new = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(raw_new) > 511:
+        return JSONResponse({"ok": False, "msg": "名字太长，设备端放不下"}, status_code=400)
+    storage.write_pack_file(pack_id, "meta.json", raw_new)
+    review = storage.read_review_item(pack_id)
+    if isinstance(review, dict):
+        review["name"] = str(meta["name"])
+        storage.write_review_item(pack_id, review)
+    _review_flag_resync(pack_id)
+    return JSONResponse({"ok": True, "msg": "已重命名（设备下次同步时更新）"})
+
+
+def _review_flag_resync(pack_id: str) -> int:
+    """让能看到这个包的设备重新同步一次（设备按清单重新拉 meta/卡片）。"""
+    storage = get_storage()
+    owner = storage.get_assign("packs", pack_id)
+    devices = storage.read_devices()
+    targets = [owner] if owner else list(devices.keys())
+    count = 0
+    for did in targets:
+        if did in devices and storage.set_device_flag(did, "resync", True):
+            count += 1
+    return count
+
+
+@app.post("/admin/api/review/repush")
+async def admin_review_repush(req: Request):
+    """手动让设备重新下发（下一次心跳生效）。"""
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    pack_id = str(data.get("pack_id") or "").strip()
+    if not pack_id:
+        return JSONResponse({"ok": False, "msg": "没指定复习包"}, status_code=400)
+    storage = get_storage()
+    if not (storage.packs_dir / pack_id / "meta.json").is_file():
+        return JSONResponse({"ok": False, "msg": f"找不到这个包：{pack_id}"}, status_code=404)
+    count = _review_flag_resync(pack_id)
+    if count <= 0:
+        return JSONResponse({"ok": True, "msg": "已标记；还没有登记设备，接入后自动下发"})
+    return JSONResponse({"ok": True, "msg": f"已标记重新下发（{count} 台设备下次同步生效）"})
+
+
+
 # ── 电子书上传的三道闸 ─────────────────────────────────────────────
 #
 # 为什么要闸：清洗是**纯 CPU 密集**的本地活（解 zip / 解 PDF / 提文字）。
@@ -1625,14 +2152,31 @@ def _extract_json(raw: str) -> Any:
     raise ValueError("模型返回的不是 JSON")
 
 
-async def _ai_json_call(system_prompt: str, user_text: str, what: str) -> Any:
+async def _ai_json_call(
+    system_prompt: str,
+    user_text: str,
+    what: str,
+    timeout_seconds: Optional[float] = None,
+    retries: int = 0,
+) -> Any:
     """调模型并解析 JSON（线程池执行，不堵事件循环）。
 
     抛 RouterError → 调用方转成 502；抛 ValueError → 转成「结果格式不对」。
     """
     router = get_router()
     started = time.time()
-    raw = await run_in_threadpool(router._text_call, system_prompt, user_text)
+    raw = ""
+    for attempt in range(retries + 1):
+        try:
+            raw = await run_in_threadpool(
+                router._text_call, system_prompt, user_text, timeout_seconds
+            )
+            break
+        except RouterError:
+            if attempt >= retries:
+                raise
+            print(f"[admin] {what} 调用失败，{2 * (attempt + 1)} 秒后重试")
+            await asyncio.sleep(2 * (attempt + 1))
     parsed = _extract_json(raw)
     print(
         f"[admin] {what} 完成：输入 {len(user_text)} 字，返回 {len(raw or str())} 字符，"
