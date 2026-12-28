@@ -14,9 +14,10 @@ app/review_cards.py —— 学科卡「复习模式」的纯逻辑层。
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Sequence, Tuple
 
 from app.pack_builder import CARD_LIMITS, CARDS_MAX_COUNT, trim_with_mark
 
@@ -54,6 +55,13 @@ SUBJECT_KEYWORDS = (
 
 #: 默认科目（实在看不出时）。
 DEFAULT_SUBJECT = "综合"
+
+#: 答案泄漏的特征（卡片里不该出现「选B」这种作业答案）。命中就丢掉这张卡。
+ANSWER_LEAK_PATTERNS = (
+    re.compile(r"第\s*\d+\s*题[^。；;]{0,6}(答案|选)"),
+    re.compile(r"(正确答案|标准答案|答案|故选|应选)\s*[:：是为]?\s*[ABCD]"),
+    re.compile(r"选\s*[ABCD](?![ABCDa-z一-鿿])"),
+)
 
 # ================================================================ 提示词
 
@@ -101,8 +109,10 @@ OCR_IMAGE_PROMPT = (
 SCAN_PAGE_CARDS_PROMPT = (
     "你是复习卡整理助手。用户给你的是学生作业/试卷的其中一页图片。\n"
     "请读懂这一页，抽出这一页涉及的知识点，做成写完作业后用来复习的卡片。\n"
-    "只输出 JSON 数组，不要任何解释文字。每个元素：\n"
-    '{"question":"正面回忆线索","answer":"背面精炼解释","chapter":"单元或章节名，看不出来就空字符串"}\n'
+    "只输出一个 JSON 对象，不要任何解释文字：\n"
+    '{"subject":"这一页所属的科目（从内容判断，看不出来就空字符串）",'
+    '"cards":[{"question":"正面回忆线索","answer":"背面精炼解释",'
+    '"chapter":"单元或章节名，看不出来就空字符串"}]}\n'
     "硬性要求：\n"
     "1. 只写这一页真正出现的内容，不要凭教材补充页面上没有的东西。\n"
     "2. 正面（question）是一句能自问自答的提问或知识点标题，不照抄整道题的题干。\n"
@@ -113,6 +123,20 @@ SCAN_PAGE_CARDS_PROMPT = (
     "6. 一张卡只讲一个点，不要重复。\n"
     "7. 长度控制：question 不超过 40 个汉字，answer 不超过 120 个汉字（超了会被截断）。\n"
     "8. 数量按这一页的信息量来：一般 4~12 张；这一页没多少知识点就少做。\n"
+    "只输出 JSON 对象。"
+)
+
+#: 综合复习包用的「归并」提示词：把多周的卡合并成一份更精炼的卡组。
+CONSOLIDATE_CARDS_PROMPT = (
+    "你是复习卡编辑。下面是同一科目的多张复习卡（来自若干周作业）。\n"
+    "请合并整理成一份更精炼、更好复习的卡组。只输出 JSON 数组，不要解释文字。\n"
+    '每个元素：{"question":"正面回忆线索","answer":"背面精炼解释","chapter":"单元或章节名"}\n'
+    "要求：\n"
+    "1. 讲同一个知识点的卡合并成一张，保留最准确、最完整的解释。\n"
+    "2. 删掉重复的、过于浅的、只抄了题干的卡。\n"
+    "3. 不要新增这些卡里没有的信息（不要补充教材内容）。\n"
+    "4. 正面是一句能自问自答的线索，背面是精炼解释；正面 ≤40 字，背面 ≤120 字。\n"
+    "5. 数量控制在 15~80 张；内容少就少做。\n"
     "只输出 JSON 数组。"
 )
 
@@ -232,6 +256,41 @@ def filter_by_indices(cards: Sequence[Dict[str, Any]], raw_indices: Any) -> List
         if 0 <= idx < len(cards):
             keep.add(idx)
     return [cards[i] for i in sorted(keep)]
+
+
+def filter_answer_leaks(cards: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
+    """丢掉带作业答案的卡（「第3题选B」「故选B」这种）。返回 (保留的卡, 丢掉的张数)。"""
+    kept: List[Dict[str, Any]] = []
+    dropped = 0
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        blob = card.get("question", "") + "\n" + card.get("answer", "")
+        if any(pat.search(blob) for pat in ANSWER_LEAK_PATTERNS):
+            dropped += 1
+            continue
+        kept.append(card)
+    return kept, dropped
+
+
+def file_digest(raw: bytes) -> str:
+    """文件内容哈希 —— 用来判断「这份资料是不是已经传过」。"""
+    return hashlib.sha256(raw).hexdigest()
+
+
+def parse_scan_page_result(raw: Any) -> Tuple[List[Dict[str, Any]], str]:
+    """看图出卡的返回：{"subject":..., "cards":[...]} → (卡, 猜的科目)。
+
+    兼容两种形状：模型有时只回数组（没有 subject），那时科目留空。
+    """
+    subject = ""
+    items: Any = raw
+    if isinstance(raw, dict):
+        subject = str(raw.get("subject") or "").strip()
+        items = raw.get("cards")
+    if not isinstance(items, list):
+        items = []
+    return normalize_cards(items), subject
 
 
 # ================================================================ 科目 / 标题 / 分块

@@ -110,6 +110,23 @@ def main() -> int:
     src = _json.loads(built["source.json"].decode("utf-8"))
     ck("source.json 保留卡片", len(src) == 3)
 
+    print("=== 7) 作业答案过滤 / 看图出卡解析 / 文件哈希 ===")
+    kept, dropped = rc.filter_answer_leaks([
+        {"question": "三国政权分别由谁建立", "answer": "曹丕、刘备、孙权"},
+        {"question": "第3题选什么", "answer": "第3题选B"},
+        {"question": "某知识点", "answer": "故选C"},
+    ])
+    ck("带答案的卡被丢", len(kept) == 1 and dropped == 2, f"{len(kept)}/{dropped}")
+    ck("正常卡不受影响", kept and kept[0]["question"] == "三国政权分别由谁建立")
+    cards_parsed, subj = rc.parse_scan_page_result(
+        {"subject": "历史", "cards": [{"question": "q", "answer": "a"}]}
+    )
+    ck("看图出卡对象形状", len(cards_parsed) == 1 and subj == "历史")
+    cards_plain, subj2 = rc.parse_scan_page_result([{"question": "q2", "answer": "a2"}])
+    ck("兼容纯数组形状", len(cards_plain) == 1 and subj2 == "")
+    ck("文件哈希稳定", rc.file_digest(b"abc") == rc.file_digest(b"abc"))
+    ck("不同文件哈希不同", rc.file_digest(b"abc") != rc.file_digest(b"abd"))
+
     print()
     if FAILS:
         print("FAILED:", ", ".join(FAILS))

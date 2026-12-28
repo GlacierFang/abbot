@@ -31,7 +31,7 @@ import zlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -1261,7 +1261,8 @@ _IMAGE_MIME = {
 
 
 def _review_stamp() -> str:
-    return datetime.now().strftime("%Y%m%d-%H%M%S") + secrets.token_hex(1)
+    # 短一点：设备端进度文件一条记录约 50 字节，id 短 4 字节能多存十几张卡
+    return datetime.now().strftime("%m%d-%H%M") + secrets.token_hex(1)
 
 
 def _review_today() -> str:
@@ -1379,8 +1380,10 @@ async def _review_extract_pdf_text(raw: bytes) -> str:
     return "\n\n".join(parts)
 
 
-async def _review_cards_from_page_image(jpeg: bytes) -> List[Dict[str, Any]]:
-    """看一页作业图 → 这一页的知识点卡（扫描版 PDF 走这条路）。
+async def _review_cards_from_page_image(
+    jpeg: bytes, mime: str = "image/jpeg"
+) -> Tuple[List[Dict[str, Any]], str]:
+    """看一页作业图 → (这一页的知识点卡, 这一页猜出的科目)。
 
     比「先逐字 OCR 再出卡」快得多：整页转写要吐几千字，很容易慢到超时；
     而我们要的是知识点，直接看图出卡更准也更快。
@@ -1389,6 +1392,8 @@ async def _review_cards_from_page_image(jpeg: bytes) -> List[Dict[str, Any]]:
     vision_model = str(settings.section("ai").get("vision_model") or "MiniMax-M3.1-Flash")
     small = await run_in_threadpool(_review_shrink_image, jpeg)
     payload = small or jpeg
+    if small:
+        mime = "image/jpeg"
     b64 = base64.b64encode(payload).decode("ascii")
 
     def _call() -> str:
@@ -1398,7 +1403,7 @@ async def _review_cards_from_page_image(jpeg: bytes) -> List[Dict[str, Any]]:
             image_b64=b64,
             model=vision_model,
             disable_thinking=True,
-            image_mime="image/jpeg",
+            image_mime=mime,
             timeout_seconds=180,
         )
 
@@ -1407,8 +1412,7 @@ async def _review_cards_from_page_image(jpeg: bytes) -> List[Dict[str, Any]]:
         try:
             raw = await run_in_threadpool(_call)
             data = review_cards.extract_json(raw)
-            items = data if isinstance(data, list) else []
-            return review_cards.normalize_cards(items)
+            return review_cards.parse_scan_page_result(data)
         except RouterError as exc:
             last_exc = exc
         except ValueError as exc:
@@ -1418,38 +1422,54 @@ async def _review_cards_from_page_image(jpeg: bytes) -> List[Dict[str, Any]]:
     raise last_exc or RouterError("整理失败")
 
 
-async def _review_cards_from_scanned_pdf(raw: bytes, progress=None) -> List[Dict[str, Any]]:
-    """扫描版 PDF → 逐页渲染 → 看图出卡 → 合并去重。"""
+def _review_pick_subject(subjects: Sequence[str]) -> str:
+    """多页各猜一个科目 → 取出现最多的那个（看不出就空）。"""
+    counts: Dict[str, int] = {}
+    for s in subjects:
+        s = str(s or "").strip()
+        if s:
+            counts[s] = counts.get(s, 0) + 1
+    if not counts:
+        return ""
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
+async def _review_cards_from_scanned_pdf(
+    raw: bytes, progress=None
+) -> Tuple[List[Dict[str, Any]], str]:
+    """扫描版 PDF → 逐页渲染 → 看图出卡 → 合并去重。返回 (卡, 猜出的科目)。"""
     pages = await run_in_threadpool(_review_render_pdf_pages, raw)
     sem = asyncio.Semaphore(2)
     total = len(pages)
     done = 0
 
-    async def one(page: bytes, index: int) -> List[Dict[str, Any]]:
+    async def one(page: bytes, index: int) -> Tuple[List[Dict[str, Any]], str]:
         nonlocal done
         async with sem:
             if progress:
                 progress(f"正在整理第 {index + 1}/{total} 页…")
-            cards = await _review_cards_from_page_image(page)
+            cards, subj = await _review_cards_from_page_image(page)
             done += 1
             if progress:
                 progress(f"已整理 {done}/{total} 页…")
-            return cards
+            return cards, subj
 
     results = await asyncio.gather(
         *[one(p, i) for i, p in enumerate(pages)], return_exceptions=True
     )
     cards: List[Dict[str, Any]] = []
+    subjects: List[str] = []
     errors: List[BaseException] = []
     for item in results:
         if isinstance(item, BaseException):
             errors.append(item)
         else:
-            cards.extend(item)
+            cards.extend(item[0])
+            subjects.append(item[1])
     if not cards:
         detail = f"：{errors[0]}" if errors else ""
         raise BookCleanError(f"扫描版 PDF 识别失败{detail}")
-    return review_cards.dedupe_cards(cards)
+    return review_cards.dedupe_cards(cards), _review_pick_subject(subjects)
 
 
 async def _review_pdf_text_layer(raw: bytes) -> str:
@@ -1588,6 +1608,8 @@ def _review_pack_ids(base: str, count: int) -> List[str]:
 
 _REVIEW_JOBS: Dict[str, Dict[str, Any]] = {}
 REVIEW_JOB_TTL = 3600
+#: 同时最多跑 2 个整理任务（再多会一起挤视觉接口，容易 529）；其余排队。
+_REVIEW_SEM = asyncio.Semaphore(2)
 
 
 def _review_job_new(total_files: int) -> str:
@@ -1616,6 +1638,7 @@ async def admin_review_upload(
     subject: str = Form(""),
     title: str = Form(""),
     device_id: str = Form(""),
+    force: str = Form(""),
 ):
     """上传 PDF/图片 → 后台整理复习卡（立刻返回 job_id，前端轮询进度）。"""
     if (fail := _require_session(req)):
@@ -1659,7 +1682,9 @@ async def admin_review_upload(
         return JSONResponse({"ok": False, "msg": "文件是空的"}, status_code=400)
 
     job_id = _review_job_new(len(payloads))
-    asyncio.create_task(_review_job_run(job_id, payloads, subject, title, device_id))
+    asyncio.create_task(
+        _review_job_run(job_id, payloads, subject, title, device_id, force=bool(force))
+    )
     return JSONResponse(
         {"ok": True, "job_id": job_id, "msg": "已开始整理，正在后台处理…"}, status_code=202
     )
@@ -1689,14 +1714,8 @@ async def admin_review_job(req: Request, job_id: str):
     )
 
 
-async def _review_job_run(
-    job_id: str,
-    payloads: List[Tuple[str, str, bytes]],
-    subject: str,
-    title: str,
-    device_id: str,
-) -> None:
-    """后台跑上传任务，把进度/结果写回任务表。"""
+async def _review_finish_job(job_id: str, runner) -> None:
+    """跑一个后台任务（runner 返回 (响应体, 状态码)），把进度/结果写回任务表。"""
     job = _REVIEW_JOBS.get(job_id)
     if job is None:
         return
@@ -1705,9 +1724,10 @@ async def _review_job_run(
         job["progress"] = text
 
     try:
-        body, status = await _review_process_upload(
-            payloads, subject, title, device_id, progress=progress
-        )
+        if _REVIEW_SEM.locked():
+            progress("前面还有任务在整理，排队中…")
+        async with _REVIEW_SEM:
+            body, status = await runner(progress)
     except Exception as exc:  # noqa: BLE001
         job.update(
             {
@@ -1738,11 +1758,46 @@ async def _review_job_run(
         )
 
 
+async def _review_job_run(
+    job_id: str,
+    payloads: List[Tuple[str, str, bytes]],
+    subject: str,
+    title: str,
+    device_id: str,
+    force: bool = False,
+) -> None:
+    """后台跑上传任务。"""
+
+    async def runner(progress):
+        return await _review_process_upload(
+            payloads, subject, title, device_id, force=force, progress=progress
+        )
+
+    await _review_finish_job(job_id, runner)
+
+
+def _review_find_duplicate(digests: Sequence[str]) -> Optional[Dict[str, Any]]:
+    """这份资料是不是已经生成过（按文件内容哈希比对留档）。"""
+    wanted = {str(d) for d in digests if d}
+    if not wanted:
+        return None
+    try:
+        items = get_storage().list_review_items()
+    except Exception:  # noqa: BLE001
+        return None
+    for item in items:
+        have = item.get("digests") or []
+        if isinstance(have, list) and wanted & {str(x) for x in have}:
+            return item
+    return None
+
+
 async def _review_process_upload(
     payloads: List[Tuple[str, str, bytes]],
     subject: str,
     title: str,
     device_id: str,
+    force: bool = False,
     progress=None,
 ) -> Tuple[Dict[str, Any], int]:
     """真正干活的地方：提取 → 出卡 → 打包下发。返回 (响应体, HTTP 状态码)。"""
@@ -1750,25 +1805,55 @@ async def _review_process_upload(
     names: List[str] = []
     direct_cards: List[Dict[str, Any]] = []
     scanned_notes: List[str] = []
+    seen_subjects: List[str] = []
+    digests = [review_cards.file_digest(raw) for _, _, raw in payloads]
+    dup = _review_find_duplicate(digests)
+    if dup and not force:
+        return (
+            {
+                "ok": False,
+                "msg": (
+                    f"这份资料已经生成过：「{dup.get('name') or dup.get('pack_id')}」—— "
+                    "不用重复传；要重做先在列表里删掉旧包"
+                ),
+            },
+            400,
+        )
     for fname, suffix, raw in payloads:
         names.append(fname)
         if progress:
             progress(f"{fname}：识别中…")
         try:
             if suffix in review_cards.REVIEW_IMAGE_SUFFIXES:
-                text = await _review_ocr_image(raw, suffix)
+                # 图片和扫描版 PDF 走同一条路：直接看图出卡（快、不丢内容）
+                mime = _IMAGE_MIME.get(suffix.lower(), "image/jpeg")
+                try:
+                    page_cards, page_subject = await _review_cards_from_page_image(raw, mime)
+                except (RouterError, ValueError) as exc:
+                    # 看图出卡失败 → 退路：先 OCR 转文字再走文字路径
+                    print(f"[review] {fname}：看图出卡失败，改走整页转写：{exc}")
+                    text = await _review_ocr_image(raw, suffix)
+                else:
+                    direct_cards.extend(page_cards)
+                    seen_subjects.append(page_subject)
+                    scanned_notes.append(f"{fname}（图片，看图直接出卡）")
+                    print(f"[review] {fname}：图片 → {len(page_cards)} 张卡")
+                    text = ""
             elif suffix in review_cards.REVIEW_PDF_SUFFIXES:
                 # PDF：先看有没有文字层；扫描件（没文字层）→ 渲染成图直接看图出卡
                 layer = await _review_pdf_text_layer(raw)
                 if len(layer) < REVIEW_PDF_TEXT_LAYER_MIN:
                     try:
-                        page_cards = await _review_cards_from_scanned_pdf(raw, progress=progress)
-                    except (BookCleanError, RouterError) as exc:
+                        page_cards, page_subject = await _review_cards_from_scanned_pdf(
+                            raw, progress=progress
+                        )
+                    except (BookCleanError, RouterError, ValueError) as exc:
                         # 看图出卡失败 → 退路：逐页 OCR 转文字，再走文字路径
                         print(f"[review] {fname}：看图出卡失败，改走逐页转写：{exc}")
                         text = await _review_extract_pdf_text(raw)
                     else:
                         direct_cards.extend(page_cards)
+                        seen_subjects.append(page_subject)
                         scanned_notes.append(f"{fname}（扫描件，看图直接出卡）")
                         print(f"[review] {fname}：扫描版 → {len(page_cards)} 张卡")
                         text = ""
@@ -1821,7 +1906,13 @@ async def _review_process_upload(
         except ValueError:
             return {"ok": False, "msg": "整理结果格式不对，请再传一次试试"}, 502
 
-    subject = review_cards.infer_subject(source_text, names, subject)
+    cards, leaked = review_cards.filter_answer_leaks(cards)
+    if leaked:
+        print(f"[review] 过滤掉 {leaked} 张带作业答案的卡")
+
+    subject = review_cards.infer_subject(
+        (source_text + "\n" + _review_pick_subject(seen_subjects)).strip(), names, subject
+    )
     title = review_cards.infer_title(names, title)
     if not title:
         now = datetime.now()
@@ -1831,7 +1922,7 @@ async def _review_process_upload(
 
     splits = review_cards.split_packs(cards)
     stamp = _review_stamp()
-    pack_ids = _review_pack_ids(review_cards.next_pack_id("wk", stamp), len(splits))
+    pack_ids = _review_pack_ids(review_cards.next_pack_id("w", stamp), len(splits))
     created: List[Dict[str, Any]] = []
     for idx, part in enumerate(splits):
         name = review_cards.pack_display_name(
@@ -1854,6 +1945,7 @@ async def _review_process_upload(
                 sources=names,
                 source_text=source_text,
                 device_id=device_id,
+                extra={"digests": digests},
             )
         except PackBuildError as exc:
             return {"ok": False, "msg": f"打包失败：{exc}"}, 400
@@ -1884,23 +1976,57 @@ async def _review_process_upload(
     )
 
 
-@app.post("/admin/api/review/composite")
-async def admin_review_composite(req: Request):
-    """手动合成「综合复习包」：科目 + 时间范围 → 合并这段时间的周包。"""
-    if (fail := _require_session(req)):
-        return fail
-    if (fail := _require_csrf(req)):
-        return fail
-    data = await _admin_json(req)
-    subject = str(data.get("subject") or "").strip()
-    date_from = str(data.get("date_from") or "").strip()
-    date_to = str(data.get("date_to") or "").strip()
-    device_id = str(data.get("device_id") or "").strip()
-    if not subject:
-        return JSONResponse({"ok": False, "msg": "先填科目"}, status_code=400)
-    if device_id and not get_storage().get_device(device_id):
-        return JSONResponse({"ok": False, "msg": "这台设备还没登记"}, status_code=404)
+def _review_cards_for_prompt(cards: Sequence[Dict[str, Any]]) -> str:
+    lines: List[str] = []
+    for i, c in enumerate(cards, 1):
+        q = str(c.get("question") or "").strip()
+        a = str(c.get("answer") or "").strip()
+        ch = str(c.get("chapter") or "").strip()
+        lines.append(f"{i}. 问：{q}\n   答：{a}\n   章节：{ch}")
+    return "\n".join(lines)
 
+
+async def _review_consolidate_cards(
+    cards: List[Dict[str, Any]], progress=None
+) -> List[Dict[str, Any]]:
+    """综合包：让 AI 把多周的卡归并（同类合并、留更完整的解释）。
+
+    失败（模型超时 / 返回乱七八糟）就退回纯文本合并的结果，不让整个综合失败。
+    """
+    if len(cards) < 12:
+        return cards
+    out: List[Dict[str, Any]] = []
+    for i in range(0, len(cards), 100):
+        chunk = cards[i : i + 100]
+        if progress:
+            progress(f"AI 归并中（{i + 1}~{i + len(chunk)}/{len(cards)} 张）…")
+        try:
+            raw = await _ai_json_call(
+                review_cards.CONSOLIDATE_CARDS_PROMPT,
+                _review_cards_for_prompt(chunk),
+                "综合复习卡归并",
+                timeout_seconds=180,
+                retries=2,
+            )
+            merged = review_cards.normalize_cards(raw)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[review] 综合归并失败（用纯合并结果）：{type(exc).__name__}: {exc}")
+            merged = []
+        if merged:
+            out.extend(merged)
+        else:
+            out.extend(chunk)
+    return review_cards.dedupe_cards(out)
+
+
+async def _review_composite_process(
+    subject: str,
+    date_from: str,
+    date_to: str,
+    device_id: str,
+    progress=None,
+) -> Tuple[Dict[str, Any], int]:
+    """合成综合复习包（后台跑）。返回 (响应体, 状态码)。"""
     storage = get_storage()
     items = storage.list_review_items(kind="week", subject=subject)
     picked = []
@@ -1912,21 +2038,27 @@ async def admin_review_composite(req: Request):
             continue
         picked.append(item)
     if not picked:
-        return JSONResponse(
-            {
-                "ok": False,
-                "msg": f"这段时间没有「{subject}」的周包 —— 先上传资料生成周包",
-            },
-            status_code=400,
+        return (
+            {"ok": False, "msg": f"这段时间没有「{subject}」的周包 —— 先上传资料生成周包"},
+            400,
         )
 
+    if progress:
+        progress(f"合并 {len(picked)} 个周包…")
     merged = review_cards.merge_week_cards([item.get("cards") or [] for item in picked])
     if not merged:
-        return JSONResponse({"ok": False, "msg": "这些周包里没有卡片"}, status_code=400)
+        return {"ok": False, "msg": "这些周包里没有卡片"}, 400
+
+    merged = await _review_consolidate_cards(merged, progress=progress)
+    merged, leaked = review_cards.filter_answer_leaks(merged)
+    if leaked:
+        print(f"[review] 综合后过滤掉 {leaked} 张带作业答案的卡")
+    if not merged:
+        return {"ok": False, "msg": "归并后没有卡片了"}, 400
 
     splits = review_cards.split_packs(merged)
     stamp = _review_stamp()
-    base = review_cards.next_pack_id("cp", stamp)
+    base = review_cards.next_pack_id("c", stamp)
     pack_ids = _review_pack_ids(base, len(splits))
     created: List[Dict[str, Any]] = []
     source_ids = [str(item.get("pack_id") or "") for item in picked]
@@ -1949,7 +2081,7 @@ async def admin_review_composite(req: Request):
                 extra={"date_from": date_from, "date_to": date_to},
             )
         except PackBuildError as exc:
-            return JSONResponse({"ok": False, "msg": f"打包失败：{exc}"}, status_code=400)
+            return {"ok": False, "msg": f"打包失败：{exc}"}, 400
         created.append(
             {
                 "pack_id": pack_ids[idx],
@@ -1963,7 +2095,7 @@ async def admin_review_composite(req: Request):
         f"[review] 综合 {subject}（{date_from or '最早'}~{date_to or '最新'}）："
         f"{len(picked)} 个周包 → {total} 张卡，{len(created)} 个包"
     )
-    return JSONResponse(
+    return (
         {
             "ok": True,
             "msg": f"已合成 {total} 张综合卡，并下发到设备",
@@ -1972,7 +2104,42 @@ async def admin_review_composite(req: Request):
                 "source_count": len(picked),
                 "card_count": total,
             },
-        }
+        },
+        200,
+    )
+
+
+@app.post("/admin/api/review/composite")
+async def admin_review_composite(req: Request):
+    """手动合成「综合复习包」：科目 + 时间范围 → 合并这段时间的周包。
+
+    改成后台任务（AI 归并要几十秒，长连接会被隧道掐断）→ 返回 job_id 轮询。
+    """
+    if (fail := _require_session(req)):
+        return fail
+    if (fail := _require_csrf(req)):
+        return fail
+    data = await _admin_json(req)
+    subject = str(data.get("subject") or "").strip()
+    date_from = str(data.get("date_from") or "").strip()
+    date_to = str(data.get("date_to") or "").strip()
+    device_id = str(data.get("device_id") or "").strip()
+    if not subject:
+        return JSONResponse({"ok": False, "msg": "先填科目"}, status_code=400)
+    if device_id and not get_storage().get_device(device_id):
+        return JSONResponse({"ok": False, "msg": "这台设备还没登记"}, status_code=404)
+
+    job_id = _review_job_new(0)
+    _REVIEW_JOBS[job_id]["progress"] = "已接收合成请求，准备中…"
+
+    async def runner(progress):
+        return await _review_composite_process(
+            subject, date_from, date_to, device_id, progress=progress
+        )
+
+    asyncio.create_task(_review_finish_job(job_id, runner))
+    return JSONResponse(
+        {"ok": True, "job_id": job_id, "msg": "已开始合成，正在后台处理…"}, status_code=202
     )
 
 

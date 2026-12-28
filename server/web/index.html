@@ -870,7 +870,8 @@ async function uploadReview(){
   }
 }
 
-async function pollReviewJob(jobId){
+async function pollReviewJob(jobId, msgEl){
+  const msgElOr = msgEl || $('rvMsg');
   const tok = localStorage.getItem('sg_token');
   const headers = {'X-Requested-With':'XMLHttpRequest'};
   if(tok) headers['X-Session'] = tok;
@@ -891,7 +892,7 @@ async function pollReviewJob(jobId){
     if(d.state === 'error'){
       return {ok:false, msg:d.msg || d.error || '生成失败'};
     }
-    if(d.progress) show($('rvMsg'), '⟳ ' + d.progress, '');
+    if(d.progress) show(msgElOr, '⟳ ' + d.progress, '');
   }
   return {ok:false, msg:'超时了（超过 25 分钟），可以重新传一次'};
 }
@@ -900,18 +901,39 @@ async function compositeReview(){
   const subject = ($('cpSubject').value || '').trim();
   if(!subject){ show($('cpMsg'), '先填科目', 'warn'); return; }
   const body = {subject: subject, date_from: ($('cpFrom').value || '').trim(), date_to: ($('cpTo').value || '').trim()};
-  await withBusyButton(btn, '⟳ 正在合成…', async ()=>{
-    const r = await api('/admin/api/review/composite', {method:'POST', body:body});
-    if(r.j.ok){
-      const n = (r.j.data && r.j.data.card_count) || 0;
-      btnOk(btn, '✓ 已合成 ' + n + ' 张卡');
-      show($('cpMsg'), r.j.msg || '已合成并下发', 'ok');
+  const tok = localStorage.getItem('sg_token');
+  const headers = {'X-Requested-With':'XMLHttpRequest','Content-Type':'application/json'};
+  if(tok) headers['X-Session'] = tok;
+  btn.disabled = true; btn.classList.add('busy'); btn.textContent = '⟳ 正在合成…';
+  show($('cpMsg'), '正在提交…', '');
+  try{
+    const r = await fetch('admin/api/review/composite', {method:'POST', headers, credentials:'same-origin', body: JSON.stringify(body)});
+    let j = null; try { j = await r.json(); } catch(e){ j = {ok:false, msg:'服务器返回异常（HTTP '+r.status+'）'}; }
+    if(r.status === 401) sessionLost();
+    if(j.ok && j.job_id){
+      const done = await pollReviewJob(j.job_id, $('cpMsg'));
+      if(done.ok){
+        btn.classList.remove('busy'); btn.classList.add('ok'); btn.textContent = '✓ 已合成 ' + (done.card_count||0) + ' 张卡';
+        show($('cpMsg'), done.msg || '已合成并下发', 'ok');
+        await loadPacks(); loadStatus();
+      } else {
+        btn.classList.remove('busy'); btn.classList.add('err'); btn.textContent = '✗ 合成失败';
+        show($('cpMsg'), done.msg || '合成失败', 'err');
+      }
+    } else if(j.ok){
+      btn.classList.remove('busy'); btn.classList.add('ok'); btn.textContent = '✓ 已合成 ' + ((j.data&&j.data.card_count)||0) + ' 张卡';
+      show($('cpMsg'), j.msg || '已合成并下发', 'ok');
       await loadPacks(); loadStatus();
     } else {
-      btnErr(btn, '✗ 合成失败');
-      show($('cpMsg'), r.j.msg || '合成失败', 'err');
+      btn.classList.remove('busy'); btn.classList.add('err'); btn.textContent = '✗ 合成失败';
+      show($('cpMsg'), j.msg || '合成失败', 'err');
     }
-  }).catch(()=>{});
+  } catch(err){
+    btn.classList.remove('busy'); btn.classList.add('err'); btn.textContent = '✗ 合成失败';
+    show($('cpMsg'), '请求失败，检查网络或稍后再试', 'err');
+  } finally {
+    btn.disabled = false;
+  }
 }
 async function renameReviewPack(packId, oldName){
   const name = prompt('新的名字：', oldName || '');
