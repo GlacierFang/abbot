@@ -1379,6 +1379,79 @@ async def _review_extract_pdf_text(raw: bytes) -> str:
     return "\n\n".join(parts)
 
 
+async def _review_cards_from_page_image(jpeg: bytes) -> List[Dict[str, Any]]:
+    """看一页作业图 → 这一页的知识点卡（扫描版 PDF 走这条路）。
+
+    比「先逐字 OCR 再出卡」快得多：整页转写要吐几千字，很容易慢到超时；
+    而我们要的是知识点，直接看图出卡更准也更快。
+    """
+    router = get_router()
+    vision_model = str(settings.section("ai").get("vision_model") or "MiniMax-M3.1-Flash")
+    small = await run_in_threadpool(_review_shrink_image, jpeg)
+    payload = small or jpeg
+    b64 = base64.b64encode(payload).decode("ascii")
+
+    def _call() -> str:
+        return router._call_model(
+            review_cards.SCAN_PAGE_CARDS_PROMPT,
+            "这是作业/试卷的一页图片，请按要求输出这一页的复习卡 JSON。",
+            image_b64=b64,
+            model=vision_model,
+            disable_thinking=True,
+            image_mime="image/jpeg",
+            timeout_seconds=180,
+        )
+
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        try:
+            raw = await run_in_threadpool(_call)
+            data = review_cards.extract_json(raw)
+            items = data if isinstance(data, list) else []
+            return review_cards.normalize_cards(items)
+        except RouterError as exc:
+            last_exc = exc
+        except ValueError as exc:
+            last_exc = exc
+        if attempt == 0:
+            await asyncio.sleep(3)
+    raise last_exc or RouterError("整理失败")
+
+
+async def _review_cards_from_scanned_pdf(raw: bytes) -> List[Dict[str, Any]]:
+    """扫描版 PDF → 逐页渲染 → 看图出卡 → 合并去重。"""
+    pages = await run_in_threadpool(_review_render_pdf_pages, raw)
+    sem = asyncio.Semaphore(2)
+
+    async def one(page: bytes) -> List[Dict[str, Any]]:
+        async with sem:
+            return await _review_cards_from_page_image(page)
+
+    results = await asyncio.gather(*[one(p) for p in pages], return_exceptions=True)
+    cards: List[Dict[str, Any]] = []
+    errors: List[BaseException] = []
+    for item in results:
+        if isinstance(item, BaseException):
+            errors.append(item)
+        else:
+            cards.extend(item)
+    if not cards:
+        detail = f"：{errors[0]}" if errors else ""
+        raise BookCleanError(f"扫描版 PDF 识别失败{detail}")
+    return review_cards.dedupe_cards(cards)
+
+
+async def _review_pdf_text_layer(raw: bytes) -> str:
+    """PDF 文字层（没有就返回空；不触发任何识别）。"""
+    try:
+        return str(await run_in_threadpool(clean_content, raw, ".pdf") or "").strip()
+    except BookCleanError:
+        return ""
+    except Exception as exc:  # noqa: BLE001
+        print(f"[review] PDF 文字层提取失败：{type(exc).__name__}: {exc}")
+        return ""
+
+
 async def _review_verify_once(source: str, cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """质检一轮：模型返回通过的序号数组；失败重试一次，仍失败抛 ValueError。"""
     user_text = review_cards.verify_user_text(source, cards)
@@ -1523,6 +1596,8 @@ async def admin_review_upload(
 
     texts: List[str] = []
     names: List[str] = []
+    direct_cards: List[Dict[str, Any]] = []
+    scanned_notes: List[str] = []
     for f in files:
         fname = f.filename or "file"
         suffix = Path(fname).suffix.lower()
@@ -1547,8 +1622,22 @@ async def admin_review_upload(
             if suffix in review_cards.REVIEW_IMAGE_SUFFIXES:
                 text = await _review_ocr_image(raw, suffix)
             elif suffix in review_cards.REVIEW_PDF_SUFFIXES:
-                # 扫描件/图片版 PDF 没有文字层 —— 自动渲染成图再识别
-                text = await _review_extract_pdf_text(raw)
+                # PDF：先看有没有文字层；扫描件（没文字层）→ 渲染成图直接看图出卡
+                layer = await _review_pdf_text_layer(raw)
+                if len(layer) < REVIEW_PDF_TEXT_LAYER_MIN:
+                    try:
+                        page_cards = await _review_cards_from_scanned_pdf(raw)
+                    except (BookCleanError, RouterError) as exc:
+                        # 看图出卡失败 → 退路：逐页 OCR 转文字，再走文字路径
+                        print(f"[review] {fname}：看图出卡失败，改走逐页转写：{exc}")
+                        text = await _review_extract_pdf_text(raw)
+                    else:
+                        direct_cards.extend(page_cards)
+                        scanned_notes.append(f"{fname}（扫描件，看图直接出卡）")
+                        print(f"[review] {fname}：扫描版 → {len(page_cards)} 张卡")
+                        text = ""
+                else:
+                    text = layer
             else:
                 text = await run_in_threadpool(clean_content, raw, suffix)
         except BookCleanError as exc:
@@ -1565,39 +1654,46 @@ async def admin_review_upload(
             print(f"[review] 提取 {fname}：{len(text)} 字")
 
     source_text = "\n\n".join(texts).strip()
-    if len(source_text) < REVIEW_MIN_TEXT_CHARS:
-        return JSONResponse(
-            {
-                "ok": False,
-                "msg": "没提取到足够文字 —— 可能是扫描件或图片不清晰，换清晰点的图/PDF 再试",
-            },
-            status_code=400,
-        )
-    if len(source_text) > review_cards.MAX_SOURCE_CHARS:
-        return JSONResponse(
-            {
-                "ok": False,
-                "msg": (
-                    f"资料太多（提取到 {len(source_text)} 字，一次上限 "
-                    f"{review_cards.MAX_SOURCE_CHARS} 字）—— 请分两次上传"
-                ),
-            },
-            status_code=400,
-        )
+    cards: List[Dict[str, Any]] = []
+    if direct_cards:
+        # 扫描件路径：卡片已经由模型对着页面图片直接给出（天然有依据），
+        # 不再走「文字 → 出卡 → 质检」那一套。
+        cards = review_cards.dedupe_cards(direct_cards)
+        source_text = "\n".join(scanned_notes)
+    else:
+        if len(source_text) < REVIEW_MIN_TEXT_CHARS:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "msg": "没提取到足够文字 —— 可能是扫描件或图片不清晰，换清晰点的图/PDF 再试",
+                },
+                status_code=400,
+            )
+        if len(source_text) > review_cards.MAX_SOURCE_CHARS:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "msg": (
+                        f"资料太多（提取到 {len(source_text)} 字，一次上限 "
+                        f"{review_cards.MAX_SOURCE_CHARS} 字）—— 请分两次上传"
+                    ),
+                },
+                status_code=400,
+            )
+        try:
+            cards = await _review_generate_cards(source_text)
+        except RouterError as exc:
+            return JSONResponse({"ok": False, "msg": f"整理失败：{exc}"}, status_code=502)
+        except ValueError:
+            return JSONResponse(
+                {"ok": False, "msg": "整理结果格式不对，请再传一次试试"}, status_code=502
+            )
 
     subject = review_cards.infer_subject(source_text, names, subject)
     title = review_cards.infer_title(names, title)
     if not title:
         now = datetime.now()
         title = f"{now.month}月{now.day}日"
-    try:
-        cards = await _review_generate_cards(source_text)
-    except RouterError as exc:
-        return JSONResponse({"ok": False, "msg": f"整理失败：{exc}"}, status_code=502)
-    except ValueError:
-        return JSONResponse(
-            {"ok": False, "msg": "整理结果格式不对，请再传一次试试"}, status_code=502
-        )
     if not cards:
         return JSONResponse(
             {"ok": False, "msg": "没有提炼出有效卡片 —— 换一份资料试试"}, status_code=400
