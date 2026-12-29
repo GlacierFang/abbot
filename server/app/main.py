@@ -457,6 +457,10 @@ async def api_bootstrap(req: Request):
         f"/课表{1 if schedule_download else 0}，节流跳过 {skipped}"
         f"{'（resync 强制全量）' if resync else ''}"
     )
+    print(
+        f"[heartbeat] {device_id} 上报清单 书={sorted(local_books)[:6]}"
+        f" 待下发书={[b['rel_path'] for b in pending_books][:6]}"
+    )
 
     # 设备上报城市（档案字段）→ 写回服务端权威源 storage/settings.json
     # `city_code` 是可选的行政区划码（L-4b）：给了就按码取坐标，没给走城市名。
