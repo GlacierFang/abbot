@@ -193,6 +193,34 @@ def _decrypt_body(raw_body: bytes, secret_hex: str) -> Dict[str, Any]:
 
 
 # ================================================================ 设备端 API
+# 内容下发退避（秒）：同一资产、内容指纹没变时，第 1 次重试等 5 分钟、
+# 第 2 次 15 分钟、再往后 1 小时。指纹变了（重洗过书 / 换了包）立刻重发。
+# 背景见心跳处理处「内容下发节流」注释。
+_DL_BACKOFF_SEC = (300, 900, 3600)
+
+# 内容指纹缓存：rel_path -> (mtime, size, sha256)
+# 每次心跳都重算大文件的 sha 太浪费 CPU，按 mtime+size 命中缓存。
+_dl_sha_cache: Dict[str, Tuple[float, int, str]] = {}
+
+
+def _asset_sha(storage, rel_path: str) -> str:
+    """文件内容指纹（按 mtime+size 缓存）。"""
+    try:
+        f = storage.root / rel_path
+        st = f.stat()
+    except OSError:
+        return ""
+    hit = _dl_sha_cache.get(rel_path)
+    if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+        return hit[2]
+    try:
+        sha = hashlib.sha256(f.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+    _dl_sha_cache[rel_path] = (st.st_mtime, st.st_size, sha)
+    return sha
+
+
 _REGISTER_WINDOW_S = 60.0        # 登记限流窗口
 _REGISTER_MAX_PER_WINDOW = 20   # 同一 IP 每窗口最多登记次数
 _REGISTER_MAX_DEVICES = 64      # 设备总数上限（伪造设备会撑爆 devices.json）
@@ -305,27 +333,71 @@ async def api_bootstrap(req: Request):
     storage = get_storage()
     storage.touch_device(device_id)
 
-    # 课表（按归属：公共 or 指定给本机才下发）
+    # ---- 本次要下发什么（学科包 / 书 / 课表）----
+    local_packs = set(payload.get("local_packs") or [])
+    local_books = set(payload.get("local_books") or [])
+    # 管理台点了「重新推送」：这次不信任设备上报的本地清单，全部重新下发一遍。
+    resync = storage.take_device_flag(device_id, "resync")
+    if resync:
+        local_packs = set()
+        local_books = set()
+
+    # ---- 内容下发节流（2026-12-29）----
+    # 背景：设备只要没上报「本地已有」，服务端就会**每次心跳**把同一个文件再推一遍
+    # —— 真机实测：包的 cards.enc 被推 50 次、书的 .toc 被推 147 次。
+    # 隧道上长期占着这些连接，OTA 的 3.5MB 传输就被挤断在 70%（2026-12-29 实测）。
+    # 规则：
+    #   * 内容指纹没变 → 按退避间隔限频（5 分钟 → 15 分钟 → 1 小时）；
+    #   * 内容指纹变了（重洗过书 / 换了包）→ 立刻重发；
+    #   * 设备已上报「本地已有」→ 正文不再发；目录 .toc 只在指纹变了才发。
+    dl_state: Dict[str, Dict[str, Any]] = (
+        {} if resync else storage.get_device_dl_state(device_id)
+    )
+    now = time.time()
+    new_state: Dict[str, Dict[str, Any]] = {}
+    skipped = 0
+
+    def _should_send(rel_path: str, sha: str) -> bool:
+        """这次要不要下发（同时更新新状态）。"""
+        nonlocal skipped
+        rec = dl_state.get(rel_path)
+        if rec is None or rec.get("sha") != sha:
+            # 首次，或内容变了（重洗过书 / 换了包）→ 立刻发
+            new_state[rel_path] = {"sha": sha, "ts": now, "n": 1}
+            return True
+        n = int(rec.get("n", 1))
+        gap = _DL_BACKOFF_SEC[min(n, len(_DL_BACKOFF_SEC)) - 1]
+        if now - float(rec.get("ts", 0)) >= gap:
+            new_state[rel_path] = {"sha": sha, "ts": now, "n": n + 1}
+            return True
+        new_state[rel_path] = rec
+        skipped += 1
+        return False
+
+    def _confirm(rel_path: str) -> None:
+        """设备已确认有它 → 不再记状态（以后也不发）。"""
+        new_state.pop(rel_path, None)
+
+    # 课表（按归属：公共 or 指定给本机才下发；内容没变不重复推）
     schedule = storage.read_schedule()
     if schedule and not storage.visible_to("schedule", "", device_id):
         schedule = None
     schedule_download = None
     if schedule:
-        _sched_token = security.issue_token(device_id, "schedules/latest.json", secret)
-        schedule_download = {
-            "rel_path": "schedules/latest.json",
-            "updated_at": schedule.get("updated_at"),
-            "token": _sched_token,
-            "url": f"{settings.public_base_url}/api/v1/content/download?token={_sched_token}",
-        }
+        _sched_rel = "schedules/latest.json"
+        _sched_sha = _asset_sha(storage, _sched_rel)
+        if _should_send(_sched_rel, _sched_sha):
+            _sched_token = security.issue_token(device_id, _sched_rel, secret)
+            schedule_download = {
+                "rel_path": _sched_rel,
+                "updated_at": schedule.get("updated_at"),
+                "token": _sched_token,
+                "url": (
+                    f"{settings.public_base_url}/api/v1/content/download"
+                    f"?token={_sched_token}"
+                ),
+            }
 
-    # 待更新学科包 / 电子书
-    local_packs = set(payload.get("local_packs") or [])
-    local_books = set(payload.get("local_books") or [])
-    # 管理台点了「重新推送」：这次不信任设备上报的本地清单，全部重新下发一遍。
-    if storage.take_device_flag(device_id, "resync"):
-        local_packs = set()
-        local_books = set()
     # 待更新学科包：**整个包**都要下发（meta.json / index.idx / cards.enc）。
     #   只给 meta.json 的话，设备端拿不到 cards.enc —— 卡片永远解密不出来
     #   （真机与模拟器同一条链路，这里漏了就是真机也翻不了卡）。
@@ -334,10 +406,14 @@ async def api_bootstrap(req: Request):
     visible_books = storage.filter_visible("books", storage.list_book_ids(), device_id)
     pending_packs = []
     for pid in visible_packs:
-        if pid in local_packs:
-            continue
         for fname in storage.list_pack_files(pid):
-            pending_packs.append({"pack_id": pid, "rel_path": f"packs/{pid}/{fname}"})
+            rel = f"packs/{pid}/{fname}"
+            if pid in local_packs:
+                _confirm(rel)
+                continue
+            if not _should_send(rel, _asset_sha(storage, rel)):
+                continue
+            pending_packs.append({"pack_id": pid, "rel_path": rel})
     # 电子书：**正文 .txt 与配套目录 .toc 一起下发**。
     #   固件书架按同名 .toc 重建章节（doc/07 §2.2）——
     #   只给 .txt 的话，书能列出来，章节全是空的。
@@ -345,19 +421,42 @@ async def api_bootstrap(req: Request):
     for bid in visible_books:
         in_local = bid in local_books
         for fname in storage.list_book_files(bid):
-            # 目录（`.toc`）**每次都重发**：它很小（几百字节），
-            # 但服务端重洗一本书 / 改了章节表之后，设备上那份必须立刻换掉 ——
-            # 只按 book_id 判断「设备有没有这本书」的话，设备会一直拿着旧目录
-            # （固件按 `.toc` 重建章节 → 目录页空、章节跳转不到）。
-            if in_local and not fname.endswith(".toc"):
+            rel = f"books/{bid}/{fname}"
+            sha = _asset_sha(storage, rel)
+            if in_local:
+                if fname.endswith(".toc"):
+                    # 目录：设备已有这本书 → 只有服务端重洗过（指纹变了）才重发。
+                    # （旧逻辑是**每次心跳都重发**，真机一天被推了 147 次，
+                    #   隧道被这些小请求占着，OTA 大文件传输就被挤断。）
+                    rec = dl_state.get(rel)
+                    if rec is not None and rec.get("sha") == sha:
+                        _confirm(rel)
+                        continue
+                    new_state[rel] = {"sha": sha, "ts": now, "n": 1}
+                    pending_books.append({"book_id": bid, "rel_path": rel})
+                    continue
+                _confirm(rel)
                 continue
-            pending_books.append({"book_id": bid, "rel_path": f"books/{bid}/{fname}"})
+            if not _should_send(rel, sha):
+                continue
+            pending_books.append({"book_id": bid, "rel_path": rel})
     for item in pending_packs:
         item["token"] = security.issue_token(device_id, item["rel_path"], secret)
         item["url"] = f"{settings.public_base_url}/api/v1/content/download?token={item['token']}"
     for item in pending_books:
         item["token"] = security.issue_token(device_id, item["rel_path"], secret)
         item["url"] = f"{settings.public_base_url}/api/v1/content/download?token={item['token']}"
+
+    # 节流状态落盘（下一轮心跳据此退避重发）
+    storage.set_device_dl_state(device_id, new_state)
+    # 心跳诊断：设备上报了什么、本次推了什么、节流省了多少 ——
+    # 以前这里什么都不打，设备到底上报了哪些包/书只能靠 token 反推（2026-12-29 踩过）。
+    print(
+        f"[heartbeat] {device_id} 上报 包{len(local_packs)}/书{len(local_books)}"
+        f" → 下发 包{len(pending_packs)}/书{len(pending_books)}"
+        f"/课表{1 if schedule_download else 0}，节流跳过 {skipped}"
+        f"{'（resync 强制全量）' if resync else ''}"
+    )
 
     # 设备上报城市（档案字段）→ 写回服务端权威源 storage/settings.json
     # `city_code` 是可选的行政区划码（L-4b）：给了就按码取坐标，没给走城市名。
@@ -523,7 +622,9 @@ async def api_download(req: Request, token: str = ""):
             if start:
                 f.seek(start)
             while True:
-                chunk = f.read(64 * 1024)
+                # 16KB 一块：块太大时隧道上一口气灌很多字节，
+                # 中途断链就白扔一大段（2026-12-29 OTA 挂在 70% 就是这么来的）。
+                chunk = f.read(16 * 1024)
                 if not chunk:
                     break
                 yield chunk

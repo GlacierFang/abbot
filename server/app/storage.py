@@ -290,6 +290,26 @@ class Storage:
         self.update_devices(_mut)
         return hit["value"]
 
+    def get_device_dl_state(self, device_id: str) -> Dict[str, Dict[str, Any]]:
+        """设备侧「内容下发节流」状态：rel_path -> {sha, ts, n}（没有则空）。"""
+        dev = self.get_device(device_id) or {}
+        state = dev.get("dl")
+        return state if isinstance(state, dict) else {}
+
+    def set_device_dl_state(
+        self, device_id: str, state: Dict[str, Dict[str, Any]]
+    ) -> bool:
+        """覆盖设备侧「内容下发节流」状态。"""
+
+        def _mut(devices: Dict[str, Dict[str, Any]]) -> bool:
+            dev = devices.get(device_id)
+            if dev is None:
+                return False
+            dev["dl"] = state
+            return True
+
+        return self.update_devices(_mut)
+
     def touch_device(self, device_id: str) -> bool:
         """更新设备的 `last_seen`（设备不存在则 False）。"""
         device_id = str(device_id or "").strip()
