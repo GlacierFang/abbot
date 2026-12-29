@@ -1553,7 +1553,10 @@ static void ui_build_card_study(lv_obj_t *content)
     lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_add_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *label = ui_make_label(card, "", false);
-    lv_obj_set_width(label, 272);
+    /* 宽度 = 卡片内容区净宽（280 - 2*8 内边距 = 264）。
+     * 原来写 272，右侧溢出 8px -> 卡片出现横向滚动条、右端被裁，
+     * 观感就是「文字没有避让两侧的边距」（真机截图，2026-12-28）。 */
+    lv_obj_set_width(label, 264);
     lv_obj_align(label, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_set_style_text_font(label, &s_font_read16, 0);
     s_card_label = label;

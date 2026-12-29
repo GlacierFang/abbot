@@ -1068,7 +1068,11 @@ extern "C" bool host_net_pump(void)
             int rc = s_pending_pack_rc;
             s_pending_pack = NULL;
             ui_router_handle_cards(pack, rc);
-            free(pack);
+            /* 所有权**已转给 UI**（ui_router_handle_cards 会把它存进 s_cards，
+             * 失败时它自己 heap_caps_free）。这里再 free() 就是 use-after-free：
+             * UI 仍持有 s_cards 指针，下一帧点「翻面」解引用已释放内存 -> SIGSEGV
+             * （2026-12-28 渲染学科卡时实测崩在 ui_pages_card_count()）。
+             * 真机走 heap_caps_malloc，不受此影响；受影响的是管理台「真机画面」面板。 */
         } else if (s_biz >= 0 || s_reply[0]) {
             /*
              * 应答**所有权转给 UI 层**（真机也是这样：net 层 malloc，UI 负责 free）。
