@@ -534,11 +534,114 @@ def _fix_pdf_text(text: str) -> str:
     for line in text.split("\n"):
         if _is_outlined_line(line):
             line = _collapse_runs(line)
+        # 行尾的空格是**句界**（这本 PDF 用空格代替标点），合并段落时要用 ——
+        # strip() 会把它吃掉，所以先记下来。
+        ended_with_space = line.endswith(" ") or line.endswith("\t")
         line = line.strip()
         if line and _PAGE_MARK_LINE.match(line):
             continue      # 页眉标记行，丢
-        out_lines.append(line)
-    return "\n".join(out_lines)
+        out_lines.append((line, ended_with_space))
+    # 把 PDF 的排版硬换行还原成段落（见 _merge_pdf_paragraphs）
+    return "\n".join(_merge_pdf_paragraphs(out_lines))
+
+# 句末标点：行尾是这些字符 -> 该行是**一句的结尾**，后面另起一段。
+# PDF 提取常用空格代替标点（见 _fix_pdf_text 的说明），空格另外单独处理。
+_SENTENCE_END = "。！？!?…；;：:，,、．.」』）】》”’"
+
+
+def _is_cjk(ch):
+    return "一" <= ch <= "鿿"
+
+
+def _merge_pdf_paragraphs(lines):
+    """
+    把 PDF 的**排版硬换行**还原成段落。
+
+    为什么必须做（2026-12-28）：
+    PDF 按栏宽断行，一句话常常跨好几行；提取出来就是好几行。
+    设备端阅读器再按固定宽度（33 半角单位）折一次，于是同一段被切成好几截，
+    还会出现只剩一两个字的**孤字行**（真机截图里那个孤零零的“懂”），
+    而且每一条被切断的源行都会被当成**新段落**加上首行缩进 —— 读起来像被拦腰砍断。
+
+    合并规则（保守，宁可不合并也不错合并）：
+    1. **空行 = 硬段落边界**，绝不跨空行合并（PDF 里空行是真段界，
+       实测《小王子》提取结果 2624 行里有 994 个空行，正好对应它的段落数）；
+    2. 下一行是章节标题 -> 断开（标题必须自己一行）；
+    3. 当前缓冲区已经是标题 -> 断开（标题后面另起一段）；
+    4. 本行末尾是句末标点 -> 句子结束，断开；
+    5. 其余情况 -> 与下一行同段，合并（这才是要治的“栏宽断行”）。
+
+    合并时怎么接：
+    - 上一行原文以空格结尾 -> 那个空格是被 PDF 吃掉的句界，用空格接；
+    - 否则（纯栏宽断行）中文之间**不加空格**（加了会在词中间插空格）；
+      中英之间加空格（英文单词不能被粘在一起）。
+
+    只对 PDF 生效（用户自己的 txt/epub/docx 换行是他的排版，不动）。
+    """
+    items = list(lines)
+    n = len(items)
+    out = []
+    buf = ""
+    tail_space = False
+
+    def flush():
+        nonlocal buf, tail_space
+        if buf:
+            out.append(buf)
+        buf = ""
+        tail_space = False
+
+    i = 0
+    while i < n:
+        line, ended_with_space = items[i]
+        if not line:
+            # 空行 = 硬段落边界（PDF 里的空行是真段界，不跨它合并）
+            flush()
+            out.append("")
+            i += 1
+            continue
+        if not buf:
+            buf = line
+            tail_space = ended_with_space
+            i += 1
+            continue
+        # 下一个非空行是不是标题？（决定这条要不要断开）
+        j = i
+        nxt = ""
+        while j < n:
+            if items[j][0]:
+                nxt = items[j][0]
+                break
+            j += 1
+        if _is_chapter_title(nxt) or _is_chapter_title(buf) or (buf[-1] in _SENTENCE_END):
+            flush()
+            buf = line
+            tail_space = ended_with_space
+            i += 1
+            continue
+        # 同一段：接上
+        if tail_space:
+            buf = buf + " " + line
+        elif buf and line and _is_cjk(buf[-1]) and _is_cjk(line[0]):
+            buf = buf + line
+        else:
+            buf = buf + " " + line
+        tail_space = ended_with_space
+        i += 1
+    flush()
+
+    # 去掉连续空行
+    cleaned = []
+    for line in out:
+        if not line and cleaned and not cleaned[-1]:
+            continue
+        cleaned.append(line)
+    while cleaned and not cleaned[0]:
+        cleaned.pop(0)
+    while cleaned and not cleaned[-1]:
+        cleaned.pop()
+    return cleaned
+
 
 def clean_content(data: bytes, suffix: str) -> str:
     """按扩展名清洗，返回 UTF-8 纯文本（已归一化换行）。"""

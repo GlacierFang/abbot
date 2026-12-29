@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.book_cleaner import (  # noqa: E402
     _build_toc,
+    _merge_pdf_paragraphs,
     _fix_pdf_text,
     _is_outlined_line,
     _toc_to_bytes,
@@ -151,6 +152,30 @@ def main() -> int:
     print("=== 10) 空输入不崩 ===")
     ck("空文本 → 空列表", parse_source_text("") == [], "")
     ck("纯空白 → 空列表", parse_source_text("   \n\n  ") == [], "")
+
+    print("=== 11) PDF 栏宽断行 → 段落合并（2026-12-28）===")
+    # 复现真机症状：一句话跨两行，设备端再折一次 -> 孤字行 + 拦腰截断
+    raw_pdf_lines = [
+        "我请孩子们原谅我把这本书献给了一个大人 我有一个很重\n",
+        "要的理由\n",
+        "\n",
+        "这个大人是我在世界上最好的朋友\n",
+    ]
+    merged = _merge_pdf_paragraphs([(l.strip(), l.endswith(" ")) for l in raw_pdf_lines])
+    ck("跨行同段合并", any("很重要" in l and "要的理由" in l for l in merged), str(merged))
+    ck("空行仍是段界", "" in merged, str(merged))
+    ck("段末标点断开",
+       _merge_pdf_paragraphs([("他说完了。", False), ("下一段", False)]) == ["他说完了。", "下一段"],
+       str(_merge_pdf_paragraphs([("他说完了。", False), ("下一段", False)])))
+    ck("标题独立成行",
+       _merge_pdf_paragraphs([("第 11 章", False), ("正文开始", False)]) == ["第 11 章", "正文开始"],
+       str(_merge_pdf_paragraphs([("第 11 章", False), ("正文开始", False)])))
+    ck("中文之间不插空格",
+       _merge_pdf_paragraphs([("他什么都能懂", False), ("甚至给孩子们", False)]) == ["他什么都能懂甚至给孩子们"],
+       str(_merge_pdf_paragraphs([("他什么都能懂", False), ("甚至给孩子们", False)])))
+    ck("英文之间要空格",
+       _merge_pdf_paragraphs([("Antoine", False), ("Exupery", False)]) == ["Antoine Exupery"],
+       str(_merge_pdf_paragraphs([("Antoine", False), ("Exupery", False)])))
 
     print()
     print("RESULT:", "ALL PASS" if not FAILS else ("FAILED: " + ", ".join(FAILS)))
