@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import review_cards as rc  # noqa: E402
+from app import main as main_mod  # noqa: E402
 from app.pack_builder import CARD_LIMITS, build_pack  # noqa: E402
 
 FAILS = []
@@ -126,6 +127,46 @@ def main() -> int:
     ck("兼容纯数组形状", len(cards_plain) == 1 and subj2 == "")
     ck("文件哈希稳定", rc.file_digest(b"abc") == rc.file_digest(b"abc"))
     ck("不同文件哈希不同", rc.file_digest(b"abc") != rc.file_digest(b"abd"))
+
+    print("=== 7) Word 文档兼容（2026-12-29）===")
+    ck("docx 在允许的后缀里", ".docx" in rc.REVIEW_DOC_SUFFIXES, str(rc.REVIEW_DOC_SUFFIXES))
+    # 造一个最小 docx：一个段落 + 一张小图（图标，应被跳过）+ 一张大图（应被挑出）
+    import io
+    import zipfile
+    import struct
+    import zlib as _zlib
+
+    def _png(w, h, noisy=False):
+        def chunk(t, d):
+            c = t + d
+            return struct.pack(">I", len(d)) + c + struct.pack(">I", _zlib.crc32(c) & 0xFFFFFFFF)
+        ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+        if noisy:
+            # 噪声图：压缩后仍然够大（>8KB），才过得了「够大才值得丢视觉」这道闸
+            import random
+            rnd = random.Random(7)
+            rows = []
+            for _ in range(h):
+                rows.append(b"\x00" + bytes(rnd.randrange(256) for _ in range(w * 3)))
+            raw = b"".join(rows)
+        else:
+            raw = b"".join(b"\x00" + b"\xff\x00\x00" * w for _ in range(h))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+                + chunk(b"IDAT", _zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("word/document.xml",
+                   "<?xml version='1.0' encoding='UTF-8'?>"
+                   "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>"
+                   "<w:body><w:p><w:r><w:t>Unit5 Fun Clubs Revision</w:t></w:r></w:p></w:body></w:document>")
+        zf.writestr("word/media/small.png", _png(32, 32))
+        zf.writestr("word/media/big.png", _png(400, 300, noisy=True))
+    docx_bytes = buf.getvalue()
+    imgs = main_mod._review_docx_images(docx_bytes)
+    ck("小图标被跳过、大图被挑出", len(imgs) == 1 and len(imgs[0][0]) > 8000, str([len(d) for d, _ in imgs]))
+    txt = main_mod.clean_content(docx_bytes, ".docx")
+    ck("docx 文本能抽出来", "Unit5" in txt, txt[:60])
 
     print()
     if FAILS:

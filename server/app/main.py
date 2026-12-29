@@ -1294,6 +1294,49 @@ def _review_shrink_image(raw: bytes, max_side: int = 1600) -> Optional[bytes]:
         return None
 
 
+#: Word 内嵌图片的门槛：太小的是图标/装饰，不值得丢一次视觉调用。
+REVIEW_DOCX_IMAGE_MIN_SIDE = 200
+REVIEW_DOCX_IMAGE_MIN_BYTES = 8000
+
+
+def _review_docx_images(raw: bytes) -> List[Tuple[bytes, str]]:
+    """从 .docx（zip）里挑出**够大的内嵌图片**，给「看图出卡」用。
+
+    为什么只挑大的：学案里的插图常常就是知识点（示意图/统计图），
+    只抽文字会把它整个丢掉；但文档里也一堆小图标，
+    逐个丢给视觉模型既慢又可能编出没意义的卡。
+    """
+    out: List[Tuple[bytes, str]] = []
+    try:
+        import io
+        import zipfile
+
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            for name in z.namelist():
+                low = name.lower()
+                if not low.startswith("word/media/"):
+                    continue
+                if not low.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")):
+                    continue
+                data = z.read(name)
+                if len(data) < REVIEW_DOCX_IMAGE_MIN_BYTES:
+                    continue
+                try:
+                    from PIL import Image
+
+                    with Image.open(io.BytesIO(data)) as im:
+                        w, h = im.size
+                    if max(w, h) < REVIEW_DOCX_IMAGE_MIN_SIDE:
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+                mime = "image/png" if low.endswith(".png") else "image/jpeg"
+                out.append((data, mime))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[review] 读 Word 内嵌图失败（忽略）：{type(exc).__name__}: {exc}")
+    return out
+
+
 async def _review_ocr_image(raw: bytes, suffix: str) -> str:
     """图片 → 文字（走现有视觉模型，与拍题导学同一套）。"""
     router = get_router()
@@ -1647,7 +1690,7 @@ async def admin_review_upload(
         return fail
     files = files or []
     if not files:
-        return JSONResponse({"ok": False, "msg": "先选 PDF 或图片"}, status_code=400)
+        return JSONResponse({"ok": False, "msg": "先选 PDF / 图片 / Word 文档"}, status_code=400)
     if len(files) > REVIEW_UPLOAD_MAX_FILES:
         return JSONResponse(
             {"ok": False, "msg": f"一次最多传 {REVIEW_UPLOAD_MAX_FILES} 个文件，请分两次"},
@@ -1665,9 +1708,10 @@ async def admin_review_upload(
             suffix not in review_cards.REVIEW_PDF_SUFFIXES
             and suffix not in review_cards.REVIEW_IMAGE_SUFFIXES
             and suffix not in review_cards.REVIEW_TEXT_SUFFIXES
+            and suffix not in review_cards.REVIEW_DOC_SUFFIXES
         ):
             return JSONResponse(
-                {"ok": False, "msg": f"不支持这种文件：{fname}（只收 PDF / 图片）"},
+                {"ok": False, "msg": f"不支持这种文件：{fname}（只收 PDF / 图片 / Word 文档）"},
                 status_code=400,
             )
         raw = await f.read(REVIEW_UPLOAD_MAX_BYTES + 1)
@@ -1859,6 +1903,22 @@ async def _review_process_upload(
                         text = ""
                 else:
                     text = layer
+            elif suffix in review_cards.REVIEW_DOC_SUFFIXES:
+                # Word 文档：文本走 docx 解析；内嵌的**大图**另走「看图出卡」
+                # （学案/讲义里的示意图常常是知识点本身，丢了就没了）。
+                text = await run_in_threadpool(clean_content, raw, suffix)
+                for img_bytes, img_mime in _review_docx_images(raw):
+                    try:
+                        page_cards, page_subject = await _review_cards_from_page_image(
+                            img_bytes, img_mime
+                        )
+                    except (RouterError, ValueError) as exc:
+                        print(f"[review] {fname}：内嵌图看图出卡失败，跳过：{exc}")
+                        continue
+                    direct_cards.extend(page_cards)
+                    seen_subjects.append(page_subject)
+                    scanned_notes.append(f"{fname}（内嵌图，看图直接出卡）")
+                    print(f"[review] {fname}：内嵌图 → {len(page_cards)} 张卡")
             else:
                 text = await run_in_threadpool(clean_content, raw, suffix)
         except BookCleanError as exc:
@@ -1875,19 +1935,12 @@ async def _review_process_upload(
     source_text = "\n\n".join(texts).strip()
     cards: List[Dict[str, Any]] = []
     if direct_cards:
-        # 扫描件路径：卡片已经由模型对着页面图片直接给出（天然有依据），
-        # 不再走「文字 → 出卡 → 质检」那一套。
-        cards = review_cards.dedupe_cards(direct_cards)
-        source_text = "\n".join(scanned_notes)
-    else:
-        if len(source_text) < REVIEW_MIN_TEXT_CHARS:
-            return (
-                {
-                    "ok": False,
-                    "msg": "没提取到足够文字 —— 可能是扫描件或图片不清晰，换清晰点的图/PDF 再试",
-                },
-                400,
-            )
+        # 扫描件 / 内嵌图路径：卡片已经由模型对着图片直接给出（天然有依据），
+        # 不必再走「文字 → 出卡 → 质检」那一套。
+        cards = list(direct_cards)
+    if source_text:
+        # 文字路径（有文字层的 PDF / Word / txt / 图片转写退路）。
+        # 与 direct_cards **可以共存**（Word 学案既有正文又有插图），最后合并去重。
         if len(source_text) > review_cards.MAX_SOURCE_CHARS:
             return (
                 {
@@ -1899,12 +1952,30 @@ async def _review_process_upload(
                 },
                 400,
             )
-        try:
-            cards = await _review_generate_cards(source_text)
-        except RouterError as exc:
-            return {"ok": False, "msg": f"整理失败：{exc}"}, 502
-        except ValueError:
-            return {"ok": False, "msg": "整理结果格式不对，请再传一次试试"}, 502
+        if len(source_text) >= REVIEW_MIN_TEXT_CHARS:
+            try:
+                text_cards = await _review_generate_cards(source_text)
+            except RouterError as exc:
+                if not cards:
+                    return {"ok": False, "msg": f"整理失败：{exc}"}, 502
+                print(f"[review] 文字部分整理失败（图片部分仍可用）：{exc}")
+                text_cards = []
+            except ValueError:
+                if not cards:
+                    return {"ok": False, "msg": "整理结果格式不对，请再传一次试试"}, 502
+                text_cards = []
+            cards.extend(text_cards)
+        elif not cards:
+            return (
+                {
+                    "ok": False,
+                    "msg": "没提取到足够文字 —— 可能是扫描件或图片不清晰，换清晰点的图/PDF 再试",
+                },
+                400,
+            )
+    if scanned_notes:
+        source_text = (source_text + "\n" if source_text else "") + "\n".join(scanned_notes)
+    cards = review_cards.dedupe_cards(cards)
 
     cards, leaked = review_cards.filter_answer_leaks(cards)
     if leaked:

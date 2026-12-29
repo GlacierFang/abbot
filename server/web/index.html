@@ -184,9 +184,9 @@
     <!-- 学科包（复习卡） -->
     <div class="card pane hide" data-p="packs">
       <h2>复习卡</h2>
-      <p class="sub" style="margin:0 0 10px">上传老师发的 PDF / 图片 → 自动整理成知识点复习卡，直接下发设备（不用逐张校对）。扫描件（图片版）PDF 会自动逐页渲染成图再整理，几页就要等几分钟。</p>
-      <label>资料文件（PDF / 图片，可多选）</label>
-      <input type="file" id="rvFiles" accept=".pdf,.png,.jpg,.jpeg,.webp" multiple>
+      <p class="sub" style="margin:0 0 10px">上传老师发的 PDF / 图片 / Word 文档 → 自动整理成知识点复习卡，直接下发设备（不用逐张校对）。扫描件（图片版）PDF 会自动逐页渲染成图再整理，几页就要等几分钟。</p>
+      <label>资料文件（PDF / 图片 / Word，可多选）</label>
+      <input type="file" id="rvFiles" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx" multiple>
       <div class="grid2" style="margin-top:10px">
         <div><label>科目（不填自动识别）</label><input id="rvSubject" placeholder="如 历史"></div>
         <div><label>标题（不填自动生成）</label><input id="rvTitle" placeholder="如 第17周作业"></div>
@@ -827,7 +827,7 @@ function initCpDates(){
 async function uploadReview(){
   const btn = $('rvUploadBtn');
   const fs = $('rvFiles') ? $('rvFiles').files : null;
-  if(!fs || !fs.length){ show($('rvMsg'), '先选 PDF 或图片', 'warn'); return; }
+  if(!fs || !fs.length){ show($('rvMsg'), '先选 PDF / 图片 / Word 文档', 'warn'); return; }
   const fd = new FormData();
   for(const f of fs) fd.append('files', f);
   fd.append('subject', ($('rvSubject').value || '').trim());
